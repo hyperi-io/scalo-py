@@ -271,6 +271,42 @@ def test_catalogue_check_follows_each_schema_shape(
         assert want in findings[0], findings[0]
 
 
+SUGGESTED_CASES = [
+    ("open option", OPEN, AT, [], None),
+    ("no schema_path", NESTED, None, [], None),
+    (
+        "closed option",
+        NESTED,
+        AT,
+        [],
+        'suggested_values but "store.protocol" in the schema allows only ["http", "native"], so list them in enum_values',
+    ),
+    ("with enum_values", NESTED, AT, BOTH, "both enum_values and suggested_values"),
+    ("missing path", OPEN, "store.proto", [], "names no option in the config schema"),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "schema", "path", "values", "want"), SUGGESTED_CASES, ids=[c[0] for c in SUGGESTED_CASES]
+)
+def test_catalogue_check_keeps_suggested_values_on_open_options(
+    name: str, schema: dict[str, Any], path: str | None, values: list[str], want: str | None
+) -> None:
+    field = FieldSpec(name="protocol", suggested_values=["http", "grpc"], enum_values=values, schema_path=path)
+    findings = check_catalogue_against_schema(_contract(schema, [Capability.service("store", fields=[field])]))
+    if want is None:
+        assert findings == [], name
+    else:
+        assert len(findings) == 1, findings
+        assert want in findings[0], findings[0]
+
+
+def test_suggested_values_serialise_only_when_set() -> None:
+    assert "suggested_values" not in FieldSpec(name="host").model_dump()
+    dumped = FieldSpec(name="host", suggested_values=["localhost:9092"]).model_dump()
+    assert dumped["suggested_values"] == ["localhost:9092"]
+
+
 def test_catalogue_check_walks_children_in_order() -> None:
     schema = {"properties": {"store": {"properties": {"host": {"type": "string"}}}}}
     capability = Capability.service(

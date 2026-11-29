@@ -46,11 +46,16 @@ class FieldSpec(BaseModel):
 
     Serialises to the Rust ``FieldSpec`` shape: ``name``/``type``/``required``
     always present; ``default``/``secret``/``enum_values``/``example``/
-    ``schema_path`` omitted when empty/absent (``secret`` omitted when false).
+    ``schema_path``/``suggested_values`` omitted when empty/absent (``secret``
+    omitted when false).
 
     ``schema_path`` is the dotted path of the config option the field describes
     in the app's config schema (``store.protocol``). The drift check resolves it,
     and a field with ``enum_values`` needs one.
+
+    ``enum_values`` is a closed set a consumer validates against.
+    ``suggested_values`` is a list a UI offers for an open field that still takes
+    any value.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -64,6 +69,7 @@ class FieldSpec(BaseModel):
     enum_values: list[str] = Field(default_factory=list)
     example: Any | None = None
     schema_path: str | None = None
+    suggested_values: list[str] = Field(default_factory=list)
 
     @model_serializer
     def _serialize(self) -> dict[str, Any]:
@@ -83,6 +89,8 @@ class FieldSpec(BaseModel):
             out["example"] = self.example
         if self.schema_path is not None:
             out["schema_path"] = self.schema_path
+        if self.suggested_values:
+            out["suggested_values"] = self.suggested_values
         return out
 
     # ---- Convenience constructors (mirror the Rust builders) ---------------
