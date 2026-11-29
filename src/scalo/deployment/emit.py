@@ -189,8 +189,10 @@ def check_catalogue_against_schema(contract: DeploymentContract) -> list[str]:
 
     A field's ``schema_path`` must name an option in ``contract.config_schema``.
     A field with ``enum_values`` needs a ``schema_path``, and that option must
-    allow the same set of values, as ``enum`` or ``const``. A field with neither
-    isn't checked. Walks every capability and its children.
+    allow the same set of values, as ``enum`` or ``const``. A field may not set
+    both ``enum_values`` and ``suggested_values``, and ``suggested_values`` on a
+    closed option belongs in ``enum_values``. A field with no list and no
+    ``schema_path`` isn't checked. Walks every capability and its children.
     ``docs/reflectable-config-shape.md`` in scalo-rs has the rules a path
     resolves by.
 
@@ -219,6 +221,9 @@ def _check_capability(schema: Any, capability: Capability, parent: str, findings
 def _check_field(schema: Any, field: FieldSpec) -> str | None:
     """What disagrees between ``field`` and ``schema``, if anything."""
     want = set(field.enum_values)
+    suggests = bool(field.suggested_values)
+    if want and suggests:
+        return "both enum_values and suggested_values, but a field is closed or open"
     path = field.schema_path
     if path is None:
         if want:
@@ -231,6 +236,11 @@ def _check_field(schema: Any, field: FieldSpec) -> str | None:
     except _PathError as exc:
         return f'schema_path "{path}" names no option in the config schema ({exc})'
     if not want:
+        have = _closed_set(schema, node, 0) if suggests else None
+        if have is not None:
+            return (
+                f'suggested_values but "{path}" in the schema allows only {_listed(have)}, so list them in enum_values'
+            )
         return None
     have = _closed_set(schema, node, 0)
     if have is None:
