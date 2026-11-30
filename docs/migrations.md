@@ -2,6 +2,16 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- The log scrubber is grippo (BEHAVIOUR CHANGE)
+
+Secrets, credential names and pairs, PII and the rules `regex` test run on grippo, and `regex`, `phonenumbers` and `python-stdnum` leave the base install. A value masked by its name logs as `[CREDENTIAL_FIELD_REDACTED]` where it logged `***REDACTED***`, in record fields, message text and `SensitiveDataFilter` alike. An int past 64 bits in a field logs as its decimal text.
+
+`log_scrub_*` metrics carry grippo's layer names (`secret`, `field`, `text`, `pii`), and duration and errors carry `layer="all"`. The gitleaks rules that read a file path (`freemius-secret-key`, `hashicorp-tf-password`, `kubernetes-secret-yaml`, `nuget-config-password`, `pkcs12-file`) no longer run on log text. An email address after a double-encoded escape (`%253D`, `%2522`) is not redacted whole, see [core-pillars/scrubbing.md](core-pillars/scrubbing.md#layer-3-email-addresses). A scrub that fails raises, so the logger withholds the text.
+
+`SensitiveDataFilter` masks a dict as record fields are masked, so it returns JSON data with its keys as text. Removed: `scalo.logger.filters.MASK_VALUE`, `mask_url_userinfo`, `url_passwords` and `get_sensitive_filter`, `scalo.logger.scrub.FieldNameScrubber`, `SecretsScrubber`, `LabelFn`, `make_hash_labeler` and `resolve_labeler`, the `pii`, `gitleaks_toml`, `labeler` and `parity_manifest` modules, `LayeredScrubber(layers=...)`, and the `scalo/data` pattern files.
+
+**Consumer adjustment** -- import `MASK_VALUE`, `mask_url_userinfo` and `url_passwords` from `grippo`, build a scrubber with `build_scrubber(ScrubConfig(...))`, and match `[CREDENTIAL_FIELD_REDACTED]` where a search or alert matched `***REDACTED***`.
+
 ## Next release -- TRACE records are scrubbed (BEHAVIOUR CHANGE)
 
 `LogLevelsConfig.trace` and the `logging.scrub.log_levels.trace` default are true, so a TRACE record's message and traceback go through the scrubber as every other level's do, as scalo-rs scrubs them. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md). **Consumer adjustment** -- none for most. A service that logs at TRACE in volume and wants the old cost sets `logging.scrub.log_levels.trace: false`.

@@ -448,7 +448,7 @@ class TestServiceApp:
             assert result.exit_code == 0
             return
         assert result.exit_code == 1
-        assert "postgresql://app:***REDACTED***@" in result.output
+        assert "postgresql://app:[CREDENTIAL_FIELD_REDACTED]@" in result.output
         assert password not in result.output
 
     def test_default_check_config_accepts_anything(self):

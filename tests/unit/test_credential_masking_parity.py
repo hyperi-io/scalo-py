@@ -15,6 +15,7 @@ literal sits on disk.
 """
 
 import json
+import logging
 import sys
 import tomllib
 from pathlib import Path
@@ -22,15 +23,22 @@ from pathlib import Path
 import pytest
 from common.fake_secrets import opaque_secret
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
+from grippo import mask_url_userinfo
 from loguru import logger
 
-from scalo.logger.filters import MASK_VALUE, SensitiveDataFilter, is_credential_name, mask_url_userinfo
+from scalo.logger.filters import SensitiveDataFilter, is_credential_name
 from scalo.logger.logger import setup
-from scalo.logger.scrub import FieldNameScrubber
+from scalo.logger.scrub import PiiConfig, ScrubConfig, SecretsConfig, build_scrubber
 
 CORPUS_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "patterns" / "credential_masking_parity.json"
 CORPUS = json.loads(CORPUS_PATH.read_text(encoding="utf-8"))
 SECRET = opaque_secret("credname")
+
+# grippo's token for a value masked by its name.
+MASK_VALUE = "[CREDENTIAL_FIELD_REDACTED]"
+
+# Credential pairs alone: the text layer with the secret and PII layers off.
+PAIRS = build_scrubber(ScrubConfig(secrets=SecretsConfig(enabled=False), pii=PiiConfig(enabled=False)))
 
 # Cases scalo-rs and scalo-py both assert since the name and card rules narrowed. Its `supersedes` table replaces the expectation of the corpus cases it names.
 NARROWING_PATH = CORPUS_PATH.with_name("narrowing_fixtures.toml")
@@ -109,12 +117,14 @@ VALUE_CASES = [pytest.param(case, id=f"{case['name']}={case['value']}") for case
 def test_a_short_plural_name_keeps_a_number_in_text(case):
     text = f"{case['name']}={case['value']}"
 
-    assert (FieldNameScrubber().scrub(text) != text) is case["masked"]
+    assert (PAIRS.scrub(text) != text) is case["masked"]
 
 
 @pytest.mark.parametrize("case", VALUE_CASES)
 def test_a_short_plural_name_keeps_a_number_in_a_dict(case):
-    masked = SensitiveDataFilter()._mask_sensitive_dict({case["name"]: case["value"]})
+    record = logging.LogRecord("corpus", logging.INFO, __file__, 0, {case["name"]: case["value"]}, None, None)
+    SensitiveDataFilter().filter(record)
+    masked = record.msg
 
     assert (masked[case["name"]] == MASK_VALUE) is case["masked"]
 
@@ -143,7 +153,7 @@ def test_a_short_plural_name_keeps_a_number_in_a_record(json_logger, case):
 def test_a_number_is_digits_with_one_optional_fraction(value, is_number):
     name = "max_tokens"
 
-    assert (FieldNameScrubber().scrub(f"{name}={value}") == f"{name}={value}") is is_number
+    assert (PAIRS.scrub(f"{name}={value}") == f"{name}={value}") is is_number
 
 
 @pytest.mark.parametrize("section", SECTIONS)
@@ -168,7 +178,7 @@ def test_a_parent_qualifies_only_a_bare_key_or_value(case):
 
 @pytest.mark.parametrize("case", _cases("text_cases"))
 def test_text_is_masked_as_the_corpus_says(case):
-    assert FieldNameScrubber().scrub(_fill(case["input"])) == _fill(case["expected"])
+    assert PAIRS.scrub(_fill(case["input"])) == _fill(case["expected"])
 
 
 @pytest.mark.parametrize("case", _cases("url_cases"))
@@ -184,7 +194,7 @@ def test_a_url_is_masked_as_the_corpus_says(case):
 def test_a_coarse_case_is_masked_or_left_as_the_corpus_says(case):
     text = _fill(case["input"])
 
-    assert (FieldNameScrubber().scrub(text) != text) is case["should_mask"]
+    assert (PAIRS.scrub(text) != text) is case["should_mask"]
 
 
 @pytest.mark.parametrize("case", _cases("structured_cases"))

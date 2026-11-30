@@ -1,12 +1,12 @@
 #  Project:   scalo
 #  File:      tests/unit/test_scrub_field_name_keys.py
-#  Purpose:   L2 field-name matching on env-style, TOML and INI keys
+#  Purpose:   Credential-pair masking on env-style, TOML and INI keys
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""L2 masks a value whose key holds a sensitive field anywhere in it.
+"""grippo's text layer masks a value whose key ends in a sensitive field.
 
 Every value is built at runtime, so no secret-shaped literal sits in source.
 """
@@ -15,8 +15,7 @@ import string
 
 import pytest
 
-from scalo.logger.filters import MASK_VALUE
-from scalo.logger.scrub import FieldNameScrubber, FieldsConfig, ScrubConfig, SecretsConfig, build_scrubber
+from scalo.logger.scrub import FieldsConfig, PiiConfig, ScrubConfig, SecretsConfig, build_scrubber
 
 _ALNUM = string.ascii_letters + string.digits
 _HEX = "0123456789abcdef"
@@ -27,9 +26,14 @@ KEY_ID = "".join(_HEX[(i * 5 + 1) % len(_HEX)] for i in range(32))
 
 _EXCLUDE_GENERIC = SecretsConfig(exclude_rules=frozenset({"generic-api-key"}))
 
+MASK_VALUE = "[CREDENTIAL_FIELD_REDACTED]"
+
+# Credential pairs alone: the text layer with the secret and PII layers off.
+PAIRS = build_scrubber(ScrubConfig(secrets=SecretsConfig(enabled=False), pii=PiiConfig(enabled=False)))
+
 DEPRECATION_LINE = "Renamed config keys in .hyperi-ci.yaml: publish.container -> release.container"
 
-# (line, the value that must not survive, exact L2 output)
+# (line, the value that must not survive, exact text-layer output)
 SIX_LINES = [
     pytest.param(
         f"CARGO_REGISTRY_TOKEN={TOKEN}", TOKEN, f"CARGO_REGISTRY_TOKEN={MASK_VALUE}", id="cargo-registry-token-env"
@@ -78,12 +82,12 @@ class TestSixLinesMasked:
         assert value not in chain.scrub(line)
 
     @pytest.mark.parametrize(("line", "value", "expected"), SIX_LINES)
-    def test_l2_output_keeps_the_key(self, line, value, expected):
-        assert FieldNameScrubber().scrub(line) == expected
+    def test_the_pair_output_keeps_the_key(self, line, value, expected):
+        assert PAIRS.scrub(line) == expected
 
     @pytest.mark.parametrize(("line", "value", "expected"), SIX_LINES)
-    def test_leak_without_l2_when_generic_api_key_is_excluded(self, line, value, expected):
-        # The control: proves L2 is what masks these once the generic rule is gone.
+    def test_leak_without_the_text_layer_when_generic_api_key_is_excluded(self, line, value, expected):
+        # The control: proves the text layer is what masks these once the generic rule is gone.
         no_fields = build_scrubber(ScrubConfig(secrets=_EXCLUDE_GENERIC, fields=FieldsConfig(enabled=False)))
         assert value in no_fields.scrub(line)
 
@@ -103,7 +107,7 @@ class TestKeyShapes:
         ],
     )
     def test_equals_forms(self, line, expected):
-        assert FieldNameScrubber().scrub(line) == expected
+        assert PAIRS.scrub(line) == expected
 
     @pytest.mark.parametrize(
         ("line", "expected"),
@@ -119,17 +123,17 @@ class TestKeyShapes:
         ],
     )
     def test_colon_forms(self, line, expected):
-        assert FieldNameScrubber().scrub(line) == expected
+        assert PAIRS.scrub(line) == expected
 
     def test_field_in_the_key_masks_whatever_the_value(self):
         # The rule is the key's name, not the value's shape: a count under max_token still goes.
-        assert FieldNameScrubber().scrub("max_token=5") == f"max_token={MASK_VALUE}"
+        assert PAIRS.scrub("max_token=5") == f"max_token={MASK_VALUE}"
 
 
 class TestOrdinaryTextUntouched:
     @pytest.mark.parametrize("line", UNTOUCHED)
-    def test_l2_leaves_it(self, line):
-        assert FieldNameScrubber().scrub(line) == line
+    def test_the_text_layer_leaves_it(self, line):
+        assert PAIRS.scrub(line) == line
 
     @pytest.mark.parametrize("line", UNTOUCHED)
     def test_chain_without_generic_api_key_leaves_it(self, line):
@@ -139,4 +143,4 @@ class TestOrdinaryTextUntouched:
 class TestNameNarrowing:
     @pytest.mark.parametrize("line", NARROWED)
     def test_a_key_containing_a_field_keeps_its_value(self, line):
-        assert FieldNameScrubber().scrub(line) == line
+        assert PAIRS.scrub(line) == line

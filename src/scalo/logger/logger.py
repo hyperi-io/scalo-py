@@ -30,28 +30,19 @@ import contextlib
 import inspect
 import json
 import logging
-import math
 import os
-import re
 import sys
 import traceback
 from collections.abc import Callable, Mapping
 from datetime import UTC
+from typing import Any
 
 from loguru import logger as _logger
 
 from scalo._env_compat import control_flag, control_var
 
-from .filters import (
-    MASK_VALUE,
-    SENSITIVE_FIELDS,
-    RateLimitFilter,
-    SensitiveDataFilter,
-    _CredentialTerms,
-    _names_credential,
-    _term_pattern,
-    get_sensitive_filter,
-)
+from .filters import RateLimitFilter, credential_scrubber, credential_terms
+from .scrub import LayeredScrubber
 from .scrub import Scrubber as _Scrubber
 from .scrub_resolver import resolve_scrubber
 
@@ -291,151 +282,22 @@ class _Fields(dict):
 # Containers nested deeper than this inside a field render as a placeholder.
 _MAX_FIELD_DEPTH = 32
 
-# Strings a record scrubs inside its field containers; each costs ~0.15 ms on the caller's thread.
+# Keys and strings a record scrubs inside its field containers, on the caller's thread.
 _FIELD_SCRUB_BUDGET = 64
-
-_ELIDED = "<elided>"
-
-# Field names one filter remembers scrubbed results for before it starts over.
-_KEY_CACHE_SIZE = 4096
 
 # JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
 _LINE_BREAK_ESCAPES = str.maketrans({code: f"\\u{code:04x}" for code in (*range(0x80, 0xA0), 0x2028, 0x2029)})
 
 
-def _unprintable(value) -> str:
-    """Return the placeholder for a value that could not be rendered."""
-    return f"<unprintable {type(value).__name__}>"
-
-
-def _finite(value: float) -> float | str:
-    """Return ``value``, or its name as a string when it is NaN or infinite, which strict JSON parsers reject."""
-    if math.isfinite(value):
-        return value
-    if math.isnan(value):
-        return "NaN"
-    return "Infinity" if value > 0 else "-Infinity"
-
-
-class _FieldWalker:
-    """Convert one record's fields to scrubbed JSON-native data, never raising.
-
-    A key :func:`~scalo.logger.filters.is_credential_name` calls a credential,
-    or such a name heading a ``(name, value)`` pair, masks its value. A pair is
-    a two-item tuple, or a two-item list held in a list or tuple, as a header
-    list carries them; a two-item list under a key is a list. Keys and
-    strings are scrubbed, any other object is rendered with ``str()`` and
-    scrubbed, and a non-finite float becomes a string. Inside containers, a
-    cycle, nesting past :data:`_MAX_FIELD_DEPTH` and anything past the
-    :data:`_FIELD_SCRUB_BUDGET` render as placeholders; top-level fields are
-    never elided.
-    """
-
-    __slots__ = ("_budget", "_credential", "_path", "_scrub", "_scrub_key")
-
-    def __init__(
-        self, scrub: Callable[[str], str], scrub_key: Callable[[str], str], credential: _CredentialTerms
-    ) -> None:
-        self._scrub = scrub
-        self._scrub_key = scrub_key
-        self._credential = credential
-        self._budget = _FIELD_SCRUB_BUDGET
-        self._path: set[int] = set()
-
-    def fields(self, extra: dict) -> dict:
-        """Return the scrubbed copy of a record's top-level fields."""
-        output = {}
-        for key, value in extra.items():
-            raw, name, sensitive = self._key(key, value, nested=False, parent="")
-            output[name] = MASK_VALUE if sensitive else self._value(value, 0, raw)
-        return output
-
-    def _charge(self, nested: bool) -> bool:
-        """Charge one string to the budget when it sits inside a container; False once it is spent."""
-        if not nested:
-            return True
-        if self._budget <= 0:
-            return False
-        self._budget -= 1
-        return True
-
-    def _text(self, text: str, nested: bool) -> str:
-        """Scrub one string value."""
-        return self._scrub(text) if self._charge(nested) else _ELIDED
-
-    def _key(self, key, value, *, nested: bool, parent: str) -> tuple[str, str, bool]:
-        """Return a key's text, its scrubbed text, and whether it names a credential under ``parent`` for ``value``."""
-        try:
-            raw = key if isinstance(key, str) else str(key)
-        except Exception:
-            return "", _unprintable(key), False
-        sensitive = _names_credential(raw, parent, self._credential, value)
-        try:
-            return raw, (self._scrub_key(raw) if self._charge(nested) else _ELIDED), sensitive
-        except Exception:
-            return raw, _unprintable(key), sensitive
-
-    def _value(self, value, depth: int, parent: str = "", *, entry: bool = False):
-        """Return one value as scrubbed JSON-native data, or a placeholder when it cannot be rendered.
-
-        ``parent`` is the name the value sits under, which qualifies a bare ``key`` or ``value`` inside it.
-        ``entry`` is True when the value is an item of a list or tuple, where a two-item list is a pair.
-        """
-        try:
-            if value is None or isinstance(value, (bool, int)):
-                return value
-            if isinstance(value, float):
-                return _finite(value)
-            if isinstance(value, str):
-                return self._text(value, depth > 0)
-            if isinstance(value, (dict, list, tuple)):
-                return self._container(value, depth, parent, entry)
-            return self._text(str(value), depth > 0)
-        except Exception:
-            return _unprintable(value)
-
-    def _container(self, value: dict | list | tuple, depth: int, parent: str, entry: bool) -> dict | list | str:
-        if depth >= _MAX_FIELD_DEPTH:
-            return "<depth limit>"
-        marker = id(value)
-        if marker in self._path:
-            return "<cycle>"
-        self._path.add(marker)
-        try:
-            if isinstance(value, dict):
-                return self._mapping(value, depth + 1, parent)
-            return self._sequence(value, depth + 1, parent, entry)
-        finally:
-            self._path.discard(marker)
-
-    def _mapping(self, value: dict, depth: int, parent: str) -> dict:
-        output = {}
-        for index, (key, item) in enumerate(value.items()):
-            if self._budget <= 0:
-                output[_ELIDED] = f"{len(value) - index} more entries"
-                break
-            raw, name, sensitive = self._key(key, item, nested=True, parent=parent)
-            output[name] = MASK_VALUE if sensitive else self._value(item, depth, raw)
-        return output
-
-    def _sequence(self, value: list | tuple, depth: int, parent: str, entry: bool) -> list:
-        is_pair = len(value) == 2 and (entry or isinstance(value, tuple))
-        if is_pair and self._names_a_secret(value[0], parent, value[1]):
-            return [self._value(value[0], depth), MASK_VALUE]
-        output = []
-        for index, item in enumerate(value):
-            if self._budget <= 0:
-                output.append(f"<elided: {len(value) - index} more items>")
-                break
-            # An entry is judged under the list's own name
-            output.append(self._value(item, depth, parent, entry=True))
-        return output
-
-    def _names_a_secret(self, item, parent: str, held) -> bool:
-        """Return True when ``item`` is a credential name for the ``held`` value, as in an ``(authorization, value)`` header pair."""
-        if isinstance(item, bytes):
-            item = item.decode("latin-1")
-        return isinstance(item, str) and _names_credential(item, parent, self._credential, held)
+def _scrub_strings(value, scrub: Callable[[str], str]):
+    """Return JSON-native ``value`` with every key and string passed through ``scrub``."""
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, dict):
+        return {scrub(key): _scrub_strings(item, scrub) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_strings(item, scrub) for item in value]
+    return value
 
 
 def _render_exception(exception) -> str:
@@ -534,45 +396,40 @@ def _add_emoji_to_record(
         use_emojis: Whether to add emojis to log records
         convert_to_text: Convert emojis to ASCII text (for machine-readable logs)
         allow_all: Allow all emojis without filtering (pass-through user emojis)
-        mask_sensitive: Apply sensitive data masking (default: True)
-        masking_level: legacy filter selector. ``"simple"`` uses the
-            field-name regex; ``"advanced"`` / ``"advanced-ner"`` emit
-            a deprecation warning and degrade to the field-name path
-            because NLP/NER scrubbing has been dropped from scope.
-            For PII-value detection use ``scrubber=`` with
-            :func:`logger.scrub.build_scrubber`.
+        mask_sensitive: With no ``scrubber``, False builds one that scrubs no text.
+        masking_level: With no ``scrubber``, the legacy selector ``setup()`` maps
+            to a :class:`ScrubConfig`: ``"simple"`` leaves PII out.
         rate_limit_filter: Optional RateLimitFilter instance for suppressing repeated messages
-        scrubber: Optional :class:`Scrubber` instance to use instead of
-            building one from ``mask_sensitive``/``masking_level``.
-            When provided, takes precedence over the legacy args.
-            Per spec Section 5.6, the scrubber's ``config.log_levels`` gate
-            controls which log levels get scrubbed.
+        scrubber: The :class:`Scrubber` to run. Its ``config.log_levels``, when it
+            has one, says which levels have their text scrubbed.
 
     Returns:
         Filter function for loguru
     """
-    # Build a Scrubber. Either explicit (preferred) or legacy.
     if scrubber is None:
-        sensitive_filter = get_sensitive_filter(level=masking_level) if mask_sensitive else None
-        # Map loguru level names to ScrubConfig.log_levels attribute names.
-        # Legacy path doesn't honour log-level gating (no log_levels
-        # config in the legacy SensitiveDataFilter).
-        log_levels = None
-    else:
-        sensitive_filter = None
-        # Pull log-level gate from the scrubber's config if it's a
-        # LayeredScrubber; otherwise default to all-on.
-        log_levels = getattr(getattr(scrubber, "config", None), "log_levels", None)
+        scrubber = resolve_scrubber(mask_sensitive=mask_sensitive, masking_level=masking_level)
+    log_levels = getattr(getattr(scrubber, "config", None), "log_levels", None)
+
+    def _gated(level_name: str) -> bool:
+        """Return True when text at this level is scrubbed."""
+        return log_levels is None or _scrub_level_enabled(level_name, log_levels)
 
     def _scrub_str(text: str, level_name: str) -> str:
-        """Run the active scrubbing path against a single string."""
-        if scrubber is not None:
-            if log_levels is None or _scrub_level_enabled(level_name, log_levels):
-                return scrubber.scrub(text)
-            return text
-        if sensitive_filter is not None:
-            return sensitive_filter._mask_sensitive_string(text)
-        return text
+        """Scrub one string, or return it as it is at a level the gate leaves off."""
+        return scrubber.scrub(text) if _gated(level_name) else text
+
+    def _scrub_fields(extra: dict, level_name: str) -> Any:
+        """Return the record's fields as scrubbed JSON-native data, a credential name's value masked at every level."""
+        names_only = not _gated(level_name)
+        if isinstance(scrubber, LayeredScrubber):
+            return scrubber.scrub_value(
+                extra, names_only=names_only, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
+            )
+        names = credential_scrubber(credential_terms(), ("field",))
+        fields, _report = names.scrub_value(
+            extra, default=str, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
+        )
+        return fields if names_only else _scrub_strings(fields, scrubber.scrub)
 
     def _scrub_exception_chain(exc: BaseException | None, level_name: str) -> None:
         """Scrub the string args of ``exc``, its causes, contexts and group members, in place."""
@@ -599,23 +456,7 @@ def _add_emoji_to_record(
             return f"<traceback not logged: {type(exc).__name__} while rendering it>"
 
     # Every sink setup() adds shares one scrubber, so the first sink's filter does the work for all.
-    scrubbed_by = id(scrubber if scrubber is not None else sensitive_filter)
-
-    # Field names repeat from call to call; a cached result holds only while the sensitive-name set is unchanged.
-    key_cache: dict[tuple[str, str], str] = {}
-    key_cache_names: set[str] = set()
-
-    def _scrub_key(text: str, level_name: str, sensitive_keys: set[str]) -> str:
-        """Scrub a field name, reusing the result for a name already seen."""
-        if sensitive_keys != key_cache_names or len(key_cache) >= _KEY_CACHE_SIZE:
-            key_cache.clear()
-            key_cache_names.clear()
-            key_cache_names.update(sensitive_keys)
-        cached = key_cache.get((text, level_name))
-        if cached is None:
-            cached = _scrub_str(text, level_name)
-            key_cache[(text, level_name)] = cached
-        return cached
+    scrubbed_by = id(scrubber)
 
     def _scrub_record(record) -> None:
         """Scrub the message, traceback and fields, swapping ``extra`` for a :class:`_Fields`.
@@ -639,13 +480,7 @@ def _add_emoji_to_record(
         if record["exception"] is not None:
             fields.exception_text = _scrubbed_traceback(record["exception"], level_name)
         try:
-            sensitive_keys = SENSITIVE_FIELDS | SensitiveDataFilter._custom_fields
-            walker = _FieldWalker(
-                lambda text: _scrub_str(text, level_name),
-                lambda text: _scrub_key(text, level_name, sensitive_keys),
-                _term_pattern(frozenset(sensitive_keys)),
-            )
-            fields.update(walker.fields(extra))
+            fields.update(_scrub_fields(extra, level_name))
         except Exception as exc:
             fields.clear()
             fields["<fields not logged>"] = type(exc).__name__
@@ -958,18 +793,11 @@ def setup(
             - None (default): masking on; ``logging.mask_sensitive_data`` does not reach ``setup()``
             - True: Enable masking of passwords, tokens, API keys, etc.
             - False: Disable masking (NOT recommended for production)
-        masking_level: legacy selector for the field-name filter
-            - None (default): the scrub defaults; ``logging.masking_level`` does not reach ``setup()``
-            - "simple": Fast regex on field names (this is the only
-              path; ships in core)
-            - "advanced" / "advanced-ner": deprecated. NLP/NER
-              scrubbing was dropped from scope. These selectors emit
-              a one-shot deprecation warning and degrade to ``"simple"``.
-
-            For PII-value detection (emails, phones, credit cards,
-            national IDs) use the ``scrubber=`` argument with a
-            :class:`Scrubber` from
-            :func:`scalo.logger.scrub.build_scrubber`.
+        masking_level: legacy selector mapped to a ``ScrubConfig``
+            - None (default): the scrub defaults, every layer on. ``logging.masking_level`` does not reach ``setup()``
+            - "simple": secrets and credential names, no PII
+            - "advanced": every layer, as the defaults
+            - "advanced-ner": deprecated, warns and acts as ``"advanced"``
         rate_limit_sec: Rate limit period in seconds for repeated messages
             - None (default): no rate limiting; ``logging.rate_limit_sec`` does not reach ``setup()``
             - 0: Disable rate limiting
