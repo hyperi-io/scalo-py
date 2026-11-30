@@ -177,14 +177,6 @@ def _emit_pattern_versions(metrics: ScrubMetrics) -> None:
     except Exception:
         pass
 
-    # detect-secrets -- still available as the entropy/heuristic fallback path.
-    try:
-        from importlib.metadata import version as _pkg_version
-
-        metrics.set_pattern_version("detect-secrets", _pkg_version("detect-secrets"))
-    except Exception:
-        pass
-
     # Bundled national-IDs registry -- version stamped in the TOML.
     try:
         from .pii import load_registry

@@ -433,19 +433,6 @@ def test_uvicorns_colour_message_is_not_a_field(monkeypatch):
     assert record["fields"] == {}
 
 
-def test_detect_secrets_loses_its_own_handler(monkeypatch):
-    raw = io.StringIO()
-    library_logger = logging.getLogger("detect-secrets")
-    library_logger.addHandler(logging.StreamHandler(raw))
-    stream = _setup(monkeypatch)
-
-    library_logger.error("password=%s", opaque_secret("detectsecrets"))
-
-    assert raw.getvalue() == ""
-    assert library_logger.handlers == []
-    assert "REDACTED" in _only_json(stream)["message"]
-
-
 # ---------------------------------------------------------------------------
 # configuration edges
 # ---------------------------------------------------------------------------

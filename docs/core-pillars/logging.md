@@ -105,7 +105,7 @@ On the `ServiceApp` path the level comes from these, highest first:
 Libraries that log through the stdlib `logging` module -- uvicorn, clickhouse_connect, botocore, and scalo's secrets and config reloader -- go through the same sinks. `setup()` replaces the root logger's handlers with one that re-emits each record through loguru, so it gets the same format, the same scrubbing, and its `extra=` dict as fields. The call site reported is the library's, not the handler's.
 
 - The root logger's other handlers are removed, so nothing is written twice. The root level follows `level`.
-- `uvicorn`, `uvicorn.error`, `uvicorn.access` and `detect-secrets` lose their handlers and propagate.
+- `uvicorn`, `uvicorn.error` and `uvicorn.access` lose their handlers and propagate.
 - uvicorn reattaches its handlers whenever a `uvicorn.Config` is built, so build it with `log_config=None` after `setup()`.
 - A handler a library attaches after `setup()` still writes unscrubbed, and `logging.basicConfig(force=True)` removes the bridge altogether.
 
