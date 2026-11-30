@@ -107,21 +107,7 @@ LAST_LABEL_VECTORS: tuple[tuple[str, str, str], ...] = (
     ("pct2540_address", "kim%2540example.com", "[EMAIL_REDACTED]"),
 )
 
-# grippo 0.1.0 reads an address after a double-encoded %25XX escape from the wrong start, so these leak.
-_GRIPPO_GAP = pytest.mark.xfail(
-    strict=True, reason="grippo 0.1.0 misreads an email after a double-encoded escape such as %253D or %2522"
-)
-_DOUBLE_ENCODED_ESCAPE_BEFORE = {"nested_url_double_encoded"}
-
-_PARAMS = [
-    pytest.param(
-        text,
-        expected,
-        id=vector_id,
-        marks=[_GRIPPO_GAP] if vector_id in _DOUBLE_ENCODED_ESCAPE_BEFORE else [],
-    )
-    for vector_id, text, expected in VECTORS + LAST_LABEL_VECTORS
-]
+_PARAMS = [pytest.param(text, expected, id=vector_id) for vector_id, text, expected in VECTORS + LAST_LABEL_VECTORS]
 
 
 @pytest.mark.parametrize(("text", "expected"), _PARAMS)
@@ -153,7 +139,6 @@ def test_logger_redacts_encoded_email_in_message_and_field(log_capture: io.Strin
     assert out.count("[EMAIL_REDACTED]") == 2
 
 
-@_GRIPPO_GAP
 @pytest.mark.parametrize("escape", ["%2522", "%253D", "%253F"])
 @pytest.mark.parametrize("at", ["@", "%40", "%2540"])
 def test_an_address_after_a_double_encoded_escape_is_redacted_whole(escape: str, at: str) -> None:

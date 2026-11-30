@@ -88,19 +88,18 @@ These rules are checked against scalo-rs's credential-masking corpus, copied as 
 
 ## Layer 3 email addresses
 
-L3 redacts an email address written literally or percent-encoded, the way a URL or an HTTP or IdP error writes it: `@` as `%40` or `%2540`, and `+` in the local part as `%2B` or `%252B`, hex in either case. The address alone is replaced, so a single-encoded escape before it survives:
+L3 redacts an email address written literally or percent-encoded, the way a URL or an HTTP or IdP error writes it: `@` as `%40` or `%2540`, and `+` in the local part as `%2B` or `%252B`, hex in either case. The address alone is replaced, so an escape before it survives:
 
 | Input | Output |
 |-------|--------|
 | `userKey=sentinel.user%40example.com` | `userKey=[EMAIL_REDACTED]` |
 | `filter=login%20eq%20%22sentinel.user%40example.com%22` | `filter=login%20eq%20%22[EMAIL_REDACTED]%22` |
+| `next=%253Fuser%253Dsentinel.user%2540example.com` | `next=%253Fuser%253D[EMAIL_REDACTED]` |
 | `discount=50%40off` | unchanged, no dot in the domain |
 | `pkg@1.2.3`, `lodash%404.17.21` | unchanged, no letter in the last domain label |
 | `user@10.0.0.1` | unchanged, an IPv4 host is not an email domain |
 
 Both forms need a local part, a separator and a dotted domain with a letter in its last label. Package version pins and npm or pip specs therefore pass through, and so does `user@10.0.0.1`.
-
-grippo 0.1.0 reads an address that follows a double-encoded escape such as `%253D` or `%2522` from the wrong start. `next=%253Fuser%253Dsentinel.user%2540example.com` keeps `sentinel` in clear, and `q=%253Dalice%2540example.com` is not redacted at all. Mask such a value by its field name until grippo reads it.
 
 L3 cannot detect an opaque provider user id such as Okta's `00u1sentinel2abc3`. Mask it by field name: `SensitiveDataFilter.add_sensitive_fields({"okta_user_id"})` masks a bound `okta_user_id` field and `okta_user_id=...` in message text.
 
