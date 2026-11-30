@@ -60,9 +60,7 @@ dependencies = [
     # 4.14.2 fixes CVE-2026-63374 and CVE-2026-64847.
     "anyio>=4.14.2",
     "asyncer>=0.0.17",
-    "phonenumbers>=9.0.0",
-    "python-stdnum>=2.2",
-    "regex>=2026.0.0",
+    "grippo>=0.1.1,<0.2",
 ]
 
 license = "Apache-2.0"
@@ -388,10 +386,8 @@ ignore_missing_imports = true
 index-strategy = "unsafe-best-match"
 # Supply-chain cooldown. A CVE fix bypasses it with a per-package entry.
 exclude-newer = "7 days"
-# pyasn1 CVE-2026-119194 to CVE-2026-119197 are fixed in 0.6.5 (2026-10-27). A
-# per-package entry replaces the global span rather than widening it, so remove this
-# one on 2026-11-03.
-exclude-newer-package = { pyasn1 = "2026-10-28T00:00:00Z" }
+# grippo is our own package, so its releases skip the cooldown.
+exclude-newer-package = { grippo = false }
 # Security floors on transitive packages, over what their dependents declare.
 override-dependencies = [
     # Security fixes are exempt from the release-age cooldown.

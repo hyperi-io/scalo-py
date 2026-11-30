@@ -1,15 +1,21 @@
 #  Project:   scalo
 #  File:      tests/unit/test_scrub_chain.py
-#  Purpose:   Tests for Scrubber Protocol, LayeredScrubber, NoOpScrubber
+#  Purpose:   Tests for the Scrubber protocol, LayeredScrubber, NoOpScrubber and ScrubConfig
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Tests for the discrete-object scrubber surface."""
+"""Tests for the scrubber protocol, NoOpScrubber, LayeredScrubber and ScrubConfig defaults."""
 
+import hashlib
+import hmac
+import re
+
+import grippo
 import pytest
 
+from scalo.logger.filters import SensitiveDataFilter
 from scalo.logger.scrub import (
     LayeredScrubber,
     NoOpScrubber,
@@ -62,135 +68,6 @@ class TestNoOpScrubber:
 
 
 # ---------------------------------------------------------------------------
-# LayeredScrubber -- composition
-# ---------------------------------------------------------------------------
-
-
-class _UpperLayer:
-    """Test layer: uppercases text."""
-
-    def scrub(self, text: str) -> str:
-        return text.upper()
-
-
-class _ReverseLayer:
-    """Test layer: reverses text."""
-
-    def scrub(self, text: str) -> str:
-        return text[::-1]
-
-
-class _BrokenLayer:
-    """Test layer: always raises."""
-
-    def __init__(self):
-        self.calls = 0
-
-    def scrub(self, text: str) -> str:
-        self.calls += 1
-        raise RuntimeError("intentional")
-
-
-class TestLayeredScrubberComposition:
-    def test_empty_chain_passes_through(self):
-        s = LayeredScrubber(layers=[])
-        assert s.scrub("hello") == "hello"
-
-    def test_single_layer(self):
-        s = LayeredScrubber(layers=[_UpperLayer()])
-        assert s.scrub("hello") == "HELLO"
-
-    def test_layers_apply_in_order(self):
-        # Upper THEN reverse: "hello" -> "HELLO" -> "OLLEH"
-        s = LayeredScrubber(layers=[_UpperLayer(), _ReverseLayer()])
-        assert s.scrub("hello") == "OLLEH"
-
-    def test_order_matters(self):
-        # Layers are applied in declaration order -- confirmed via a
-        # spy that records its name on every scrub() call.
-        order_log = []
-
-        class _LoggedLayer:
-            def __init__(self, name):
-                self.name = name
-
-            def scrub(self, text):
-                order_log.append(self.name)
-                return text
-
-        s = LayeredScrubber(layers=[_LoggedLayer("a"), _LoggedLayer("b"), _LoggedLayer("c")])
-        s.scrub("x")
-        assert order_log == ["a", "b", "c"]
-
-
-# ---------------------------------------------------------------------------
-# LayeredScrubber -- disabled / observe-only
-# ---------------------------------------------------------------------------
-
-
-class TestLayeredScrubberDisabled:
-    def test_master_disable_returns_input(self):
-        s = LayeredScrubber(
-            config=ScrubConfig(enabled=False),
-            layers=[_UpperLayer()],
-        )
-        assert s.scrub("hello") == "hello"
-
-    def test_observe_only_runs_layers_but_returns_input(self):
-        spy = _UpperLayer()
-        s = LayeredScrubber(
-            config=ScrubConfig(observe_only=True),
-            layers=[spy],
-        )
-        # In observe-only mode, output equals input
-        assert s.scrub("hello") == "hello"
-        # But the layer was still called (smoke check via behaviour --
-        # in full impl, metrics emitted; here we trust the
-        # implementation's intent)
-
-
-# ---------------------------------------------------------------------------
-# LayeredScrubber -- fail-safe
-# ---------------------------------------------------------------------------
-
-
-class TestLayeredScrubberFailSafe:
-    def test_broken_layer_does_not_propagate(self):
-        s = LayeredScrubber(layers=[_BrokenLayer()])
-        with pytest.warns(RuntimeWarning, match="intentional"):
-            result = s.scrub("hello")
-        # Input returned unchanged on layer failure
-        assert result == "hello"
-
-    def test_broken_layer_retried_but_warns_once(self):
-        broken = _BrokenLayer()
-        s = LayeredScrubber(layers=[broken])
-        with pytest.warns(RuntimeWarning):
-            s.scrub("first call")
-        # Second call: a transient failure must NOT permanently disable a
-        # PII/secret scrubber, so the layer is RETRIED -- but the warning is
-        # only emitted once (warn-once, not a permanent skip).
-        import warnings as _w
-
-        with _w.catch_warnings(record=True) as captured:
-            _w.simplefilter("always")
-            s.scrub("second call")
-        # No new RuntimeWarning emitted for the second call (warn-once)
-        assert not any(issubclass(w.category, RuntimeWarning) for w in captured)
-        # Layer's scrub() WAS retried on the second call (not permanently disabled)
-        assert broken.calls == 2
-
-    def test_other_layers_still_apply_after_broken_one(self):
-        # _BrokenLayer in middle; _UpperLayer first; _ReverseLayer last
-        # Expected: upper applied; broken skipped; reverse applied
-        s = LayeredScrubber(layers=[_UpperLayer(), _BrokenLayer(), _ReverseLayer()])
-        with pytest.warns(RuntimeWarning):
-            result = s.scrub("hello")
-        # "hello" -> upper -> "HELLO" -> broken (skip) -> reverse -> "OLLEH"
-        assert result == "OLLEH"
-
-
-# ---------------------------------------------------------------------------
 # ScrubConfig -- defaults
 # ---------------------------------------------------------------------------
 
@@ -226,7 +103,6 @@ class TestScrubConfigDefaults:
         assert v.phone is True
 
     def test_national_ids_default_au_only(self):
-        # AU ships pre-curated; other countries are seeded stubs.
         v = ScrubConfig().pii.validators
         assert v.national_ids.enabled == ["au"]
 
@@ -252,18 +128,93 @@ class TestScrubConfigDefaults:
 
 
 # ---------------------------------------------------------------------------
+# LayeredScrubber -- credential terms, hashing, record fields
+# ---------------------------------------------------------------------------
+
+
+class TestLayeredScrubberTerms:
+    def test_a_field_added_after_the_first_scrub_masks_from_then_on(self):
+        s = LayeredScrubber()
+        assert s.scrub("chain_scrub_term=abc") == "chain_scrub_term=abc"
+        SensitiveDataFilter.add_sensitive_fields({"chain_scrub_term"})
+        try:
+            assert s.scrub("chain_scrub_term=abc") == "chain_scrub_term=[CREDENTIAL_FIELD_REDACTED]"
+        finally:
+            SensitiveDataFilter._custom_fields.discard("chain_scrub_term")
+            SensitiveDataFilter._generation += 1
+
+
+class TestLayeredScrubberHash:
+    def test_the_same_value_hashes_the_same_and_another_differently(self, monkeypatch):
+        monkeypatch.setenv("LOG_SCRUB_HASH_KEY", "test-key")
+        s = LayeredScrubber(ScrubConfig(hash_redaction=True))
+        first, again, other = (
+            s.scrub(f"to {address}") for address in ("a@example.com", "a@example.com", "b@example.com")
+        )
+        assert first == again != other
+        assert re.fullmatch(r"to \[EMAIL_[0-9a-f]{16}\]", first)
+
+    @pytest.mark.parametrize(
+        ("key", "expected"),
+        [("fleet-key", "[EMAIL_a8a30ba0507c619c]"), ("x" * 200, "[EMAIL_cf3f1d8a636a15d6]")],
+    )
+    def test_known_answers_from_the_configured_key(self, monkeypatch, key, expected):
+        monkeypatch.setenv("LOG_SCRUB_HASH_KEY", key)
+        assert LayeredScrubber(ScrubConfig(hash_redaction=True)).scrub("alice@example.com") == expected
+
+    @pytest.mark.parametrize("key", [b"", b"fleet-key", b"x" * 200])
+    def test_the_hash_is_hmac_sha256_of_the_value_truncated_to_16_hex(self, key):
+        digest = hmac.new(key, b"alice@example.com", hashlib.sha256).hexdigest()[:16]
+        hashed = grippo.Scrubber(layers=["pii"], redaction="hash", hash_key=key)
+        assert hashed.scrub_text("alice@example.com")[0] == f"[EMAIL_{digest}]"
+
+    def test_without_a_configured_key_each_scrubber_draws_its_own(self, monkeypatch):
+        monkeypatch.delenv("LOG_SCRUB_HASH_KEY", raising=False)
+        config = ScrubConfig(hash_redaction=True)
+        assert LayeredScrubber(config).scrub("a@example.com") != LayeredScrubber(config).scrub("a@example.com")
+
+
+class TestLayeredScrubberValue:
+    """scrub_value reads a record's fields: credential values always, the rest as the config says."""
+
+    FIELDS = {"password": "hunter2", "note": "password=hunter2", "to": "a@example.com"}
+
+    def _value(self, scrubber, **kwargs):
+        return scrubber.scrub_value(dict(self.FIELDS), max_depth=32, max_strings=64, **kwargs)
+
+    def test_every_layer_reads_the_fields(self):
+        assert self._value(LayeredScrubber()) == {
+            "password": "[CREDENTIAL_FIELD_REDACTED]",
+            "note": "password=[CREDENTIAL_FIELD_REDACTED]",
+            "to": "[EMAIL_REDACTED]",
+        }
+
+    @pytest.mark.parametrize(
+        ("config", "names_only"),
+        [
+            pytest.param(ScrubConfig(), True, id="names-only"),
+            pytest.param(ScrubConfig(enabled=False), False, id="disabled"),
+            pytest.param(ScrubConfig(observe_only=True), False, id="observe-only"),
+        ],
+    )
+    def test_a_credential_name_masks_its_value_when_nothing_else_is_scrubbed(self, config, names_only):
+        assert self._value(LayeredScrubber(config), names_only=names_only) == {
+            "password": "[CREDENTIAL_FIELD_REDACTED]",
+            "note": "password=hunter2",
+            "to": "a@example.com",
+        }
+
+
+# ---------------------------------------------------------------------------
 # LayeredScrubber -- repr
 # ---------------------------------------------------------------------------
 
 
 class TestLayeredScrubberRepr:
-    def test_repr_lists_layers(self):
-        s = LayeredScrubber(layers=[_UpperLayer(), NoOpScrubber()])
-        r = repr(s)
-        assert "_UpperLayer" in r
-        assert "NoOpScrubber" in r
+    def test_repr_lists_the_grippo_layers(self):
+        r = repr(LayeredScrubber())
+        assert "layers=['field', 'secret', 'text', 'pii']" in r
         assert "enabled=True" in r
 
     def test_repr_shows_observe_only(self):
-        s = LayeredScrubber(config=ScrubConfig(observe_only=True), layers=[])
-        assert "observe_only=True" in repr(s)
+        assert "observe_only=True" in repr(LayeredScrubber(config=ScrubConfig(observe_only=True)))

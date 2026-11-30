@@ -99,6 +99,11 @@ class ScrubMetrics:
         """Return a no-op instance for tests / when metrics are off."""
         return cls(backend=None)
 
+    @property
+    def enabled(self) -> bool:
+        """True when a backend records what the scrubber counts."""
+        return self._matches is not None
+
     def _gate_type(self, type_: str) -> str:
         """Return the type-label to record after applying cardinality cap.
 
@@ -143,12 +148,12 @@ class ScrubMetrics:
             )
             self._errors = backend.counter(
                 "log_scrub_errors_total",
-                "Scrub layer failures (fail-safe trigger)",
+                "Scrub failures, each withholding the text it was given",
                 labels=["layer", "error_type"],
             )
             self._skipped = backend.gauge(
                 "log_scrub_skipped_rules_total",
-                "Scrub rules that couldn't compile in this implementation",
+                "Scrub rules the build left out",
                 labels=["layer", "rule_id"],
             )
             self._duration = backend.histogram(
@@ -190,7 +195,7 @@ class ScrubMetrics:
             pass
 
     def inc_error(self, layer: str, error_type: str) -> None:
-        """Increment ``log_scrub_errors_total`` on fail-safe trigger."""
+        """Increment ``log_scrub_errors_total`` on a scrub failure."""
         if self._errors is None:
             return
         try:
@@ -199,7 +204,7 @@ class ScrubMetrics:
             pass
 
     def set_skipped(self, layer: str, rule_id: str, value: int = 1) -> None:
-        """Set ``log_scrub_skipped_rules_total`` for rules that didn't compile."""
+        """Set ``log_scrub_skipped_rules_total`` for a rule the build left out."""
         if self._skipped is None:
             return
         try:

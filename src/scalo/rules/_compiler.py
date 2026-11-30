@@ -17,8 +17,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import cel as _cel
+import grippo
 
-from scalo.expression.cel import EVALUATION_ERRORS, compile_diagnosed
+from scalo.expression.cel import compile_diagnosed
 from scalo.expression.profile import ProfileConfig, cascade_profile
 
 from ._errors import RuleDiagnostic, error, quoted, warning
@@ -164,33 +165,23 @@ class _Failed:
 
 _FAILED = _Failed()
 
-# Patterns run on cel's Rust regex engine, which refuses lookaround and anchors `$` at the very end, unlike `re`.
-_REGEX_PROGRAM = _cel.compile("text.matches(pattern)")
 
+def _regex_matcher(pattern: str) -> grippo.StrMatcher | str:
+    """Return ``pattern`` built as grippo's matcher, or why it refuses it.
 
-def _regex_fault(pattern: str) -> str | None:
-    """Why the regex engine refuses ``pattern``, or ``None`` when it accepts it."""
+    grippo reads a pattern as Rust's regex does: no lookaround or backreference,
+    and `$` only at the very end of the text.
+    """
     if not pattern:
         return "is an empty pattern, which matches every position"
     try:
-        _REGEX_PROGRAM.execute({"text": "", "pattern": pattern})
-    except EVALUATION_ERRORS as e:
-        detail = str(e).removeprefix("Function 'matches' error: ")
-        detail = detail.removesuffix(" Check function arguments and their types.")
-        return f"is not a pattern the regex engine accepts: {detail}"
-    return None
+        return grippo.StrMatcher(pattern)
+    except ValueError as e:
+        return f"is not a pattern the regex engine accepts: {e}"
 
 
-def _regex_test(pattern: str) -> Callable[[Found], bool]:
-    def test(found: Found) -> bool:
-        if not isinstance(found, str):
-            return False
-        try:
-            return _REGEX_PROGRAM.execute({"text": found, "pattern": pattern}) is True
-        except EVALUATION_ERRORS:
-            return False
-
-    return test
+def _regex_test(matcher: grippo.StrMatcher) -> Callable[[Found], bool]:
+    return lambda found: isinstance(found, str) and matcher.is_match(found)
 
 
 def _exists(found: Found) -> bool:
@@ -493,10 +484,11 @@ class _Builder:
                 rule,
             )
             return None
-        if (fault := _regex_fault(pattern)) is not None:
-            self.fault(f"{at}.value", fault, rule)
+        matcher = _regex_matcher(pattern)
+        if isinstance(matcher, str):
+            self.fault(f"{at}.value", matcher, rule)
             return None
-        return _regex_test(pattern)
+        return _regex_test(matcher)
 
     def shadow_warnings(self, spec: RuleSetSpec) -> None:
         """Warn on each row an earlier row of the same target always fires before."""

@@ -69,7 +69,7 @@ def test_a_stdlib_record_is_scalo_formatted_and_scrubbed_in_text(monkeypatch):
     assert "REDACTED" in line
 
 
-def test_stdlib_extra_becomes_fields_and_is_scrubbed(monkeypatch):
+def test_stdlib_extra_becomes_fields_and_a_credential_takes_grippos_token(monkeypatch):
     stream = _setup(monkeypatch)
     secret = opaque_secret("extrapassword")
 
@@ -77,7 +77,7 @@ def test_stdlib_extra_becomes_fields_and_is_scrubbed(monkeypatch):
 
     (record,) = _json_lines(stream)
     assert record["fields"]["job"] == "j1"
-    assert record["fields"]["password"] == "***REDACTED***"
+    assert record["fields"]["password"] == "[CREDENTIAL_FIELD_REDACTED]"
     assert secret not in stream.getvalue()
 
 

@@ -13,6 +13,7 @@ Every value is built at runtime, so no secret-shaped literal sits in source.
 
 import contextlib
 import json
+import logging
 import random
 import re
 import signal
@@ -21,25 +22,36 @@ import sys
 import threading
 from pathlib import Path
 
+import grippo
 import pytest
 from common.fake_secrets import opaque_secret
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
+from grippo import mask_url_userinfo, url_passwords
 from loguru import logger
 
 from scalo.kafka.config import mask_credentials
-from scalo.logger import filters
-from scalo.logger.filters import (
-    _MAX_WRAPPER_LEN,
-    MASK_VALUE,
-    SensitiveDataFilter,
-    _Wrappers,
-    mask_url_userinfo,
-    url_passwords,
-)
+from scalo.logger.filters import SensitiveDataFilter
 from scalo.logger.logger import setup
-from scalo.logger.scrub import FieldNameScrubber, build_scrubber
+from scalo.logger.scrub import PiiConfig, ScrubConfig, SecretsConfig, build_scrubber
 
 SECRET = opaque_secret("credname")
+
+# grippo's token for a value masked by its name.
+MASK_VALUE = "[CREDENTIAL_FIELD_REDACTED]"
+
+# What grippo's URL masker writes when the caller names no mask.
+URL_MASK = grippo.MASK_VALUE
+
+# Credential pairs alone: the text layer with the secret and PII layers off.
+PAIRS = build_scrubber(ScrubConfig(secrets=SecretsConfig(enabled=False), pii=PiiConfig(enabled=False)))
+
+
+def _filtered(value):
+    """Return ``value`` as a stdlib record's message once SensitiveDataFilter has run."""
+    record = logging.LogRecord("names", logging.INFO, __file__, 0, value, None, None)
+    SensitiveDataFilter().filter(record)
+    return record.msg
+
 
 # Credential names that each spelling rule has to reach: exact, case, kebab, camel, run-together, prefixed.
 CREDENTIAL_KEYS = [
@@ -227,13 +239,13 @@ def test_a_url_password_holding_an_at_sign_and_a_separator_is_masked_in_a_messag
 
 
 # ---------------------------------------------------------------------------
-# dicts through the legacy SensitiveDataFilter
+# dicts through SensitiveDataFilter
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("key", CREDENTIAL_KEYS)
 def test_a_dict_key_named_as_a_credential_is_masked(key):
-    masked = SensitiveDataFilter()._mask_sensitive_dict({key: SECRET, "host": "db"})
+    masked = _filtered({key: SECRET, "host": "db"})
 
     assert masked == {key: MASK_VALUE, "host": "db"}
 
@@ -246,7 +258,7 @@ def test_nested_dicts_and_lists_of_dicts_are_masked():
         "partitioner": {"key": "order_id"},
     }
 
-    masked = SensitiveDataFilter()._mask_sensitive_dict(data)
+    masked = _filtered(data)
 
     assert masked == {
         "kafka": {"brokers": "b1:9092", "sasl": {"saslPassword": MASK_VALUE}},
@@ -256,14 +268,14 @@ def test_nested_dicts_and_lists_of_dicts_are_masked():
     }
 
 
-def test_a_non_string_dict_key_does_not_break_masking():
-    masked = SensitiveDataFilter()._mask_sensitive_dict({1: "one", "apiKey": SECRET})
+def test_a_non_string_dict_key_is_read_as_its_text():
+    masked = _filtered({1: "one", "apiKey": SECRET})
 
-    assert masked == {1: "one", "apiKey": MASK_VALUE}
+    assert masked == {"1": "one", "apiKey": MASK_VALUE}
 
 
 # ---------------------------------------------------------------------------
-# text through L2
+# text through the text layer
 # ---------------------------------------------------------------------------
 
 
@@ -280,7 +292,7 @@ def test_a_non_string_dict_key_does_not_break_masking():
     ],
 )
 def test_a_credential_key_in_text_is_masked(line, expected):
-    assert FieldNameScrubber().scrub(line) == expected
+    assert PAIRS.scrub(line) == expected
 
 
 @pytest.mark.parametrize(
@@ -292,7 +304,7 @@ def test_a_credential_key_in_text_is_masked(line, expected):
     ],
 )
 def test_a_credential_key_inside_another_pair_is_still_judged(line, expected):
-    assert FieldNameScrubber().scrub(line) == expected
+    assert PAIRS.scrub(line) == expected
 
 
 @pytest.mark.parametrize(
@@ -304,7 +316,7 @@ def test_a_credential_key_inside_another_pair_is_still_judged(line, expected):
     ],
 )
 def test_an_unquoted_value_runs_across_digit_groups(line, expected):
-    assert FieldNameScrubber().scrub(line) == expected
+    assert PAIRS.scrub(line) == expected
 
 
 @pytest.mark.parametrize(
@@ -320,7 +332,7 @@ def test_the_default_chain_never_leaves_part_of_a_number_under_a_named_key(line,
 
 
 # ---------------------------------------------------------------------------
-# quoted values through L2
+# quoted values through the text layer
 # ---------------------------------------------------------------------------
 
 
@@ -361,7 +373,7 @@ def test_the_default_chain_never_leaves_part_of_a_number_under_a_named_key(line,
     ],
 )
 def test_an_escaped_quote_does_not_end_a_quoted_value(line, expected):
-    assert FieldNameScrubber().scrub(line) == expected
+    assert PAIRS.scrub(line) == expected
 
 
 @pytest.mark.parametrize(
@@ -372,7 +384,7 @@ def test_an_escaped_quote_does_not_end_a_quoted_value(line, expected):
     ],
 )
 def test_a_quoted_value_with_no_unescaped_close_is_masked_to_its_next_quote(line, expected):
-    assert FieldNameScrubber().scrub(line) == expected
+    assert PAIRS.scrub(line) == expected
 
 
 def _quoted_end(text: str, start: int, *, multiline: bool) -> int | None:
@@ -451,51 +463,15 @@ def _reference_colon(value: str) -> str:
 def test_a_quoted_value_is_read_as_a_scanner_reads_it():
     rng = random.Random(17)
     alphabet = ["a", "b", " ", "\n", '"', '"', "'", "'", "\\", "\\"]
-    scrubber = FieldNameScrubber()
+    scrubber = PAIRS
     for _ in range(10_000):
         value = "".join(rng.choices(alphabet, k=rng.randint(0, 16)))
         assert scrubber.scrub("password=" + value) == _reference_equals(value), repr(value)
         assert scrubber.scrub('{"password": ' + value) == _reference_colon(value), repr(value)
 
 
-# The most regex input a scan may read per character of text. The scans here read up to 8, a rescan reads thousands.
-_READ_LIMIT_PER_CHARACTER = 32
-# A regex that backtracks inside one call reads no more input, so only a deadline sees it. Far above any linear run.
+# A scan that backtracks never returns, so only a deadline sees it. Far above any linear run.
 _HANG_BACKSTOP_SECONDS = 30
-
-
-class _CountingPattern:
-    """A compiled pattern that adds the input each call reads to a shared total.
-
-    A match counts the text it consumed, a search or a failed search the text it passed over, and a ``finditer`` or
-    ``sub`` the rest of the string. Every call counts for one more, so a loop that restarts shows too. A failed
-    ``match`` counts for one: the engine does not say how far it read.
-    """
-
-    def __init__(self, pattern: re.Pattern[str], total: list[int]) -> None:
-        self._pattern = pattern
-        self._total = total
-
-    def __getattr__(self, name):
-        return getattr(self._pattern, name)
-
-    def match(self, string, pos=0, endpos=sys.maxsize):
-        found = self._pattern.match(string, pos, endpos)
-        self._total[0] += 1 + (found.end() - pos if found else 0)
-        return found
-
-    def search(self, string, pos=0, endpos=sys.maxsize):
-        found = self._pattern.search(string, pos, endpos)
-        self._total[0] += 1 + (found.end() if found else min(endpos, len(string))) - pos
-        return found
-
-    def finditer(self, string, pos=0, endpos=sys.maxsize):
-        self._total[0] += 1 + min(endpos, len(string)) - pos
-        return self._pattern.finditer(string, pos, endpos)
-
-    def sub(self, repl, string, count=0):
-        self._total[0] += 1 + len(string)
-        return self._pattern.sub(repl, string, count)
 
 
 @contextlib.contextmanager
@@ -516,32 +492,6 @@ def _hang_backstop():
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-
-
-@pytest.fixture
-def regex_input(monkeypatch):
-    """Return ``read(scan, text)``: the characters of regex input ``scan(text)`` reads in ``scalo.logger.filters``."""
-
-    def read(scan, text):
-        total = [0]
-        with monkeypatch.context() as patch:
-            for name, value in list(vars(filters).items()):
-                if isinstance(value, re.Pattern):
-                    patch.setattr(filters, name, _CountingPattern(value, total))
-            with _hang_backstop():
-                scan(text)
-        return total[0]
-
-    return read
-
-
-def _assert_read_linearly(regex_input, scan, text):
-    """A linear scan reads each character a few times over, a quadratic one reads the text again from each head."""
-    read = regex_input(scan, text)
-
-    assert read <= _READ_LIMIT_PER_CHARACTER * len(text), (
-        f"{len(text)} characters read {read} characters of regex input"
-    )
 
 
 @pytest.mark.parametrize(
@@ -571,115 +521,14 @@ def _assert_read_linearly(regex_input, scan, text):
         pytest.param("&si" * 70_000, id="query-near-signature-names"),
     ],
 )
-def test_a_long_line_of_backslashes_and_quotes_is_masked_in_linear_time(regex_input, text):
-    _assert_read_linearly(regex_input, FieldNameScrubber().scrub, text)
+def test_a_long_line_of_backslashes_and_quotes_is_masked_before_the_deadline(text):
+    with _hang_backstop():
+        PAIRS.scrub(text)
 
 
 # ---------------------------------------------------------------------------
-# Name(...) values through L2
+# Name(...) values through the text layer
 # ---------------------------------------------------------------------------
-
-
-def _window_limit(text: str, start: int) -> int:
-    """Return the end of the longest run from ``start`` that fits in 4096 UTF-8 bytes."""
-    limit = start
-    used = 0
-    while limit < len(text) and used + len(text[limit].encode("utf-8", "surrogatepass")) <= _MAX_WRAPPER_LEN:
-        used += len(text[limit].encode("utf-8", "surrogatepass"))
-        limit += 1
-    return limit
-
-
-def _reference_wrapper_end(text: str, start: int) -> int | None:
-    """Find where a pass ends the ``Name(...)`` value at ``start``, one character at a time, as a check on the masker.
-
-    The name is an ASCII letter or ``_`` then letters, digits or ``_``. The
-    scan counts parentheses, skips a quoted string past its backslash escapes
-    across lines, and gives up at an unclosed string or 4096 UTF-8 bytes on.
-    """
-    if start >= len(text) or not (text[start].isascii() and (text[start].isalpha() or text[start] == "_")):
-        return None
-    at = start
-    while at < len(text) and text[at].isascii() and (text[at].isalnum() or text[at] == "_"):
-        at += 1
-    if at == len(text) or text[at] != "(":
-        return None
-    limit = _window_limit(text, start)
-    depth = 0
-    while at < limit:
-        char = text[at]
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return at + 1
-        elif char in "\"'":
-            at += 1
-            while at < limit and text[at] != char:
-                at += 2 if text[at] == "\\" else 1
-            if at >= limit:
-                return None
-        at += 1
-    return None
-
-
-def _escaped_close(text: str, start: int) -> int | None:
-    """Return the first quote matching the one at ``start`` that no backslash escapes, anywhere after it."""
-    at = start + 1
-    while at < len(text):
-        if text[at] == "\\":
-            at += 2
-            continue
-        if text[at] == text[start]:
-            return at
-        at += 1
-    return None
-
-
-def _reference_wrapper_reach(text: str, start: int, never: int) -> int | None:
-    """Find how far the ``Name(...)`` value at ``start`` runs, one character at a time, as a check on the masker.
-
-    The name is ASCII letters, digits or ``_``. A string closes at its first
-    quote no backslash escapes or, with none in the rest of the text, at its
-    next quote. The value runs to its close, or to ``never`` when that close,
-    or a string's, lies past 4096 UTF-8 bytes on or nowhere.
-    """
-    at = start
-    while at < len(text) and text[at].isascii() and (text[at].isalnum() or text[at] == "_"):
-        at += 1
-    if at == start or at == len(text) or text[at] != "(":
-        return None
-    limit = _window_limit(text, start)
-    depth = 0
-    while at < limit:
-        char = text[at]
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth == 0:
-                return at + 1
-        elif char in "\"'":
-            close = _escaped_close(text, at)
-            if close is None:
-                close = text.find(char, at + 1)
-            if close == -1 or close >= limit:
-                return never
-            at = close
-        at += 1
-    return never
-
-
-def test_a_wrapped_value_ends_where_a_character_scan_ends_it():
-    rng = random.Random(23)
-    alphabet = ["a", "_", "1", "(", "(", ")", ")", '"', '"', "'", "'", "\\", "\\", " ", "\n", "x(", "é"]
-    for _ in range(5_000):
-        text = "".join(rng.choices(alphabet, k=rng.randint(0, 40)))
-        wrappers = _Wrappers(text)
-        for start in range(len(text)):
-            expected = (_reference_wrapper_end(text, start), _reference_wrapper_reach(text, start, -1))
-            assert wrappers.read(start, -1) == expected, (text, start)
 
 
 @pytest.mark.parametrize(
@@ -695,8 +544,7 @@ def test_a_wrapped_value_is_read_whole_up_to_4096_bytes(value, whole):
     # Past the window the value never closes, so it is masked to the end of the text.
     expected = f"token={MASK_VALUE} next" if whole else f"token={MASK_VALUE}"
 
-    assert FieldNameScrubber().scrub(f"token={value} next") == expected
-    assert _Wrappers(value).read(0, -1) == ((len(value), len(value)) if whole else (None, -1))
+    assert PAIRS.scrub(f"token={value} next") == expected
 
 
 @pytest.mark.parametrize(
@@ -715,8 +563,9 @@ def test_a_wrapped_value_is_read_whole_up_to_4096_bytes(value, whole):
         pytest.param("pin: f(\\' x) " * 16_000, id="escaped-quote-closing-wrappers"),
     ],
 )
-def test_a_long_line_of_wrapped_values_is_masked_in_linear_time(regex_input, text):
-    _assert_read_linearly(regex_input, FieldNameScrubber().scrub, text)
+def test_a_long_line_of_wrapped_values_is_masked_before_the_deadline(text):
+    with _hang_backstop():
+        PAIRS.scrub(text)
 
 
 @pytest.mark.parametrize(
@@ -774,7 +623,7 @@ def test_a_long_line_of_wrapped_values_is_masked_in_linear_time(regex_input, tex
 def test_url_userinfo_is_masked_up_to_the_host(line, expected):
     text = line.format(pw="p" + "@" + SECRET, secret=SECRET)
 
-    assert FieldNameScrubber().scrub(text) == expected
+    assert PAIRS.scrub(text) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -828,7 +677,7 @@ def _reference_mask(text: str, mask: str, *, keep_user: bool) -> str:
 
 
 def test_the_url_masker_masks_the_password_to_the_last_at_sign_a_host_follows():
-    assert mask_url_userinfo("postgres://u:ab@cd/ef@host/db") == f"postgres://u:{MASK_VALUE}@host/db"
+    assert mask_url_userinfo("postgres://u:ab@cd/ef@host/db") == f"postgres://u:{URL_MASK}@host/db"
     assert mask_url_userinfo("kafka://svc:pw@b1:9092,b2:9092", "***") == "kafka://svc:***@b1:9092,b2:9092"
 
 
@@ -857,7 +706,7 @@ def test_the_url_masker_reads_random_text_as_the_grammar_does():
     alphabet = ["a", "B", "1", ".", ",", ":", ":", "/", "/", "@", "@", "?", "#", " ", "\\", "://"]
     for _ in range(20_000):
         text = "".join(rng.choices(alphabet, k=rng.randint(0, 24)))
-        assert mask_url_userinfo(text) == _reference_mask(text, MASK_VALUE, keep_user=True), repr(text)
+        assert mask_url_userinfo(text) == _reference_mask(text, URL_MASK, keep_user=True), repr(text)
         whole = mask_url_userinfo(text, "***", keep_user=False)
         assert whole == _reference_mask(text, "***", keep_user=False), repr(text)
 
@@ -875,12 +724,10 @@ def test_the_url_masker_reads_random_text_as_the_grammar_does():
         pytest.param("://" + "a" * 200_000, id="user-with-no-colon"),
     ],
 )
-def test_a_long_line_is_read_in_linear_time(regex_input, text):
-    def mask_both_ways(line):
-        mask_url_userinfo(line)
-        mask_url_userinfo(line, keep_user=False)
-
-    _assert_read_linearly(regex_input, mask_both_ways, text)
+def test_a_long_line_is_read_before_the_deadline(text):
+    with _hang_backstop():
+        mask_url_userinfo(text)
+        mask_url_userinfo(text, keep_user=False)
 
 
 # The per-character pattern that defines which URL passwords are masked, at a stack frame per character.
@@ -929,7 +776,7 @@ def test_a_10m_character_password_holds_no_memory_per_character(filler):
     pytest.importorskip("resource")
     script = (
         "import resource\n"
-        "from scalo.logger.filters import mask_url_userinfo, url_passwords\n"
+        "from grippo import mask_url_userinfo, url_passwords\n"
         f"text = '://a:' + {filler!r} * 10_240_000\n"
         "before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
         "mask_url_userinfo(text)\n"

@@ -10,6 +10,7 @@
 
 import warnings
 from collections import defaultdict
+from importlib.metadata import version
 
 import pytest
 from common.fake_pii import (
@@ -21,7 +22,6 @@ from common.fake_pii import (
 
 from scalo.logger.scrub import (
     PiiConfig,
-    PiiValidatorsConfig,
     ScrubConfig,
     ScrubMetrics,
     SecretsConfig,
@@ -201,107 +201,58 @@ class TestFactoryEmitsMetrics:
             out[ev[1]].append(ev)
         return out
 
-    def test_email_redaction_emits_match_and_redaction(self, backend, metrics):
-        s = build_scrubber(metrics=metrics)
-        s.scrub(f"contact {email()} please")
+    @pytest.mark.parametrize(
+        ("text", "labels"),
+        [
+            pytest.param(f"contact {email()} please", {"layer": "pii", "type": "EMAIL"}, id="email"),
+            pytest.param(f"paid with {visa_card()}", {"layer": "pii", "type": "CREDIT_CARD"}, id="card"),
+            pytest.param(au_abn_with_context(), {"layer": "pii", "type": "AU_ABN"}, id="abn-with-its-keyword"),
+            pytest.param("password=hunter2", {"layer": "text", "type": "CREDENTIAL_FIELD"}, id="credential-pair"),
+        ],
+    )
+    def test_a_redaction_counts_a_match_and_a_redaction_under_grippos_layer_and_rule(
+        self, backend, metrics, text, labels
+    ):
+        build_scrubber(metrics=metrics).scrub(text)
         events = self._events_by_name(backend)
-        # at least one L3 EMAIL match and one redaction
-        emails_matched = [ev for ev in events["log_scrub_matches_total"] if ev[2] == {"layer": "L3", "type": "EMAIL"}]
-        emails_redacted = [
-            ev for ev in events["log_scrub_redactions_total"] if ev[2] == {"layer": "L3", "type": "EMAIL"}
-        ]
-        assert len(emails_matched) >= 1
-        assert len(emails_redacted) >= 1
+        assert [ev[2] for ev in events["log_scrub_matches_total"]] == [labels]
+        assert [ev[2] for ev in events["log_scrub_redactions_total"]] == [labels]
 
-    def test_credit_card_redaction_emits_metrics(self, backend, metrics):
-        s = build_scrubber(metrics=metrics)
-        s.scrub(f"paid with {visa_card()}")
-        events = self._events_by_name(backend)
-        cc = [ev for ev in events["log_scrub_redactions_total"] if ev[2] == {"layer": "L3", "type": "CREDIT_CARD"}]
-        assert len(cc) >= 1
-
-    def test_abn_redaction_with_context_emits_metrics(self, backend, metrics):
-        s = build_scrubber(metrics=metrics)
-        s.scrub(au_abn_with_context())
-        events = self._events_by_name(backend)
-        abn_match = [ev for ev in events["log_scrub_matches_total"] if ev[2] == {"layer": "L3", "type": "AU_ABN"}]
-        abn_red = [ev for ev in events["log_scrub_redactions_total"] if ev[2] == {"layer": "L3", "type": "AU_ABN"}]
-        assert len(abn_match) >= 1
-        assert len(abn_red) >= 1
-
-    def test_abn_without_context_emits_match_but_no_redaction(self, backend, metrics):
-        # Context-required validator: regex matches but keyword absent ->
-        # match counter ticks, redaction counter does not.
-        s = build_scrubber(
-            ScrubConfig(
-                secrets=SecretsConfig(enabled=False),
-                pii=PiiConfig(
-                    validators=PiiValidatorsConfig(
-                        credit_card=False,
-                        iban=False,
-                        email=False,
-                        phone=False,
-                    ),
-                ),
-            ),
-            metrics=metrics,
-        )
-        # No "abn" keyword -- regex still matches the digit run though
-        # Bare ABN, no keyword -> context-required validator must not redact
+    def test_an_abn_with_no_keyword_counts_nothing_since_grippo_confirms_before_it_counts(self, backend, metrics):
+        s = build_scrubber(ScrubConfig(secrets=SecretsConfig(enabled=False)), metrics=metrics)
         s.scrub(f"Request {au_abn_bare().replace(' ', '')} logged")
         events = self._events_by_name(backend)
-        abn_match = [ev for ev in events["log_scrub_matches_total"] if ev[2] == {"layer": "L3", "type": "AU_ABN"}]
-        abn_red = [ev for ev in events["log_scrub_redactions_total"] if ev[2] == {"layer": "L3", "type": "AU_ABN"}]
-        assert len(abn_match) >= 1
-        assert len(abn_red) == 0
+        assert events["log_scrub_matches_total"] == []
+        assert events["log_scrub_redactions_total"] == []
 
-    def test_aws_key_emits_l1_metrics(self, backend, metrics):
+    def test_a_secret_counts_under_the_secret_layer(self, backend, metrics):
         from common.fake_secrets import aws_access_key
 
+        build_scrubber(metrics=metrics).scrub(f"AWS_ACCESS_KEY={aws_access_key()} leaked")
+        events = self._events_by_name(backend)
+        assert any(ev[2].get("layer") == "secret" for ev in events["log_scrub_redactions_total"])
+
+    def test_one_duration_is_observed_per_scrub(self, backend, metrics):
+        build_scrubber(metrics=metrics).scrub("password=hunter2")
+        durations = self._events_by_name(backend)["log_scrub_duration_seconds"]
+        assert [(ev[2], ev[3] >= 0) for ev in durations] == [({"layer": "all"}, True)]
+
+    def test_a_failed_scrub_is_counted_and_raised(self, backend, metrics):
         s = build_scrubber(metrics=metrics)
-        s.scrub(f"AWS_ACCESS_KEY={aws_access_key()} leaked")
+        with pytest.raises(TypeError):
+            s.scrub(b"payload")  # ty: ignore[invalid-argument-type]
+        errors = self._events_by_name(backend)["log_scrub_errors_total"]
+        assert [ev[2] for ev in errors] == [{"layer": "all", "error_type": "TypeError"}]
+
+    def test_the_build_reports_grippos_version_and_the_rules_it_left_out(self, backend, metrics):
+        build_scrubber(metrics=metrics).scrub("x")
         events = self._events_by_name(backend)
-        # Some L1 metric for an AWS-related key fired. Assert any L1
-        # redaction, not one rule label.
-        l1_red = [ev for ev in events["log_scrub_redactions_total"] if ev[2].get("layer") == "L1"]
-        assert len(l1_red) >= 1
-
-    def test_duration_observed_per_layer(self, backend, metrics):
-        s = build_scrubber(metrics=metrics)
-        s.scrub("password=hunter2")
-        events = self._events_by_name(backend)
-        durations = events["log_scrub_duration_seconds"]
-        # At least three layers ran (L1, L2, plus some L3 validators)
-        assert len(durations) >= 3
-        # Each duration is non-negative
-        for _, _, _, v in durations:
-            assert v >= 0
-
-    def test_error_count_on_broken_layer(self, backend, metrics):
-        # Inject a layer that raises to exercise the fail-safe path.
-        from scalo.logger.scrub import LayeredScrubber
-
-        class _Boom:
-            def scrub(self, text: str) -> str:
-                raise ValueError("intentional")
-
-        s = LayeredScrubber(layers=[_Boom()], metrics=metrics)
-        with pytest.warns(RuntimeWarning, match="Scrub layer _Boom raised ValueError"):
-            s.scrub("payload")
-        events = self._events_by_name(backend)
-        errors = events["log_scrub_errors_total"]
-        assert any(ev[2] == {"layer": "_Boom", "error_type": "ValueError"} for ev in errors)
-
-    def test_pattern_version_emitted_on_build(self, backend, metrics):
-        # build_scrubber calls set_pattern_version() for national_ids and
-        # phonenumbers at construction.
-        build_scrubber(metrics=metrics)
-        events = self._events_by_name(backend)
-        sources = {ev[2]["source"] for ev in events["log_scrub_pattern_version"]}
-        # phonenumbers is a guaranteed package dep. The national_ids registry
-        # version may or may not be present, depending on whether the TOML
-        # has a _meta block.
-        assert "phonenumbers" in sources
+        assert [ev[2] for ev in events["log_scrub_pattern_version"]] == [
+            {"source": "grippo", "version": version("grippo")}
+        ]
+        skipped = {ev[2]["rule_id"] for ev in events["log_scrub_skipped_rules_total"]}
+        assert "pkcs12-file" in skipped
+        assert {ev[2]["layer"] for ev in events["log_scrub_skipped_rules_total"]} == {"secret"}
 
 
 class TestMetricsEnabledKillSwitch:
@@ -419,7 +370,7 @@ class TestMetricsDoNotAffectOutput:
         events = [
             ev
             for ev in backend.events
-            if ev[1] == "log_scrub_matches_total" and ev[2] == {"layer": "L3", "type": "EMAIL"}
+            if ev[1] == "log_scrub_matches_total" and ev[2] == {"layer": "pii", "type": "EMAIL"}
         ]
         assert len(events) >= 1
 
@@ -530,33 +481,3 @@ class TestUnimplementedKnobsWarn:
         with _w.catch_warnings():
             _w.simplefilter("error", UserWarning)
             build_scrubber(ScrubConfig())
-
-
-class TestPatternVersionsAreOnlyReadForARealSink:
-    """The pattern tables are parsed only to report their versions, so a noop sink skips them."""
-
-    @staticmethod
-    def _tables_read(monkeypatch, metrics: ScrubMetrics) -> list[str]:
-        from scalo.logger.scrub import factory, gitleaks_toml, pii
-
-        read: list[str] = []
-        real_rules, real_registry = gitleaks_toml.load_gitleaks_rules, pii.load_registry
-        monkeypatch.setattr(
-            gitleaks_toml, "load_gitleaks_rules", lambda *a, **k: read.append("gitleaks") or real_rules(*a, **k)
-        )
-        monkeypatch.setattr(pii, "load_registry", lambda *a, **k: read.append("national_ids") or real_registry(*a, **k))
-
-        factory._emit_pattern_versions(metrics)
-        return read
-
-    def test_a_noop_sink_reads_no_table(self, monkeypatch):
-        assert self._tables_read(monkeypatch, ScrubMetrics.noop()) == []
-
-    def test_a_real_sink_reads_both_and_reports_them(self, monkeypatch):
-        backend = _FakeBackend()
-
-        read = self._tables_read(monkeypatch, ScrubMetrics.from_manager(backend))
-
-        assert read == ["gitleaks", "national_ids"]
-        sources = {ev[2]["source"] for ev in backend.events if ev[1] == "log_scrub_pattern_version"}
-        assert {"gitleaks", "national_ids"} <= sources

@@ -19,6 +19,7 @@ import pytest
 from loguru import logger
 
 from scalo.logger.logger import setup as setup_logger
+from scalo.logger.scrub import build_scrubber
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +34,6 @@ def _capture_sink() -> io.StringIO:
     setup_logger(mask_sensitive=True, masking_level="simple")
     # Replace the auto-configured sinks with our capture buffer
     logger.remove()
-    from scalo.logger.filters import SensitiveDataFilter
     from scalo.logger.logger import _add_emoji_to_record
 
     flt = _add_emoji_to_record(
@@ -73,10 +73,8 @@ def test_exception_args_runtime_secret_url_scrubbed_from_str():
         raise RuntimeError(msg)
     except RuntimeError as e:
         # Simulate the filter pass that loguru would run before sink-out
-        from scalo.logger.filters import SensitiveDataFilter
-
-        flt = SensitiveDataFilter()
-        e.args = tuple(flt._mask_sensitive_string(a) if isinstance(a, str) else a for a in e.args)
+        scrub = build_scrubber().scrub
+        e.args = tuple(scrub(a) if isinstance(a, str) else a for a in e.args)
         assert token not in str(e)
         assert token not in repr(e.args)
 
@@ -95,9 +93,7 @@ def test_exception_chain_cause_args_scrubbed_via_filter_helper():
         except ValueError as inner:
             raise RuntimeError(outer_msg) from inner
     except RuntimeError as e:
-        from scalo.logger.filters import SensitiveDataFilter
-
-        flt = SensitiveDataFilter()
+        scrub = build_scrubber().scrub
 
         def _scrub(exc):
             seen = set()
@@ -105,7 +101,7 @@ def test_exception_chain_cause_args_scrubbed_via_filter_helper():
             while cur is not None and id(cur) not in seen:
                 seen.add(id(cur))
                 if cur.args:
-                    cur.args = tuple(flt._mask_sensitive_string(a) if isinstance(a, str) else a for a in cur.args)
+                    cur.args = tuple(scrub(a) if isinstance(a, str) else a for a in cur.args)
                 cur = cur.__cause__ or cur.__context__
 
         _scrub(e)
