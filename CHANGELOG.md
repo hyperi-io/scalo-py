@@ -3,6 +3,15 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.15](https://github.com/hyperi-io/scalo-py/compare/v2.32.14...v2.32.15) (2026-11-30)
+
+### Bug Fixes
+
+* **deployment:** add FieldSpec.suggested_values ([d80b8b4](https://github.com/hyperi-io/scalo-py/commit/d80b8b4eebd071926847b3491c70bc58bd165548))
+* **docs:** set the house diagram frontmatter ([610a78b](https://github.com/hyperi-io/scalo-py/commit/610a78b58435756161e7911ed62d3a6d7039eb59))
+* **logger:** drop the detect-secrets scrub path ([2aa8fad](https://github.com/hyperi-io/scalo-py/commit/2aa8fad76bf92d5cdcd5c639a9bb4ad1af1ce4ce))
+* **logger:** use grippo 0.1.1 for scrubbing ([592275d](https://github.com/hyperi-io/scalo-py/commit/592275dceeac5c55e8547436cc4724ef2a5f842b))
+
 ## [2.32.14](https://github.com/hyperi-io/scalo-py/compare/v2.32.13...v2.32.14) (2026-11-27)
 
 ### Bug Fixes
