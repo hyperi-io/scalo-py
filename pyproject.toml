@@ -60,7 +60,6 @@ dependencies = [
     # 4.14.2 fixes CVE-2026-63374 and CVE-2026-64847.
     "anyio>=4.14.2",
     "asyncer>=0.0.17",
-    "detect-secrets>=1.5.0",
     "phonenumbers>=9.0.0",
     "python-stdnum>=2.2",
     "regex>=2026.0.0",

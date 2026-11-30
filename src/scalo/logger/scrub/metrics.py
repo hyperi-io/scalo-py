@@ -118,8 +118,7 @@ class ScrubMetrics:
                 f"ScrubMetrics: distinct 'type' label cardinality reached "
                 f"{self._type_cap}. Further new types are collapsed under "
                 f"'OVER_CAP'. Raise ScrubConfig.metrics_type_cardinality_cap "
-                f"or audit extra_patterns for unbounded operator-supplied "
-                f"type names.",
+                f"to allow more distinct types.",
                 RuntimeWarning,
                 stacklevel=4,
             )

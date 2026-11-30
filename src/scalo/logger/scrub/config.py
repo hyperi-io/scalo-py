@@ -174,8 +174,8 @@ class ScrubConfig:
             instance. Once the cap is reached, further new ``type``
             labels are recorded under ``"OVER_CAP"`` and a one-shot
             warning is emitted. Defaults to 64 -- bounded by the
-            current detect-secrets type set (~24) plus headroom for
-            extra_patterns. Set to 0 to disable the cap.
+            gitleaks rule labels plus the PII types. Set to 0 to disable
+            the cap.
         fields: Layer 2 config.
         secrets: Layer 1 config.
         pii: Layer 3 + Layer 4 config.
