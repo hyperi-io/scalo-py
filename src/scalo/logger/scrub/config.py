@@ -17,28 +17,31 @@ from dataclasses import dataclass, field
 
 @dataclass(slots=True)
 class FieldsConfig:
-    """Layer 2 -- field-name regex (``password=...``, ``"token":...``)."""
+    """Credential pairs in text (``password=...``, ``"token":...``), grippo's text layer.
+
+    The value under a credential name in a record's fields is masked whether
+    this is on or off.
+    """
 
     enabled: bool = True
 
 
 @dataclass(slots=True)
 class SecretsConfig:
-    """Layer 1 -- secret artefacts (gitleaks-style).
+    """Secret artefacts by gitleaks' rules, grippo's secret layer.
 
     Args:
         enabled: master toggle for the layer.
         patterns: rule-set selector -- ``"gitleaks"`` (full),
-            ``"minimal"`` (high-signal subset), or ``"off"``.
+            ``"minimal"`` (the high-signal rules in
+            :data:`~scalo.logger.scrub.chain.MINIMAL_RULES`), or ``"off"``.
         entropy_filter: NOT IMPLEMENTED. Reserved for an opt-in
-            pure-entropy scan. Nothing reads this field --
-            :class:`~scalo.logger.scrub.secrets.SecretsScrubber` takes no
-            entropy option -- so setting it True does NOT
-            turn on entropy detection. Kept so existing config does not
-            break; ``build_scrubber`` warns if you enable it, because a
-            silently-inert security control is worse than an absent one.
+            pure-entropy scan. Nothing reads this field, so setting it True
+            does NOT turn on entropy detection. ``build_scrubber`` warns if
+            you enable it, because a silently-inert security control is worse
+            than an absent one.
         token_efficiency: NOT IMPLEMENTED. Reserved for a repeated-token
-            match cache. Nothing reads this field; setting it True has
+            match cache. Nothing reads this field, so setting it True has
             no effect on hot-path cost.
         exclude_rules: gitleaks rule ids to drop from the selected set,
             e.g. ``frozenset({"generic-api-key"})``, whose match on the word
@@ -57,24 +60,11 @@ class SecretsConfig:
 
 @dataclass(slots=True)
 class NationalIdsConfig:
-    """Layer 3 national-ID validators -- per-jurisdiction toggles.
+    """National-ID checks, by ISO 3166-1 alpha-2 country code.
 
-    Country codes are ISO 3166-1 alpha-2, lowercase. Each enabled
-    country loads its national-ID validators from the bundled
-    ``national_ids.toml`` registry (vendored from hyperi-ai).
-
-    The default enables AU only -- operators opt-in to additional
-    jurisdictions by listing country codes:
-
-    .. code-block:: yaml
-
-        national_ids:
-          enabled: ["au", "us", "uk"]    # enable AU + US + UK
-
-    Entries within enabled countries are STILL gated on
-    ``enabled = true`` in the TOML registry -- listing a country
-    here doesn't activate IDs that haven't been hand-curated.
-    See spec Section 3.4 for the registry shape.
+    grippo checks AU numbers only: ABN, ACN, TFN and Medicare. ``["au"]``, the
+    default, runs them, and a list without ``"au"`` turns them off. Any other
+    country code checks nothing.
     """
 
     enabled: list[str] = field(default_factory=lambda: ["au"])
@@ -82,24 +72,13 @@ class NationalIdsConfig:
 
 @dataclass(slots=True)
 class PiiValidatorsConfig:
-    """Layer 3 validator toggles (spec Section 6).
+    """PII check toggles, each one of grippo's PII rules.
 
-    Strong-structural validators (jurisdiction-agnostic) are listed
-    individually. Country-specific national IDs are managed as a
-    set via :class:`NationalIdsConfig`.
-
-    Strong-structural -- fire from any context:
-
-    - ``credit_card`` -- Luhn (ISO/IEC 7812-1)
-    - ``iban`` -- mod-97 (ISO 13616)
-    - ``email`` -- RFC 5322 subset
-    - ``phone`` -- libphonenumber
-
-    Context-required national IDs:
-
-    - ``national_ids.enabled`` -- list of country codes. Default
-      ``["au"]`` (ABN, ACN, TFN, Medicare). Adds US/UK/EU
-      jurisdictions by appending their country codes.
+    - ``credit_card`` -- a card number that passes the Luhn check
+    - ``iban`` -- an IBAN that passes mod-97
+    - ``email`` -- an email address, literal or percent-encoded
+    - ``phone`` -- an international phone number
+    - ``national_ids`` -- the AU numbers, see :class:`NationalIdsConfig`
     """
 
     credit_card: bool = True
@@ -111,22 +90,17 @@ class PiiValidatorsConfig:
 
 @dataclass(slots=True)
 class PiiConfig:
-    """Layer 3 -- structured PII validators.
+    """PII values, each confirmed by its own check, grippo's PII layer.
 
     Args:
-        enabled: master toggle for L3.
+        enabled: master toggle for the layer.
         validators: per-validator toggles (see :class:`PiiValidatorsConfig`).
         token_efficiency: NOT IMPLEMENTED. Reserved for a repeated-match
-            result cache. Nothing reads this field; setting it True has no
+            result cache. Nothing reads this field, so setting it True has no
             effect.
 
-    Note: there is no Layer 4 (NLP/NER). Earlier drafts of the spec
-    described an opt-in spaCy backend for unstructured entities
-    (PERSON / LOCATION / ORG). That layer was dropped -- both scalo-py and
-    scalo-rs -- because the false-positive rate on log content is
-    unacceptable and the cost (5-200ms/call) is incompatible with
-    structured-logging budgets. scalo's PII detection is L3 algorithmic
-    + L1 secrets, full stop.
+    There is no NLP or NER layer: its false-positive rate on log content is
+    too high and its cost per call too large for a logger.
     """
 
     enabled: bool = True
@@ -155,7 +129,8 @@ class ScrubConfig:
     """Top-level scrubber configuration. Mirrors spec Section 6 verbatim.
 
     Args:
-        enabled: master switch. False disables the scrubber entirely.
+        enabled: master switch. False leaves text unscrubbed, and a
+            credential field's value is still masked.
         observe_only: detect-only mode. Emit metrics, leave output
             unchanged. For tuning in staging (spec Section 5.5).
         hash_redaction: deterministic short-hash labels. When True,
@@ -176,10 +151,10 @@ class ScrubConfig:
             warning is emitted. Defaults to 64 -- bounded by the
             gitleaks rule labels plus the PII types. Set to 0 to disable
             the cap.
-        fields: Layer 2 config.
-        secrets: Layer 1 config.
-        pii: Layer 3 + Layer 4 config.
-        log_levels: per-log-level gate (Layer 0).
+        fields: credential pairs in text.
+        secrets: gitleaks secrets.
+        pii: PII values.
+        log_levels: per-log-level gate.
     """
 
     enabled: bool = True

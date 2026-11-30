@@ -1,12 +1,24 @@
-"""
-Tests for scalo logger filters (sensitive data masking and rate limiting).
+"""Tests for scalo logger filters: credential masking and rate limiting.
+
+SensitiveDataFilter masks with grippo, so a masked value reads as grippo's
+``[CREDENTIAL_FIELD_REDACTED]`` token.
 """
 
+import logging
 import time
 
 import pytest
 
-from scalo.logger.filters import MASK_VALUE, SENSITIVE_FIELDS, RateLimitFilter, SensitiveDataFilter
+from scalo.logger.filters import SENSITIVE_FIELDS, RateLimitFilter, SensitiveDataFilter
+
+MASK_VALUE = "[CREDENTIAL_FIELD_REDACTED]"
+
+
+def _mask(value, filter_inst: SensitiveDataFilter | None = None):
+    """Return ``value`` as a stdlib record's message once the filter has run."""
+    record = logging.LogRecord("filters", logging.INFO, __file__, 0, value, None, None)
+    (filter_inst or SensitiveDataFilter()).filter(record)
+    return record.msg
 
 
 class TestSensitiveDataFilter:
@@ -24,7 +36,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     def test_mask_password_json(self):
@@ -39,7 +51,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     def test_mask_api_key(self):
@@ -54,7 +66,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     def test_mask_bearer_token(self):
@@ -68,7 +80,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     @pytest.mark.parametrize(
@@ -92,7 +104,7 @@ class TestSensitiveDataFilter:
     )
     def test_mask_refused_header_value(self, credential, shape, expected):
         """httpx quotes a header value it refused whole, so the value goes whatever its auth scheme."""
-        result = SensitiveDataFilter()._mask_sensitive_string(shape.format(v=credential))
+        result = _mask(shape.format(v=credential))
 
         assert result == expected
         assert credential.split()[1] not in result
@@ -101,7 +113,7 @@ class TestSensitiveDataFilter:
         """Text that is not a refused header value is untouched by the rule."""
         text = "Illegal header name b'X Bad' and illegal header value without a quote"
 
-        assert SensitiveDataFilter()._mask_sensitive_string(text) == text
+        assert _mask(text) == text
 
     def test_mask_database_url(self):
         """Test masking passwords in database URLs."""
@@ -123,7 +135,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     def test_mask_secrets_in_dict(self):
@@ -137,7 +149,7 @@ class TestSensitiveDataFilter:
             "normal_field": "normal_value",
         }
 
-        result = filter_inst._mask_sensitive_dict(input_dict)
+        result = _mask(input_dict, filter_inst)
 
         assert result["username"] == "admin"  # Not sensitive
         assert result["password"] == MASK_VALUE
@@ -161,7 +173,7 @@ class TestSensitiveDataFilter:
             "user": "admin",
         }
 
-        result = filter_inst._mask_sensitive_dict(input_dict)
+        result = _mask(input_dict, filter_inst)
 
         assert result["config"]["database"]["host"] == "localhost"
         assert result["config"]["database"]["password"] == MASK_VALUE
@@ -179,7 +191,7 @@ class TestSensitiveDataFilter:
             ]
         }
 
-        result = filter_inst._mask_sensitive_dict(input_dict)
+        result = _mask(input_dict, filter_inst)
 
         assert result["users"][0]["name"] == "alice"
         assert result["users"][0]["password"] == MASK_VALUE
@@ -191,7 +203,7 @@ class TestSensitiveDataFilter:
         filter_inst = SensitiveDataFilter()
 
         input_text = "password=secret&api_key=sk-123&token=jwt-abc&username=admin"
-        result = filter_inst._mask_sensitive_string(input_text)
+        result = _mask(input_text, filter_inst)
 
         assert "password=" + MASK_VALUE in result
         assert "api_key=" + MASK_VALUE in result
@@ -211,7 +223,7 @@ class TestSensitiveDataFilter:
     )
     def test_mask_authorization_header(self, text, credential, expected):
         """The scheme and the credential after an authorization key go together, whatever the scheme."""
-        result = SensitiveDataFilter()._mask_sensitive_string(text.format(c=credential))
+        result = _mask(text.format(c=credential))
 
         assert credential not in result
         assert result == expected
@@ -232,7 +244,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     def test_mask_case_insensitive(self):
@@ -247,7 +259,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     def test_mask_preserves_non_sensitive(self):
@@ -255,7 +267,7 @@ class TestSensitiveDataFilter:
         filter_inst = SensitiveDataFilter()
 
         input_text = "username=admin&region=ap-southeast-2&role=superuser"
-        result = filter_inst._mask_sensitive_string(input_text)
+        result = _mask(input_text, filter_inst)
 
         # These should NOT be masked
         assert "username=admin" in result
@@ -269,20 +281,21 @@ class TestSensitiveDataFilter:
 
         filter_inst = SensitiveDataFilter()
         input_text = "employee_id=123456&name=John"
-        result = filter_inst._mask_sensitive_string(input_text)
+        result = _mask(input_text, filter_inst)
 
         assert f"employee_id={MASK_VALUE}" in result
         assert "name=John" in result
 
         # Clean up
         SensitiveDataFilter._custom_fields.discard("employee_id")
+        SensitiveDataFilter._generation += 1
 
     def test_custom_sensitive_fields_instance_level(self):
         """Test adding custom sensitive fields at instance level."""
         filter_inst = SensitiveDataFilter(extra_fields={"ssn", "credit_card"})
 
         input_text = "ssn=123-45-6789&credit_card=1234-5678-9012-3456&name=John"
-        result = filter_inst._mask_sensitive_string(input_text)
+        result = _mask(input_text, filter_inst)
 
         assert f"ssn={MASK_VALUE}" in result
         assert f"credit_card={MASK_VALUE}" in result
@@ -307,7 +320,7 @@ class TestSensitiveDataFilter:
             assert field in SENSITIVE_FIELDS, f"{field} not in SENSITIVE_FIELDS"
 
             input_text = f"{field}=test_value"
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert f"{field}={MASK_VALUE}" in result, f"Failed to mask {field}"
 
     def test_mask_complex_json_structure(self):
@@ -337,7 +350,7 @@ class TestSensitiveDataFilter:
             },
         }
 
-        result = filter_inst._mask_sensitive_dict(input_dict)
+        result = _mask(input_dict, filter_inst)
 
         # Check that sensitive fields are masked
         assert result["config"]["identity_provider"]["client_secret"] == MASK_VALUE
@@ -357,7 +370,7 @@ class TestSensitiveDataFilter:
         filter_inst = SensitiveDataFilter()
 
         input_text = "username=admin&password=secret123&email=admin@example.com&token=jwt-abc"
-        result = filter_inst._mask_sensitive_string(input_text)
+        result = _mask(input_text, filter_inst)
 
         assert "username=admin" in result
         assert f"password={MASK_VALUE}" in result
@@ -375,7 +388,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, _expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert MASK_VALUE in result, f"Failed for: {input_text}"
 
     def test_mask_special_characters_in_values(self):
@@ -389,7 +402,7 @@ class TestSensitiveDataFilter:
         ]
 
         for input_text, expected in cases:
-            result = filter_inst._mask_sensitive_string(input_text)
+            result = _mask(input_text, filter_inst)
             assert result == expected, f"Failed for: {input_text}"
 
     def test_mask_mixed_formats_in_one_string(self):
@@ -402,7 +415,7 @@ class TestSensitiveDataFilter:
             "and params password=test&username=admin"
         )
 
-        result = filter_inst._mask_sensitive_string(input_text)
+        result = _mask(input_text, filter_inst)
 
         # Database URL password should be masked
         assert f"user:{MASK_VALUE}@localhost" in result
@@ -429,7 +442,7 @@ class TestSensitiveDataFilter:
             "password": "secret",
         }
 
-        result = filter_inst._mask_sensitive_dict(input_dict)
+        result = _mask(input_dict, filter_inst)
 
         assert result["count"] == 42
         assert result["ratio"] == 3.14

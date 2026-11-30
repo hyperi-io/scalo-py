@@ -142,7 +142,6 @@ scalo-py and scalo-rs share conventions and have separate APIs and repositories,
 | Path | What it holds |
 |------|---------------|
 | `src/scalo/<module>/` | One directory per module: `config`, `logger`, `metrics`, `health`, `http`, `kafka`, `secrets`, `deployment`, `cli` |
-| `src/scalo/data/` | Runtime pattern files, copied in by `tools/vendor_patterns.sh` |
 | `tests/{unit,integration,e2e,smoke}/` | Split by what each needs in order to run |
 | `docs/architecture.md` | Layering, the module dependency graph, and what scalo-rs has that this does not |
 

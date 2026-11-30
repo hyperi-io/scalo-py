@@ -8,16 +8,13 @@
 
 """Protocol every scrubber satisfies.
 
-See spec Section 2.3 -- the scrubber is a first-class object/protocol, not a
-free function or global mutable state. Implementations:
+The scrubber is an object, not a free function or global state. Implementations:
 
-- :class:`LayeredScrubber` -- the canonical multi-layer scrubber
+- :class:`LayeredScrubber` -- grippo configured from a ``ScrubConfig``
 - :class:`NoOpScrubber` -- pass-through for testing
-- Consumer code may implement custom scrubbers for special use cases
-  (audit-log channels with relaxed rules, etc.)
+- Consumer code may implement its own for a special case, such as an audit
+  log channel with relaxed rules
 """
-
-from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
@@ -29,16 +26,14 @@ class Scrubber(Protocol):
     Implementations MUST satisfy these properties:
 
     - **Stateless from the caller's perspective.** Each call to
-      :meth:`scrub` is independent. Internal caches (e.g. token
-      efficiency) are an implementation detail.
-    - **Thread-safe**. Loggers call from many threads; the scrubber
+      :meth:`scrub` is independent.
+    - **Thread-safe**. Loggers call from many threads, so the scrubber
       method must be safe to invoke concurrently.
     - **Idempotent on already-redacted input.** Calling :meth:`scrub`
       twice on the same input produces the same output as calling
       it once (no double-redaction labels, no progressive damage).
-    - **Fail-safe** (spec Section 5.1). If internal state fails, return the
-      input unchanged and emit a one-time warning; never raise to
-      the caller.
+    - **Fails closed.** A scrubber that cannot scrub raises, and the logger
+      writes a placeholder in place of the text it was given.
     """
 
     def scrub(self, text: str) -> str:

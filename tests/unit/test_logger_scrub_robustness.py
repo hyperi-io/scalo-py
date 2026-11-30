@@ -8,6 +8,8 @@
 
 """A field the filter cannot handle still yields one scrubbed line, and nothing reaches stderr raw."""
 
+import datetime
+import decimal
 import io
 import json
 import logging
@@ -291,7 +293,8 @@ def test_a_large_field_scrubs_at_most_the_budget_and_says_what_it_elided(monkeyp
     logger.info("probe", data=[f"value-{i}" for i in range(10_000)], sigma_id="abc123")
 
     fields = _only_json(stream)["fields"]
-    assert scrubber.calls <= _FIELD_SCRUB_BUDGET + 4
+    # The budget's strings, then the message, both keys, the top-level value and the elided marker.
+    assert scrubber.calls <= _FIELD_SCRUB_BUDGET + 5
     assert len(fields["data"]) == _FIELD_SCRUB_BUDGET + 1
     assert fields["data"][-1] == f"<elided: {10_000 - _FIELD_SCRUB_BUDGET} more items>"
     assert fields["sigma_id"] == "abc123"
@@ -343,7 +346,7 @@ def test_a_token_used_as_a_key_is_scrubbed(monkeypatch, log_format):
     ],
     ids=["str", "bytes", "list"],
 )
-def test_a_sensitive_header_pair_masks_its_value(monkeypatch, pair):
+def test_a_sensitive_header_pair_masks_its_value_with_grippos_token(monkeypatch, pair):
     stream = _setup(monkeypatch)
     secret = opaque_secret("headerpair")
     name, template = pair
@@ -357,8 +360,34 @@ def test_a_sensitive_header_pair_masks_its_value(monkeypatch, pair):
 
     headers = _only_json(stream)["fields"]["headers"]
     assert secret not in stream.getvalue()
-    assert headers[0][1] == "***REDACTED***"
+    assert headers[0][1] == "[CREDENTIAL_FIELD_REDACTED]"
     assert headers[1] == ["accept", "application/json"]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (datetime.datetime(2026, 12, 1, 10, 0, tzinfo=datetime.UTC), "2026-12-01 10:00:00+00:00"),
+        (b"abc", "b'abc'"),
+        ({"one"}, "{'one'}"),
+        (decimal.Decimal("1.50"), "1.50"),
+    ],
+    ids=["datetime", "bytes", "set", "decimal"],
+)
+def test_a_value_json_has_no_type_for_is_logged_as_its_str(monkeypatch, value, expected):
+    stream = _setup(monkeypatch)
+
+    logger.warning("typed", value=value)
+
+    assert _only_json(stream)["fields"]["value"] == expected
+
+
+def test_an_int_past_64_bits_is_logged_as_its_decimal_text_since_grippo(monkeypatch):
+    stream = _setup(monkeypatch)
+
+    logger.warning("big", count=2**70, small=2**63 - 1)
+
+    assert _only_json(stream)["fields"] == {"count": str(2**70), "small": 2**63 - 1}
 
 
 def test_non_finite_floats_keep_the_json_line_strict(monkeypatch):

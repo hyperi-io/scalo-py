@@ -16,9 +16,8 @@ or content-scanning tool that operates on source bytes.
 
 Every helper returns a string that:
 
-- Passes the corresponding algorithmic validator
-  (Luhn / mod-97 / mod-89 / mod-11 / libphonenumber / etc.) when the
-  underlying validator library is given the same value at runtime,
+- Passes the check grippo's PII layer runs on it (Luhn, mod-97, mod-89,
+  mod-11, an international phone number),
 - Is constructed by concatenating parts that, individually, never
   form the full pattern as a contiguous byte sequence in source.
 
@@ -144,9 +143,6 @@ def au_acn_with_context() -> str:
 
 
 def au_medicare_with_context() -> str:
-    """A valid AU Medicare number with the required keyword anchor.
-
-    Verified to pass ``scalo.logger.scrub.pii.au_medicare._is_valid_medicare``.
-    """
+    """A valid AU Medicare number with the required keyword anchor."""
     digits = "2428" + " 77813 2"
     return "Medicare " + "card " + digits

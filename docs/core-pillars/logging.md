@@ -15,7 +15,7 @@ except Exception:
     error("processing failed", retries=3)
 ```
 
-Three layers scrub every message, field and traceback before a sink writes it: L1 secrets from the gitleaks rule set, L2 credential field names, and L3 PII values. Every level is scrubbed by default, and `log_levels` turns a level off, though a field with a credential name is masked at every level. [scrubbing.md](scrubbing.md) has the layers, the rules each one applies, and how to exclude a rule.
+Three layers scrub every message, field and traceback before a sink writes it, run in one pass by grippo: L1 secrets from the gitleaks rule set, L2 credential field names, and L3 PII values. Every level is scrubbed by default, and `log_levels` turns a level off, though a field with a credential name is masked at every level. [scrubbing.md](scrubbing.md) has the layers, the rules each one applies, and how to exclude a rule.
 
 ## Format selection
 
@@ -44,7 +44,7 @@ Keyword arguments and `logger.bind()` context are the record's fields, and every
 2026-10-01T20:47:42.256+1000 | WARNING  | app.tls:load:7 - key rejected stderr="openssl: bad key" sigma_id=abc123
 ```
 
-The scrub filter runs on the fields before either format sees them. A key naming a credential masks its value at any depth. A name is a credential by the rule in [Layer 2](scrubbing.md#layer-2-field-name-regex). Keys and strings are scrubbed at any depth, any other object is rendered with `str()` and then scrubbed, and NaN and the infinities become the strings `"NaN"`, `"Infinity"` and `"-Infinity"`.
+The scrub filter runs on the fields before either format sees them. A key naming a credential masks its value at any depth. A name is a credential by the rule in [Layer 2](scrubbing.md#layer-2-field-name-regex). Keys and strings are scrubbed at any depth, any other object is rendered with `str()` and then scrubbed, NaN and the infinities become the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and an int past 64 bits becomes its decimal text.
 
 Such a name heading a pair masks the value beside it. A pair is a two-item tuple such as `("authorization", "Basic ...")`, or a two-item list inside a list or tuple, as a JSON header list holds them. A two-item list under a key is a list, so `{"fields": ["email", "name"]}` is logged whole, but a tuple of two names, `("email", "name")`, has its second masked.
 

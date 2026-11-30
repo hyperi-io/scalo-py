@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
 #  Project:   scalo
 #  File:      tools/vendor_patterns.sh
-#  Purpose:   Vendor canonical pattern files and test corpora from hyperi-ai and scalo-rs
+#  Purpose:   Vendor the scrub test corpora from hyperi-ai, scalo-rs and grippo-rs
 #  Language:  Bash
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 #
-# Copies the canonical pattern files from a local hyperi-ai checkout:
-# runtime patterns into src/scalo/data/, where the runtime loads them, and
-# test corpora into tests/fixtures/patterns/, so the wheel does not ship them.
-# Copies the corpora scalo-rs holds the source of truth for from a local
-# scalo-rs checkout's tests/fixtures/ into tests/fixtures/patterns/ too.
+# Copies the test corpora hyperi-ai, scalo-rs and grippo-rs hold the source of
+# truth for into tests/fixtures/patterns/, so the wheel does not ship them. The
+# runtime rule sets ship inside grippo.
 #
 # NON-BLOCKING: a checkout that cannot be found is skipped with a warning,
 # and the script exits 0 when neither is found. The build / install path
@@ -29,9 +27,6 @@
 #
 # grippo-rs checkout discovery, the same way: $GRIPPO_CHECKOUT, then ../grippo-rs.
 #
-# After a copy it rewrites the JSON sidecar of each runtime TOML (tools/pattern_json.py),
-# which the runtime reads in place of the TOML.
-#
 # Usage:
 #   ./tools/vendor_patterns.sh            # vendor all canonical patterns
 #   ./tools/vendor_patterns.sh --check    # diff only, exit 1 on drift
@@ -40,17 +35,8 @@ set -uo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYLIB_ROOT=$(dirname "$SCRIPT_DIR")
-DATA_DIR="$PYLIB_ROOT/src/scalo/data"
 FIXTURES_DIR="$PYLIB_ROOT/tests/fixtures/patterns"
 PATTERNS_RELATIVE="standards/patterns"
-
-# Runtime pattern files, loaded by the library. Add as new pattern files land in hyperi-ai.
-FILES=(
-    "national_ids.toml"
-    "gitleaks.toml"
-    # Future:
-    # "field_names.toml"
-)
 
 # Cross-language corpora read only by the parity tests, committed so CI needs no hyperi-ai checkout.
 TEST_FILES=(
@@ -136,10 +122,6 @@ targets=()
 
 if checkout=$(find_checkout); then
     info "using hyperi-ai checkout at: $checkout"
-    for file in "${FILES[@]}"; do
-        sources+=("$checkout/$PATTERNS_RELATIVE/$file")
-        targets+=("$DATA_DIR/$file")
-    done
     for file in "${TEST_FILES[@]}"; do
         sources+=("$checkout/$PATTERNS_RELATIVE/$file")
         targets+=("$FIXTURES_DIR/$file")
@@ -177,7 +159,7 @@ if [[ ${#targets[@]} -eq 0 ]]; then
     exit 0
 fi
 
-mkdir -p "$DATA_DIR" "$FIXTURES_DIR"
+mkdir -p "$FIXTURES_DIR"
 
 drift_count=0
 copy_count=0
@@ -223,7 +205,5 @@ if [[ "$CHECK_MODE" == "true" ]]; then
     info "all vendored patterns match canonical"
     exit 0
 fi
-
-python3 "$SCRIPT_DIR/pattern_json.py" || warn "could not write the JSON sidecars"
 
 info "summary: $copy_count copied, $miss_count missing"

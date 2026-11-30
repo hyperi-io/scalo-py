@@ -8,7 +8,7 @@
 
 """Email redaction in the forms a URL or HTTP error carries an address.
 
-One vector table drives the validator, the default scrub chain and a logger
+One vector table drives the email check alone, the default scrubber and a logger
 record. Every row carries at least one encoded address that must be redacted,
 so each row fails against a pattern that only knows the literal ``@``. A
 lookalike row also checks that a ``%40`` with no address shape is left alone.
@@ -21,11 +21,11 @@ import io
 from collections.abc import Iterator
 
 import pytest
+from common.scrubbers import pii_only
 from loguru import logger
 
 from scalo.logger.logger import _add_emoji_to_record
 from scalo.logger.scrub import build_scrubber
-from scalo.logger.scrub.pii import EmailValidator
 
 # (id, input, expected output)
 VECTORS: tuple[tuple[str, str, str], ...] = (
@@ -111,8 +111,8 @@ _PARAMS = [pytest.param(text, expected, id=vector_id) for vector_id, text, expec
 
 
 @pytest.mark.parametrize(("text", "expected"), _PARAMS)
-def test_validator_redacts_only_the_address(text: str, expected: str) -> None:
-    assert EmailValidator().scrub(text) == expected
+def test_the_email_check_redacts_only_the_address(text: str, expected: str) -> None:
+    assert pii_only("email").scrub(text) == expected
 
 
 @pytest.mark.parametrize(("text", "expected"), _PARAMS)
@@ -137,3 +137,10 @@ def test_logger_redacts_encoded_email_in_message_and_field(log_capture: io.Strin
     out = log_capture.getvalue()
     assert "sentinel.user" not in out
     assert out.count("[EMAIL_REDACTED]") == 2
+
+
+@pytest.mark.parametrize("escape", ["%2522", "%253D", "%253F"])
+@pytest.mark.parametrize("at", ["@", "%40", "%2540"])
+def test_an_address_after_a_double_encoded_escape_is_redacted_whole(escape: str, at: str) -> None:
+    text = f"q={escape}alice{at}example.com"
+    assert build_scrubber().scrub(text) == f"q={escape}[EMAIL_REDACTED]"

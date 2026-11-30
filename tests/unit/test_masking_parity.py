@@ -18,6 +18,7 @@ Intended as a cross-language corpus, and scalo-rs does not read it yet, so
 passing here proves the Python behaviour only.
 """
 
+import logging
 import tomllib
 from pathlib import Path
 
@@ -65,8 +66,9 @@ def test_masking_parity(case: dict) -> None:
     If should_mask is True the output must differ from the input (something was masked).
     If should_mask is False the output must equal the input (nothing was changed).
     """
-    filt = SensitiveDataFilter()
-    result = filt._mask_sensitive_string(case["input"])
+    record = logging.LogRecord("parity", logging.INFO, __file__, 0, case["input"], None, None)
+    SensitiveDataFilter().filter(record)
+    result = record.msg
 
     if case["should_mask"]:
         assert result != case["input"], (
