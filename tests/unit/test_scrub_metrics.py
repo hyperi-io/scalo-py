@@ -261,8 +261,8 @@ class TestFactoryEmitsMetrics:
         s = build_scrubber(metrics=metrics)
         s.scrub(f"AWS_ACCESS_KEY={aws_access_key()} leaked")
         events = self._events_by_name(backend)
-        # Some L1 metric for an AWS-related key fired (detect-secrets
-        # type names vary by version -- assert at least one L1 redaction).
+        # Some L1 metric for an AWS-related key fired. Assert any L1
+        # redaction, not one rule label.
         l1_red = [ev for ev in events["log_scrub_redactions_total"] if ev[2].get("layer") == "L1"]
         assert len(l1_red) >= 1
 
@@ -293,15 +293,14 @@ class TestFactoryEmitsMetrics:
         assert any(ev[2] == {"layer": "_Boom", "error_type": "ValueError"} for ev in errors)
 
     def test_pattern_version_emitted_on_build(self, backend, metrics):
-        # build_scrubber calls set_pattern_version() for detect-secrets +
-        # national_ids + phonenumbers at construction.
+        # build_scrubber calls set_pattern_version() for national_ids and
+        # phonenumbers at construction.
         build_scrubber(metrics=metrics)
         events = self._events_by_name(backend)
         sources = {ev[2]["source"] for ev in events["log_scrub_pattern_version"]}
-        # detect-secrets and phonenumbers are guaranteed package deps;
-        # national_ids registry version may or may not be present depending
-        # on whether the TOML has a _meta block.
-        assert "detect-secrets" in sources
+        # phonenumbers is a guaranteed package dep. The national_ids registry
+        # version may or may not be present, depending on whether the TOML
+        # has a _meta block.
         assert "phonenumbers" in sources
 
 

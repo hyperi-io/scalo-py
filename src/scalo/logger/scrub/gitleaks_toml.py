@@ -1,6 +1,6 @@
 #  Project:   scalo
 #  File:      src/scalo/logger/scrub/gitleaks_toml.py
-#  Purpose:   TOML-driven L1 secret-artefact scrubber (replaces detect-secrets)
+#  Purpose:   TOML-driven L1 secret-artefact scrubber
 #  Language:  Python
 #
 #  License:   Apache-2.0
@@ -35,11 +35,6 @@ path. A rule's own ``path`` is not evaluated, so those rules still fire on text.
 Secret decoding passes, ``gitleaks:allow`` comments and ``[[rules.required]]`` are
 not applied. Sections the loader does not use (``[[rules.tags]]``, ``title``,
 ``minVersion``) are tolerated silently.
-
-The legacy :mod:`scalo.logger.secrets_leak` path
-(detect-secrets-backed) remains available for callers that want
-entropy heuristics; ``SecretsScrubber`` picks between them via the
-``patterns`` setting.
 """
 
 import math

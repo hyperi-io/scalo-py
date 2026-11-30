@@ -38,8 +38,6 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from typing import Any
 
-from .secrets_leak import SecretsLeakFilter
-
 # A name whose last words spell one of these is a credential; scalo-rs reads names by the same rule.
 SENSITIVE_FIELDS: set[str] = {
     # Passwords
@@ -822,15 +820,10 @@ class SensitiveDataFilter(logging.Filter):
     Applied automatically by default logger. Supports JSON, form data,
     key-value pairs, and database URLs.
 
-    Two composable scrubbing layers (applied in this order):
-
-    1. **Secrets-leak detection** (``SecretsLeakFilter``, optional) --
-       gitleaks-style: AWS keys, GitHub tokens, JWTs, private keys.
-       On by default at ``level="full"``; opt-down via config to
-       ``"lite"`` or ``"off"``.
-    2. **Field-name regex** (this class) -- ``password=...``,
-       ``"token":"..."``, bearer tokens, URL passwords. A field name
-       is judged by :func:`is_credential_name`.
+    Field-name regex (this class) -- ``password=...``, ``"token":"..."``,
+    bearer tokens, URL passwords. A field name is judged by
+    :func:`is_credential_name`. Gitleaks-style secret artefacts (AWS keys,
+    GitHub tokens, JWTs) are scrubbed by the ``scalo.logger.scrub`` pipeline.
 
     For PII-value detection (emails, phones, credit cards, national
     IDs, etc.) use the newer ``scalo.logger.scrub`` pipeline,
@@ -847,22 +840,14 @@ class SensitiveDataFilter(logging.Filter):
     # Class-level set for global custom fields
     _custom_fields: set[str] = set()
 
-    def __init__(
-        self,
-        extra_fields: set[str] | None = None,
-        secrets_leak: SecretsLeakFilter | None = None,
-    ):
+    def __init__(self, extra_fields: set[str] | None = None):
         """Initialize the sensitive data filter.
 
         Args:
             extra_fields: Additional fields to mask (optional)
-            secrets_leak: Optional secrets-artefact scrubber applied
-                BEFORE field-name regex. Composable for callers that
-                want a one-shot field-name + secrets pass.
         """
         super().__init__()
         self._instance_fields = extra_fields or set()
-        self._secrets_leak = secrets_leak
 
     def _credential_pattern(self) -> _CredentialTerms:
         """Return the credential-name matcher for this filter's fields, global and per-instance."""
@@ -951,10 +936,6 @@ class SensitiveDataFilter(logging.Filter):
         """
         if not isinstance(text, str):
             return text
-
-        # First pass: secrets-artefact scrubber (gitleaks-style)
-        if self._secrets_leak is not None:
-            text = self._secrets_leak.scrub(text)
 
         masked = mask_url_userinfo(text)
         masked = _QUERY_SIGNATURE_RE.sub(lambda match: f"{match['name']}={MASK_VALUE}", masked)

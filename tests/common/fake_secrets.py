@@ -15,7 +15,7 @@ runtime concatenation -- they only see the source expression.
 
 Every helper here returns a string that:
 
-- Matches the corresponding gitleaks / detect-secrets regex (so the
+- Matches the corresponding gitleaks regex (so the
   L1 scrubber's pattern still fires when the fixture flows through
   it),
 - Is constructed by concatenating parts that, individually, never
@@ -184,9 +184,9 @@ def slack_user_token() -> str:
 def jwt() -> str:
     """A regex-matching JWT (header.payload.signature, base64url).
 
-    Body uses base64url-alphabet characters in varied positions so the
-    detect-secrets entropy check fires. Built from parts so the source
-    bytes don't form a contiguous JWT-shaped literal.
+    Body uses base64url-alphabet characters in varied positions. Built
+    from parts so the source bytes don't form a contiguous JWT-shaped
+    literal.
     """
     # Header / payload mix base64url alphabet to clear entropy thresholds
     # without containing a plausibly-real claim set.

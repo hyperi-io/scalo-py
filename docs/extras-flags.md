@@ -20,7 +20,7 @@ That gives you:
 - Version-check probe (`from scalo.version_check import check_on_startup`)
 - `ContractIdentity`, which needs no pydantic
 
-Base runtime deps (transitive): dynaconf, loguru, python-dotenv, pyyaml, mergedeep, tomli-w, typer, dulwich, anyio, asyncer, detect-secrets, phonenumbers, python-stdnum, regex. If that is all you need, stop here.
+Base runtime deps (transitive): dynaconf, loguru, python-dotenv, pyyaml, mergedeep, tomli-w, typer, dulwich, anyio, asyncer, phonenumbers, python-stdnum, regex. If that is all you need, stop here.
 
 ## The extras
 

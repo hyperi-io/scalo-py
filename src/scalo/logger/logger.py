@@ -782,7 +782,7 @@ def _cap_library_loggers() -> None:
 
 
 # Loggers that attach a handler of their own, which writes each record unscrubbed; uvicorn's also stop propagating.
-_SELF_HANDLING_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access", "detect-secrets")
+_SELF_HANDLING_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 
 # Attributes every LogRecord carries; anything else on a record came from the caller's ``extra=``.
 _STANDARD_RECORD_ATTRS = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {"message", "asctime"}
@@ -1024,8 +1024,7 @@ def setup(
               default True)
             - True: The root logger's handlers are replaced by one that
               re-emits through loguru, the root level follows ``level``, and
-              the ``uvicorn`` and ``detect-secrets`` loggers lose their own
-              handlers and propagate.
+              the ``uvicorn`` loggers lose their own handlers and propagate.
               Each stdlib record then gets the same format, ``extra=`` fields
               and scrubbing as a loguru call.
             - False: stdlib logging is left alone, and a handler a previous

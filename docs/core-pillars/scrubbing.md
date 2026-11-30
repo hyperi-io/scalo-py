@@ -56,7 +56,7 @@ setup(scrub_config=ScrubConfig(secrets=SecretsConfig(exclude_rules=frozenset({"g
 
 The specific rules still catch the credential formats, so a GitHub token is still `[GITHUB_PAT_REDACTED]` with `generic-api-key` excluded. L2 still masks by key name, so `CARGO_REGISTRY_TOKEN=...` and `token = "..."` stay masked. Do not reach for `patterns: minimal` to silence a false positive: it keeps the rules in `_MINIMAL_RULES` (`src/scalo/logger/scrub/secrets.py`) and no others, and drops cloudflare, npm and pypi detection with it.
 
-An id the rule set does not hold raises a `RuntimeWarning` at startup and excludes nothing. `exclude_rules` applies to `patterns: gitleaks` and `patterns: minimal`, and the `detect-secrets` path warns and ignores it.
+An id the rule set does not hold raises a `RuntimeWarning` at startup and excludes nothing. `exclude_rules` applies to `patterns: gitleaks` and `patterns: minimal`.
 
 ## Layer 2 field-name regex
 

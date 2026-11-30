@@ -235,9 +235,9 @@ class TestExcludeRules:
             narrowed = GitleaksTomlScrubber(exclude_rule_ids={"generic-api-kee"})
         assert narrowed.rule_count == GitleaksTomlScrubber().rule_count
 
-    def test_detect_secrets_path_warns_and_ignores(self):
+    def test_off_warns_and_ignores_exclude_rules(self):
         with pytest.warns(RuntimeWarning, match="IGNORED"):
-            SecretsScrubber(patterns="detect-secrets", exclude_rules=frozenset({"generic-api-key"}))
+            SecretsScrubber(patterns="off", exclude_rules=frozenset({"generic-api-key"}))
 
 
 class TestGitleaksTomlScrubberLabeler:
@@ -357,25 +357,20 @@ class TestSecretsScrubberRouting:
         # Only minimal-subset rules loaded (~13 IDs in _MINIMAL_RULES)
         assert s._inner.rule_count <= 15
 
-    def test_detect_secrets_routes_to_legacy(self):
-        from scalo.logger.secrets_leak import SecretsLeakFilter
-
-        s = SecretsScrubber(patterns="detect-secrets")
-        assert isinstance(s._inner, SecretsLeakFilter)
+    @pytest.mark.parametrize("removed", ["detect-secrets", "detect-secrets-minimal"])
+    def test_removed_detect_secrets_selectors_raise(self, removed):
+        with pytest.raises(ValueError, match="was removed"):
+            SecretsScrubber(patterns=removed)
 
     def test_unknown_patterns_falls_back_to_gitleaks(self):
         s = SecretsScrubber(patterns="nonsense-value")
         assert isinstance(s._inner, GitleaksTomlScrubber)
 
-    def test_off_uses_legacy_noop(self):
+    def test_off_is_a_noop(self):
         from common.fake_secrets import aws_access_key
 
-        from scalo.logger.secrets_leak import SecretsLeakFilter
-
         s = SecretsScrubber(patterns="off")
-        # off routes via the detect-secrets level map (level="off")
-        assert isinstance(s._inner, SecretsLeakFilter)
-        # And acts as a no-op
+        assert s._inner.rule_count == 0
         text = aws_access_key()
         assert s.scrub(text) == text
 
@@ -392,16 +387,10 @@ class TestBuildScrubberUsesTomlByDefault:
         assert l1 is not None
         assert isinstance(l1._inner, GitleaksTomlScrubber)
 
-    def test_detect_secrets_opt_in_via_config(self):
-        from scalo.logger.secrets_leak import SecretsLeakFilter
-
-        s = build_scrubber(ScrubConfig(secrets=SecretsConfig(patterns="detect-secrets")))
-        l1 = next(
-            (layer for layer in s.layers if isinstance(layer, SecretsScrubber)),
-            None,
-        )
-        assert l1 is not None
-        assert isinstance(l1._inner, SecretsLeakFilter)
+    @pytest.mark.parametrize("removed", ["detect-secrets", "detect-secrets-minimal"])
+    def test_removed_selector_in_config_fails_startup(self, removed):
+        with pytest.raises(ValueError, match="was removed"):
+            build_scrubber(ScrubConfig(secrets=SecretsConfig(patterns=removed)))
 
 
 class TestEndToEndAgainstRealSecrets:
