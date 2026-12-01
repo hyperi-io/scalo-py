@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import base64
 
+import httpx
 import pytest
 
 from scalo.secrets.exceptions import (
+    AuthenticationError,
     ProviderError,
     SecretAlreadyExistsError,
     SecretNotFoundError,
@@ -35,11 +37,60 @@ VAULT_TOKEN = "test-token-42"
 KV_DATA_URL = f"{VAULT_ADDR}/v1/secret/data/myapp"
 KV_META_URL = f"{VAULT_ADDR}/v1/secret/metadata/myapp"
 KV_LIST_URL = f"{VAULT_ADDR}/v1/secret/metadata/myapp/"
+LOOKUP_URL = f"{VAULT_ADDR}/v1/auth/token/lookup-self"
+APPROLE_LOGIN_URL = f"{VAULT_ADDR}/v1/auth/approle/login"
 
 
 @pytest.fixture
 def provider() -> OpenBaoProvider:
     return OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN))
+
+
+def _token_valid(httpx_mock) -> None:
+    """Answer the token lookup a 403 triggers: the token is valid, so the 403 was the path's policy."""
+    httpx_mock.add_response(method="GET", url=LOOKUP_URL, json={"data": {"policies": ["default"]}})
+
+
+# -------------------------------------------------------------------------
+# a 403: a policy denial or a bad token
+# -------------------------------------------------------------------------
+
+# lookup answer (a status, or None for no answer), exception, whether an AppRole token is dropped
+REFUSAL_CASES = [
+    pytest.param(200, SecretPermissionError, False, id="policy-denial"),
+    pytest.param(403, AuthenticationError, True, id="revoked-token"),
+    pytest.param(401, AuthenticationError, True, id="expired-token"),
+    pytest.param(500, ProviderError, False, id="lookup-failed"),
+    pytest.param(None, ProviderError, False, id="lookup-unreachable"),
+]
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(("lookup", "raised", "dropped"), REFUSAL_CASES)
+@pytest.mark.parametrize("auth_method", ["token", "approle"])
+async def test_a_403_is_classified_by_the_token_lookup(httpx_mock, mode, lookup, raised, dropped, auth_method):
+    """Only a valid token's 403 is SecretPermissionError, the one refusal the secrets cache treats as final."""
+    if auth_method == "token":
+        provider = OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN))
+    else:
+        provider = OpenBaoProvider(
+            OpenBaoConfig(address=VAULT_ADDR, auth_method="approle", role_id="role", secret_id="secret")
+        )
+        httpx_mock.add_response(method="POST", url=APPROLE_LOGIN_URL, json={"auth": {"client_token": "t-1"}})
+    httpx_mock.add_response(method="GET", url=KV_DATA_URL, status_code=403)
+    if lookup is None:
+        httpx_mock.add_exception(httpx.ConnectError("refused"), method="GET", url=LOOKUP_URL)
+    else:
+        httpx_mock.add_response(method="GET", url=LOOKUP_URL, status_code=lookup)
+    with pytest.raises(raised) as exc:
+        if mode == "sync":
+            provider.get_sync("secret/myapp")
+        else:
+            await provider.get_async("secret/myapp")
+    assert type(exc.value) is raised
+    assert isinstance(exc.value.__cause__, httpx.HTTPStatusError)
+    assert exc.value.__cause__.response.status_code == 403  # the store answered, and refused
+    assert (provider._token is None) is (dropped and auth_method == "approle")
 
 
 def _meta_response(
@@ -118,11 +169,14 @@ class TestListSync:
 
     def test_403_raises_permission(self, provider, httpx_mock):
         httpx_mock.add_response(method="LIST", url=KV_LIST_URL, status_code=403)
+        _token_valid(httpx_mock)
         with pytest.raises(SecretPermissionError) as exc:
             provider.list_sync(SecretFilter(prefix="secret/myapp"))
         assert exc.value.operation == "list"
         assert exc.value.path == "secret/myapp"
         assert "Vault policy" in (exc.value.hint or "")
+        assert isinstance(exc.value.__cause__, httpx.HTTPStatusError)
+        assert exc.value.__cause__.response.status_code == 403
 
     def test_500_raises_provider_error(self, provider, httpx_mock):
         httpx_mock.add_response(method="LIST", url=KV_LIST_URL, status_code=500)
@@ -142,6 +196,7 @@ class TestListAsync:
 
     async def test_403_raises_permission(self, provider, httpx_mock):
         httpx_mock.add_response(method="LIST", url=KV_LIST_URL, status_code=403)
+        _token_valid(httpx_mock)
         with pytest.raises(SecretPermissionError):
             await provider.list_async(SecretFilter(prefix="secret/myapp"))
 
@@ -174,6 +229,7 @@ class TestGetMetadataSync:
 
     def test_403_raises_permission(self, provider, httpx_mock):
         httpx_mock.add_response(method="GET", url=KV_META_URL, status_code=403)
+        _token_valid(httpx_mock)
         with pytest.raises(SecretPermissionError) as exc:
             provider.get_metadata_sync("secret/myapp")
         assert exc.value.operation == "read"
@@ -259,6 +315,7 @@ class TestCreateSync:
 
     def test_403_raises_permission(self, provider, httpx_mock):
         httpx_mock.add_response(method="POST", url=KV_DATA_URL, status_code=403)
+        _token_valid(httpx_mock)
         with pytest.raises(SecretPermissionError) as exc:
             provider.create_sync("secret/myapp", b"x")
         assert exc.value.operation == "create"
@@ -313,6 +370,7 @@ class TestUpdateSync:
     def test_403_on_write_raises_permission(self, provider, httpx_mock):
         httpx_mock.add_response(method="GET", url=KV_META_URL, json=_meta_response())
         httpx_mock.add_response(method="POST", url=KV_DATA_URL, status_code=403)
+        _token_valid(httpx_mock)
         with pytest.raises(SecretPermissionError) as exc:
             provider.update_sync("secret/myapp", b"x")
         assert exc.value.operation == "update"
@@ -350,6 +408,7 @@ class TestDeleteSync:
     def test_403_on_delete_raises_permission(self, provider, httpx_mock):
         httpx_mock.add_response(method="GET", url=KV_META_URL, json=_meta_response())
         httpx_mock.add_response(method="DELETE", url=KV_META_URL, status_code=403)
+        _token_valid(httpx_mock)
         with pytest.raises(SecretPermissionError) as exc:
             provider.delete_sync("secret/myapp")
         assert exc.value.operation == "delete"
@@ -441,6 +500,7 @@ class TestListVersionsSync:
 
     def test_403_raises_permission(self, provider, httpx_mock):
         httpx_mock.add_response(method="GET", url=KV_META_URL, status_code=403)
+        _token_valid(httpx_mock)
         with pytest.raises(SecretPermissionError):
             provider.list_versions_sync("secret/myapp")
 
