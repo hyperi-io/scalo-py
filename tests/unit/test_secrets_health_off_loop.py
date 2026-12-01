@@ -35,7 +35,7 @@ import sys
 import threading
 
 from scalo.secrets.manager import SecretsManager
-from scalo.secrets.providers import base
+from scalo.health import transitions
 from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.providers.openbao import OpenBaoProvider
 from scalo.secrets.types import CacheConfig, OpenBaoConfig
@@ -74,13 +74,13 @@ async def main(scenario):
     manager = SecretsManager(providers={"openbao": provider}, cache_config=CacheConfig(enabled=False))
 
     scrubber_threads = []
-    build = base._fault_scrubber
+    build = transitions._fault_scrubber
 
     def recording_build():
         scrubber_threads.append(threading.get_ident())
         return build()
 
-    base._fault_scrubber = recording_build
+    transitions._fault_scrubber = recording_build
     result = await manager.health_check()
     await manager.close()
     print(json.dumps({

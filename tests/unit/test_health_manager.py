@@ -9,8 +9,12 @@
 """Unit tests for the HealthManager -- pure Python health state tracking.
 
 Tests liveness, readiness, and startup probe logic with registered checks,
-and the ``{"status": ...}`` body scalo-rs's health probes send.
+the ``{"status": ...}`` body scalo-rs's health probes send, and the log line
+that says which check failed and why.
 """
+
+import asyncio
+import logging
 
 import pytest
 
@@ -208,3 +212,94 @@ class TestLivenessAndStartupResponse:
         mgr = HealthManager()
         mgr.set_started(started)
         assert mgr.startup_response() == body
+
+
+_LOGGER = "scalo.health.manager"
+
+# Built at run time so no source-scanning tool sees a credential in the file.
+_PASSWORD = "pw" + "-sentinel-" + "5d17c0"
+
+
+def _raises(fault: BaseException):
+    def check():
+        raise fault
+
+    return check
+
+
+# (check, the reason its failure logs). A check gives its reason by raising with it.
+FAILING_CHECKS = [
+    pytest.param(lambda: False, "returned False", id="returns-false"),
+    pytest.param(lambda: None, "returned None", id="returns-none"),
+    pytest.param(_raises(RuntimeError("schema not migrated")), "RuntimeError: schema not migrated", id="raises-reason"),
+    pytest.param(_raises(ConnectionRefusedError()), "ConnectionRefusedError", id="raises-bare"),
+    pytest.param(lambda: asyncio.sleep(5, result=True), "timed out after 0.05s", id="times-out"),
+    pytest.param(_raises(TimeoutError("pool exhausted")), "TimeoutError: pool exhausted", id="own-timeout-error"),
+]
+
+
+def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == _LOGGER and r.levelno == logging.WARNING]
+
+
+def _infos(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == _LOGGER and r.levelno == logging.INFO]
+
+
+def _failing_manager(check) -> HealthManager:
+    mgr = HealthManager()
+    mgr.set_started()
+    mgr.set_ready()
+    mgr.register_ready_check("schema", check, per_check_timeout=0.05)
+    return mgr
+
+
+class TestFailureReason:
+    """The body keeps ``status`` alone, and the log says which check failed and why."""
+
+    @pytest.fixture(autouse=True)
+    def _capture(self, caplog):
+        caplog.set_level(logging.INFO, logger=_LOGGER)
+
+    @pytest.mark.parametrize(("check", "reason"), FAILING_CHECKS)
+    def test_sync_path_logs_the_reason(self, check, reason, caplog):
+        assert _failing_manager(check).readiness_response() == {"status": "not_ready"}
+        assert _warnings(caplog) == [f"Health check of readiness check schema failed: {reason}"]
+
+    @pytest.mark.parametrize(("check", "reason"), FAILING_CHECKS)
+    async def test_async_path_logs_the_reason(self, check, reason, caplog):
+        assert await _failing_manager(check).readiness_response_async() == {"status": "not_ready"}
+        assert _warnings(caplog) == [f"Health check of readiness check schema failed: {reason}"]
+
+    async def test_a_credential_in_the_reason_is_masked(self, caplog):
+        leak = OSError(f"connect to postgres://app:{_PASSWORD}@db.internal:5432/app refused")
+        mgr = _failing_manager(_raises(leak))
+
+        assert mgr.is_ready() is False
+        assert await mgr.is_ready_async() is False
+
+        assert len(_warnings(caplog)) == 1
+        assert _PASSWORD not in caplog.text
+        assert "db.internal" in _warnings(caplog)[0]
+
+    @pytest.mark.parametrize("path", ["sync", "async"])
+    async def test_one_warning_per_outage_and_one_info_on_recovery(self, path, caplog):
+        results = iter([False, False, True, True, False, True])
+        mgr = HealthManager()
+        mgr.register_live_check("loop", lambda: next(results))
+
+        for _ in range(6):
+            if path == "sync":
+                mgr.is_live()
+            else:
+                await mgr.is_live_async()
+
+        assert _warnings(caplog) == ["Health check of liveness check loop failed: returned False"] * 2
+        assert _infos(caplog) == ["Health check of liveness check loop passes again"] * 2
+
+    async def test_passing_checks_log_nothing(self, caplog):
+        mgr = _failing_manager(lambda: True)
+
+        assert mgr.readiness_response() == {"status": "ready"}
+        assert await mgr.readiness_response_async() == {"status": "ready"}
+        assert [r for r in caplog.records if r.name == _LOGGER] == []

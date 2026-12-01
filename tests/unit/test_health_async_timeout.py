@@ -157,5 +157,5 @@ def test_concurrent_registration_is_safe():
 
     # 4 threads x 50 checks = 200 entries, no duplicates corrupting the list
     assert len(mgr._ready_checks) == 200
-    names = {name for name, _, _ in mgr._ready_checks}
+    names = {check.name for check in mgr._ready_checks}
     assert len(names) == 200  # all unique

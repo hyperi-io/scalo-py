@@ -121,7 +121,7 @@ class TestCancelledWhileMasking:
 
     async def test_the_next_failed_check_announces_the_outage(self, health, caplog, monkeypatch):
         held = _HeldScrubber()
-        monkeypatch.setattr("scalo.secrets.providers.base._fault_scrubber", lambda: held)
+        monkeypatch.setattr("scalo.health.transitions._fault_scrubber", lambda: held)
 
         check = asyncio.create_task(health.arecord("refused"))
         await asyncio.to_thread(held.entered.wait)

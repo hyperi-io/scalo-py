@@ -42,7 +42,16 @@ The response body is the status alone, the body scalo-rs sends:
 | `/livez` | `alive` (200), `not_alive` (503) |
 | `/readyz` | `ready` (200), `starting` (503) before `set_started()` or `set_ready()`, `not_ready` (503) after |
 
-Which check failed is not in the body, because the port is unauthenticated. Checks that raise are treated as failing -- the manager catches every exception so one broken check never takes the probe with it.
+Which check failed is not in the body, because the port is unauthenticated and scalo-rs sends none. Checks that raise are treated as failing -- the manager catches every exception so one broken check never takes the probe with it.
+
+The service log says which check failed and why. A check's first failure logs one warning, and its next pass logs one INFO line, so a probe every few seconds writes two lines per outage:
+
+```text
+WARNING Health check of readiness check postgres failed: OperationalError: connection to db.internal:5432 refused
+INFO    Health check of readiness check postgres passes again
+```
+
+The reason is what the check raised, `timed out after 2s`, or `returned False` for a falsy result. To say why, raise with the reason (`raise RuntimeError("schema not migrated")`). Credentials in the reason are masked before it is logged. The logger is `scalo.health.manager`.
 
 ## Paths and the K8s probe spec
 
