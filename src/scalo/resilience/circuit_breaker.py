@@ -20,6 +20,7 @@ multiple threads or async tasks.
 
 import threading
 import time
+from collections import deque
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -47,6 +48,9 @@ class CircuitBreakerConfig:
     half_open_max_calls: int = 1
     """Number of probe calls allowed in HALF_OPEN state."""
 
+    failure_window: float | None = None
+    """Seconds a failure counts toward ``failure_threshold``. None counts every failure since the last success."""
+
 
 class CircuitBreakerError(Exception):
     """Raised when a call is rejected by an open circuit."""
@@ -73,6 +77,7 @@ class CircuitBreaker:
         self._lock = threading.Lock()
         self._state = CircuitState.CLOSED
         self._consecutive_failures = 0
+        self._failure_times: deque[float] = deque()
         self._last_failure_time: float = 0.0
         self._half_open_calls = 0
         # When the newest HALF_OPEN probe was admitted.
@@ -168,9 +173,11 @@ class CircuitBreaker:
             current = self._evaluate_state()
             if current == CircuitState.CLOSED:
                 self._consecutive_failures = 0
+                self._failure_times.clear()
             elif current == CircuitState.HALF_OPEN:
                 self._state = CircuitState.CLOSED
                 self._consecutive_failures = 0
+                self._failure_times.clear()
                 self._half_open_calls = 0
 
     def record_failure(self) -> None:
@@ -182,7 +189,7 @@ class CircuitBreaker:
         with self._lock:
             current = self._evaluate_state()
             if current == CircuitState.CLOSED:
-                self._consecutive_failures += 1
+                self._count_failure(time.monotonic())
                 if self._consecutive_failures >= self._config.failure_threshold:
                     self._state = CircuitState.OPEN
                     self._last_failure_time = time.monotonic()
@@ -191,11 +198,23 @@ class CircuitBreaker:
                 self._last_failure_time = time.monotonic()
                 self._half_open_calls = 0
 
+    def _count_failure(self, now: float) -> None:
+        """Add a failure, dropping those older than ``failure_window`` when one is set."""
+        window = self._config.failure_window
+        if window is None:
+            self._consecutive_failures += 1
+            return
+        self._failure_times.append(now)
+        while self._failure_times and now - self._failure_times[0] > window:
+            self._failure_times.popleft()
+        self._consecutive_failures = len(self._failure_times)
+
     def reset(self) -> None:
         """Force the circuit back to CLOSED, clearing all counters."""
         with self._lock:
             self._state = CircuitState.CLOSED
             self._consecutive_failures = 0
+            self._failure_times.clear()
             self._half_open_calls = 0
 
     # -- Sync context manager --

@@ -316,3 +316,47 @@ class TestThreadSafety:
 
         # No exceptions should have occurred
         assert errors == []
+
+
+class _Clock:
+    """A clock the test moves by hand, patched over time.monotonic in the breaker module."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.mark.parametrize(
+    ("window", "gaps", "opens"),
+    [
+        pytest.param(None, [0, 100, 100], True, id="no-window-counts-every-failure"),
+        pytest.param(60.0, [0, 100, 100], False, id="old-failures-age-out"),
+        pytest.param(60.0, [0, 10, 10], True, id="failures-inside-the-window"),
+        pytest.param(60.0, [0, 30, 30], True, id="first-failure-exactly-at-the-edge-counts"),
+        pytest.param(60.0, [0, 30, 31], False, id="first-failure-just-past-the-edge"),
+    ],
+)
+def test_failure_window(monkeypatch, window, gaps, opens):
+    from scalo.resilience import circuit_breaker as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module.time, "monotonic", clock)
+    cb = CircuitBreaker("w", CircuitBreakerConfig(failure_threshold=3, failure_window=window))
+    for gap in gaps:
+        clock.now += gap
+        cb.record_failure()
+    assert (cb.state == CircuitState.OPEN) is opens
+
+
+def test_a_success_clears_the_window(monkeypatch):
+    from scalo.resilience import circuit_breaker as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module.time, "monotonic", clock)
+    cb = CircuitBreaker("w", CircuitBreakerConfig(failure_threshold=2, failure_window=60.0))
+    cb.record_failure()
+    cb.record_success()
+    cb.record_failure()
+    assert cb.state == CircuitState.CLOSED
