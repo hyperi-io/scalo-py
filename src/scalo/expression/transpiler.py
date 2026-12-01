@@ -574,12 +574,21 @@ class _Emitter:
     """
 
     json_columns: frozenset[str] = frozenset()
+    columns: frozenset[str] = frozenset()
+    json_fallback: str | None = None
+
+    def column_path(self, name: str) -> str:
+        """Return ``name`` as a column path, under the fallback JSON column when its root is no column."""
+        root = name.partition(".")[0]
+        if self.json_fallback is None or root in self.columns or root in self.json_columns:
+            return name
+        return f"{self.json_fallback}.{name}"
 
     def json_path(self, node: Expr) -> str | None:
         """Return ``node``'s SQL when it is a path under a JSON column, else None."""
         if not isinstance(node, Ident):
             return None
-        root, dot, _ = node.name.partition(".")
+        root, dot, _ = self.column_path(node.name).partition(".")
         if not dot or root not in self.json_columns:
             return None
         return self.emit(node)
@@ -700,7 +709,7 @@ class _Emitter:
         if isinstance(node, Ident):
             if not _IDENT_RE.match(node.name):
                 raise TranspileError(f"Invalid identifier: {node.name!r}")
-            return node.name
+            return self.column_path(node.name)
 
         if isinstance(node, UnaryOp):
             if node.op == "!":
@@ -825,6 +834,8 @@ def transpile_to_clickhouse(
     profile: ProfileConfig | None = None,
     *,
     json_columns: Collection[str] = (),
+    columns: Collection[str] | None = None,
+    json_fallback: str | None = None,
 ) -> str:
     """Transpile a CEL expression to a ClickHouse SQL WHERE clause.
 
@@ -839,6 +850,10 @@ def transpile_to_clickhouse(
             one of them is a dynamic path, read through the typed sub-column the
             other operand's type picks, so a path holding numbers in some rows and
             strings in others compares as CEL compares it.
+        columns: The table's column names. Needed with ``json_fallback``.
+        json_fallback: A JSON column that holds every field the table has no column
+            for. An identifier whose root is not in ``columns`` reads as a path under
+            it, typed as a ``json_columns`` path is.
 
     Returns:
         ClickHouse SQL WHERE clause fragment.
@@ -846,6 +861,7 @@ def transpile_to_clickhouse(
     Raises:
         ExpressionError: If expression is invalid or violates expression profile.
         TranspileError: If a valid CEL construct cannot be transpiled to SQL.
+        ValueError: ``json_fallback`` is given without ``columns``, or is not a column name.
 
     Examples::
 
@@ -857,7 +873,15 @@ def transpile_to_clickhouse(
         "status IN ('active', 'pending')"
         >>> transpile_to_clickhouse('doc.port > 1024', json_columns=["doc"])
         'coalesce(doc.port.:Int64 > 1024, doc.port.:UInt64 > 1024, doc.port.:Float64 > 1024)'
+        >>> transpile_to_clickhouse('host == "a"', columns=["ts", "doc"], json_fallback="doc")
+        "coalesce(doc.host.:String = 'a', if(doc.host IS NULL, NULL, false))"
     """
+    if json_fallback is not None:
+        if columns is None:
+            raise ValueError("json_fallback needs columns, to tell which identifiers have no column")
+        if "." in json_fallback or not _IDENT_RE.match(json_fallback):
+            raise ValueError(f"json_fallback is not a column name: {json_fallback!r}")
+
     # Gate: validate CEL syntax + expression profile.
     errors = validate(expr, profile)
     if errors:
@@ -865,4 +889,6 @@ def transpile_to_clickhouse(
 
     # Parse and emit.
     ast = _parse(expr)
-    return _Emitter(frozenset(json_columns)).boolean(ast)
+    json_set = frozenset(json_columns) | ({json_fallback} if json_fallback is not None else frozenset())
+    emitter = _Emitter(json_set, frozenset(columns or ()), json_fallback)
+    return emitter.boolean(ast)
