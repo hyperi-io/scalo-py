@@ -6,6 +6,8 @@ The Pydantic model an app builds once from its `Config.default()`. `validate_doc
 
 `src/scalo/deployment/data/contract.schema.json` ships in the wheel. It is scalo-rs's `charts/scalo-service/schema/deployment-contract.v4.schema.json`, the JSON Schema a chart assembler validates every contract against, copied byte for byte. `.hyperi-ci-vendor.lock` records the source repo, path, ref and sha256 of the copy. `tests/unit/deployment/test_contract_schema.py` checks the copy against the lock and validates what scalo-py emits against it. Update the copy from scalo-rs, never by hand: move `ref` in the `vendor:` block of `.hyperi-ci.yaml` and run `hyperi-ci vendor sync`.
 
+`.github/workflows/scalo-rs-vendor.yml` does both when scalo-rs releases, and opens the PR. `tests/unit/test_vendor_freshness.py` runs in the full tier before every release and fails one whose pin predates scalo-rs's latest release.
+
 Import surface, gated on the `[deployment]` extra. Without `pydantic` the import succeeds, and the first use of a model raises `ProviderNotAvailableError`:
 
 ```python

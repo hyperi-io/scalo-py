@@ -1,0 +1,93 @@
+# Project:   scalo
+# File:      .github/workflows/scalo-rs-vendor.yml
+# Purpose:   Open the PR that moves the vendored scalo-rs files to its latest release
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+#
+# scalo-rs's release job sends `scalo-rs-release`. The daily run covers a dispatch
+# that never arrived. tests/unit/test_vendor_freshness.py fails a release that
+# skipped the bump. The app token opens the PR: GitHub starts no workflow on a
+# PR that GITHUB_TOKEN opened.
+
+name: scalo-rs vendor bump
+
+on:
+  repository_dispatch:
+    types: [scalo-rs-release]
+  schedule:
+    - cron: "41 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scalo-rs-vendor
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: App token
+        id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: scalo-py
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.token.outputs.token }}
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+
+      - name: Latest scalo-rs release
+        id: latest
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          tag=$(gh release view --repo hyperi-io/scalo-rs --json tagName --jq .tagName)
+          sha=$(gh api "repos/hyperi-io/scalo-rs/commits/${tag}" --jq .sha)
+          pinned=$(python3 .github/scripts/scalo_rs_pin.py get)
+          status=$(gh api "repos/hyperi-io/scalo-rs/compare/${tag}...${pinned}" --jq .status)
+          stale=true
+          if [ "$status" = identical ] || [ "$status" = ahead ]; then stale=false; fi
+          {
+            echo "tag=${tag}"
+            echo "sha=${sha}"
+            echo "stale=${stale}"
+          } >> "$GITHUB_OUTPUT"
+          echo "pin ${pinned} is ${status} ${tag}"
+
+      - name: Move the pin and sync the files
+        if: steps.latest.outputs.stale == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          python3 .github/scripts/scalo_rs_pin.py set "${{ steps.latest.outputs.sha }}"
+          uvx hyperi-ci vendor sync
+          uvx hyperi-ci vendor check
+
+      - name: Open or update the PR
+        if: steps.latest.outputs.stale == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TAG: ${{ steps.latest.outputs.tag }}
+        run: |
+          branch=bot/scalo-rs-vendor
+          git config user.name "hypersec-ci-bot[bot]"
+          git config user.email "246025198+hypersec-ci-bot[bot]@users.noreply.github.com"
+          git switch -C "$branch"
+          git commit -am "fix(deps): vendor scalo-rs ${TAG}"
+          git push --force origin "$branch"
+          body="Moves the vendored scalo-rs files to ${TAG}, the latest scalo-rs release. Opened by .github/workflows/scalo-rs-vendor.yml."
+          if gh pr view "$branch" --json state --jq .state 2>/dev/null | grep -qx OPEN; then
+            gh pr edit "$branch" --title "fix(deps): vendor scalo-rs ${TAG}" --body "$body"
+          else
+            gh pr create --base main --head "$branch" --title "fix(deps): vendor scalo-rs ${TAG}" --body "$body"
+          fi
