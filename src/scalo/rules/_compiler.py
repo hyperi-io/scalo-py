@@ -23,7 +23,7 @@ from scalo.expression.cel import compile_diagnosed
 from scalo.expression.profile import ProfileConfig, cascade_profile
 
 from ._errors import RuleDiagnostic, error, quoted, warning
-from ._fields import COMPOSITE, Found, parse_path
+from ._fields import COMPOSITE, Found, NumberText, normalised_number, parse_path
 from ._shape import ActionSpec, MatchSpec, RuleSetSpec, RuleSpec
 
 __all__ = [
@@ -193,7 +193,10 @@ def _exists(found: Found) -> bool:
 def _text_test(op: str, operand: str) -> Callable[[Found], bool]:
     match op:
         case "equals":
-            return lambda found: isinstance(found, str) and found == operand
+            number = normalised_number(operand)
+            return lambda found: (
+                isinstance(found, str) and found == (number if isinstance(found, NumberText) else operand)
+            )
         case "starts_with":
             return lambda found: isinstance(found, str) and found.startswith(operand)
         case "ends_with":
