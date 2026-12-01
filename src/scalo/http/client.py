@@ -84,7 +84,7 @@ def _apply_crypto_posture(
     no per-call config. Skipped when the caller passes an explicit ``verify=``
     (full override - e.g. ``verify=False`` for a dev/test server, or a custom
     context) or opts out with ``crypto_profile=None`` (plain httpx defaults).
-    Certificate verification follows the ``SCALO_TLS_VERIFY`` escape valve inside
+    Certificate verification follows the cascade's ``tls.verify`` inside
     :func:`scalo.crypto.ssl_context`.
     """
     if client_kwargs.get("verify") is False:
@@ -269,7 +269,7 @@ class HttpClient:
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         *,
-        crypto_profile: CryptoProfile | None = CryptoProfile.PROD,
+        crypto_profile: CryptoProfile | None = CryptoProfile.STRONG,
         cafile: str | None = None,
         capath: str | None = None,
         retry_non_idempotent: bool = False,
@@ -284,8 +284,8 @@ class HttpClient:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
             retries: Retries after the first attempt (default: 3, so 4 attempts)
-            crypto_profile: TLS posture to bake in (default PROD = commercial
-                floor). ``None`` opts out (plain httpx defaults). See
+            crypto_profile: TLS posture to bake in (default STRONG, TLS 1.3 and 1.2 unless
+                ``tls.profiles.strong.allow_tls12`` is false). ``None`` opts out (plain httpx defaults). See
                 :func:`scalo.crypto.ssl_context`.
             cafile: PEM CA file for verifying an internal-CA peer (optional).
             capath: OpenSSL CA directory (optional).
@@ -515,7 +515,7 @@ class AsyncHttpClient:
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         *,
-        crypto_profile: CryptoProfile | None = CryptoProfile.PROD,
+        crypto_profile: CryptoProfile | None = CryptoProfile.STRONG,
         cafile: str | None = None,
         capath: str | None = None,
         retry_non_idempotent: bool = False,
@@ -530,8 +530,8 @@ class AsyncHttpClient:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
             retries: Retries after the first attempt (default: 3, so 4 attempts)
-            crypto_profile: TLS posture to bake in (default PROD = commercial
-                floor). ``None`` opts out (plain httpx defaults). See
+            crypto_profile: TLS posture to bake in (default STRONG, TLS 1.3 and 1.2 unless
+                ``tls.profiles.strong.allow_tls12`` is false). ``None`` opts out (plain httpx defaults). See
                 :func:`scalo.crypto.ssl_context`.
             cafile: PEM CA file for verifying an internal-CA peer (optional).
             capath: OpenSSL CA directory (optional).
