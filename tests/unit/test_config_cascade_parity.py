@@ -401,6 +401,29 @@ class TestMultiLayerFileDiscovery:
         found = _find_config_files("defaults")
         assert len(found) == len(set(found))
 
+    def test_a_symlinked_file_is_found_by_its_own_path(self, tmp_path, monkeypatch):
+        """A ConfigMap mounts each file as a symlink through ..data, which a reload must follow when it is swapped."""
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "..data").mkdir()
+        (tmp_path / "..data" / "settings.yaml").write_text("key: value\n", encoding="utf-8")
+        (tmp_path / "settings.yaml").symlink_to(Path("..data") / "settings.yaml")
+
+        from scalo.config.config import _find_config_files
+
+        found = _find_config_files("settings")
+        assert str(tmp_path / "settings.yaml") in found
+        assert str(tmp_path / "..data" / "settings.yaml") not in found
+
+    def test_one_file_reached_from_two_locations_is_found_once(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "defaults.yaml").write_text("key: value\n", encoding="utf-8")
+        (tmp_path / "config").symlink_to(".")
+
+        from scalo.config.config import _find_config_files
+
+        found = _find_config_files("defaults")
+        assert [path for path in found if path.startswith(str(tmp_path))] == [str(tmp_path / "defaults.yaml")]
+
 
 class TestGetAppEnvExport:
     """Test that get_app_env is properly exported."""

@@ -16,6 +16,8 @@ cascade had no effect.
 Mirrors scalo-rs ``tests/logger_cascade_level.rs``.
 """
 
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -135,6 +137,24 @@ class TestNamedConfigFile:
         _run(app, ["run", "--config", "local.yaml"])
 
         assert app.seen_config.get("database.host") == "from-cwd"
+
+    def test_a_symlinked_file_is_watched_by_the_path_it_was_named_by(self, tmp_path, monkeypatch):
+        """A ConfigMap's file is a symlink through ..data, so a reload reads whatever the swap puts behind it."""
+        from scalo.config.reloader import _watch_paths
+
+        (tmp_path / "..data").mkdir()
+        (tmp_path / "..data" / "named.yaml").write_text(
+            yaml.safe_dump({"database": {"host": "linked"}}), encoding="utf-8"
+        )
+        (tmp_path / "named.yaml").symlink_to(Path("..data") / "named.yaml")
+        monkeypatch.chdir(tmp_path)
+        app = _OrderApp()
+        _run(app, ["run", "--config", "named.yaml"])
+
+        watched = _watch_paths(None)
+        assert app.seen_config.get("database.host") == "linked"
+        assert tmp_path / "named.yaml" in watched
+        assert tmp_path / "..data" / "named.yaml" not in watched
 
 
 class TestConfigCheckReportsTheCascade:

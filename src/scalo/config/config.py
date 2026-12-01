@@ -616,6 +616,7 @@ def _find_config_files(base_name: str) -> list[str]:
     Both .yaml and .yml extensions are checked (.yaml first).
     """
     found = []
+    seen: set[Path] = set()
     search_dirs = [
         Path("."),
         Path("./config"),
@@ -640,9 +641,11 @@ def _find_config_files(base_name: str) -> list[str]:
         for ext in [".yaml", ".yml"]:
             candidate = search_dir / f"{base_name}{ext}"
             if candidate.exists():
-                resolved = str(candidate.resolve())
-                if resolved not in found:
-                    found.append(resolved)
+                # Kept by the path searched, not its symlink target, so a reload follows a ConfigMap's ..data swap.
+                target = candidate.resolve()
+                if target not in seen:
+                    seen.add(target)
+                    found.append(str(candidate.absolute()))
                     _debug_log(f"Config file found: {candidate}")
 
     return found

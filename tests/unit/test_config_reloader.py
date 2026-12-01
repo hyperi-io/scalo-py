@@ -10,8 +10,12 @@
 
 import asyncio
 import logging
+import os
 import signal
 import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -277,25 +281,236 @@ class TestFailedValidationKeepsLastGood:
 # ---------------------------------------------------------------------------
 
 
-class TestAsyncLifecycle:
-    """start() and stop() manage the async polling loop."""
+POLL = 0.02
 
-    @pytest.mark.asyncio
-    async def test_start_stop_lifecycle(self) -> None:
+
+def _bump_mtime(path: Path, seconds: float = 10.0) -> None:
+    """Move ``path``'s mtime by ``seconds``, back when negative, whatever the filesystem's timestamp resolution."""
+    mtime = path.stat().st_mtime + seconds
+    os.utime(path, (mtime, mtime))
+
+
+def _replace_with_older(path: Path) -> None:
+    """Swap in a new file for ``path`` with an mtime older than the one it replaces, as a rollback does."""
+    older = path.stat().st_mtime - 60
+    staged = path.with_name(f"{path.name}.staged")
+    staged.write_text("a: 0\n", encoding="utf-8")
+    os.utime(staged, (older, older))
+    os.replace(staged, path)
+
+
+def _project(volume: Path, generation: str, files: dict[str, str], mtime: float | None = None) -> None:
+    """Publish ``files`` into ``volume`` as the kubelet updates a projected ConfigMap.
+
+    Each file is a symlink through ``..data``. A new generation is written to its
+    own directory, then ``..data`` is renamed over to point at it in one step.
+    """
+    (volume / generation).mkdir()
+    for name, text in files.items():
+        written = volume / generation / name
+        written.write_text(text, encoding="utf-8")
+        if mtime is not None:
+            os.utime(written, (mtime, mtime))
+        if not (volume / name).is_symlink():
+            (volume / name).symlink_to(Path("..data") / name)
+    (volume / "..data_tmp").symlink_to(generation)
+    os.replace(volume / "..data_tmp", volume / "..data")
+
+
+def _retire(volume: Path, generation: str) -> None:
+    """Remove a generation the kubelet has swapped out."""
+    for written in (volume / generation).iterdir():
+        written.unlink()
+    (volume / generation).rmdir()
+
+
+async def _until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+    """Wait for ``predicate`` to hold, failing the test after ``timeout`` seconds."""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(POLL)
+
+
+@pytest.fixture
+def watched(tmp_path: Path) -> Path:
+    path = tmp_path / "app.yaml"
+    path.write_text("a: 1\n", encoding="utf-8")
+    return path
+
+
+class TestFileWatch:
+    """A poll reloads when a watched file appears, vanishes, is replaced or has its mtime moved."""
+
+    @pytest.mark.parametrize("exists", [pytest.param(True, id="present"), pytest.param(False, id="never-there")])
+    async def test_unchanged_files_never_reload(self, watched: Path, exists: bool) -> None:
+        if not exists:
+            watched.unlink()
         tracker = CallTracker()
-        config = ReloaderConfig(poll_interval=0.05)
-        reloader = ConfigReloader(config=config, on_reload=tracker)
+        reloader = ConfigReloader(ReloaderConfig(poll_interval=POLL, config_paths=[watched]), on_reload=tracker)
 
         await reloader.start()
-        # Let at least one poll cycle run
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(POLL * 15)
         await reloader.stop()
 
-        assert tracker.call_count >= 1
+        assert tracker.call_count == 0
+        assert reloader.reload_count_success == 0
 
-    @pytest.mark.asyncio
-    async def test_stop_is_idempotent(self) -> None:
-        config = ReloaderConfig(poll_interval=0.05)
+    @pytest.mark.parametrize(
+        "change",
+        [
+            pytest.param(lambda p: _bump_mtime(p), id="mtime-forward"),
+            pytest.param(lambda p: _bump_mtime(p, -10.0), id="mtime-back"),
+            pytest.param(lambda p: p.write_text("a: 2\n", encoding="utf-8") or _bump_mtime(p), id="rewritten"),
+            pytest.param(_replace_with_older, id="replaced-by-an-older-file"),
+            pytest.param(lambda p: p.unlink(), id="vanishes"),
+        ],
+    )
+    async def test_a_changed_file_reloads_once(self, watched: Path, change: Callable[[Path], None]) -> None:
+        tracker = CallTracker()
+        reloader = ConfigReloader(
+            ReloaderConfig(poll_interval=POLL, config_paths=[watched], debounce=0.0), on_reload=tracker
+        )
+
+        await reloader.start()
+        change(watched)
+        await _until(lambda: tracker.call_count == 1)
+        await asyncio.sleep(POLL * 10)
+        await reloader.stop()
+
+        assert tracker.call_count == 1
+        assert reloader.reload_count_success == 1
+
+    async def test_a_projected_configmap_rotation_reloads_the_new_content(self, tmp_path: Path) -> None:
+        """A ``..data`` swap to a generation whose file is older than the last one still reloads it."""
+        from scalo.config import adopt_config, get_config, settings
+
+        volume = tmp_path / "config"
+        volume.mkdir()
+        _project(volume, "..2026_12_01_a", {"settings.yaml": "rotation_probe: first\n"})
+        first = (volume / "..2026_12_01_a" / "settings.yaml").stat().st_mtime
+        live = settings._wrapped
+        try:
+            adopt_config(get_config(additional_files=[str(volume / "settings.yaml")], merge_existing=False))
+            reloader = ConfigReloader(ReloaderConfig(poll_interval=POLL, debounce=0.0, enable_sighup=False))
+            await reloader.start()
+            _project(volume, "..2026_12_01_b", {"settings.yaml": "rotation_probe: second\n"}, mtime=first - 60)
+            _retire(volume, "..2026_12_01_a")
+            await _until(lambda: settings.get("rotation_probe") == "second")
+            await reloader.stop()
+        finally:
+            settings._wrapped = live
+
+    async def test_a_file_that_appears_reloads(self, tmp_path: Path) -> None:
+        missing = tmp_path / "settings.yaml"
+        tracker = CallTracker()
+        reloader = ConfigReloader(
+            ReloaderConfig(poll_interval=POLL, config_paths=[missing], debounce=0.0), on_reload=tracker
+        )
+
+        await reloader.start()
+        missing.write_text("a: 1\n", encoding="utf-8")
+        await _until(lambda: tracker.call_count == 1)
+        await reloader.stop()
+
+    async def test_reloads_inside_the_debounce_window_wait_for_it(self, watched: Path) -> None:
+        stamps: list[float] = []
+        debounce = 0.3
+        reloader = ConfigReloader(
+            ReloaderConfig(poll_interval=POLL, config_paths=[watched], debounce=debounce),
+            on_reload=lambda _s: stamps.append(time.monotonic()),
+        )
+
+        await reloader.start()
+        _bump_mtime(watched)
+        await _until(lambda: len(stamps) == 1)
+        _bump_mtime(watched)
+        await _until(lambda: len(stamps) == 2)
+        await reloader.stop()
+
+        assert stamps[1] - stamps[0] >= debounce
+
+    async def test_default_watches_the_files_the_live_settings_loaded(self, watched: Path) -> None:
+        from scalo.config import adopt_config, get_config, settings
+        from scalo.config.reloader import _watch_paths
+
+        live = settings._wrapped
+        try:
+            adopt_config(get_config(additional_files=[str(watched)], merge_existing=False))
+            assert _watch_paths(None) == [watched]
+        finally:
+            settings._wrapped = live
+
+    async def test_a_failed_reload_is_retried_without_another_change(
+        self, watched: Path, reload_log: pytest.LogCaptureFixture
+    ) -> None:
+        verdicts = iter([False])
+        tracker = CallTracker()
+        reloader = ConfigReloader(
+            ReloaderConfig(poll_interval=POLL, config_paths=[watched], debounce=0.0),
+            on_reload=tracker,
+            validate_fn=lambda _s: next(verdicts, True),
+        )
+
+        await reloader.start()
+        _bump_mtime(watched)
+        await _until(lambda: reloader.reload_count_success == 1)
+        await asyncio.sleep(POLL * 10)
+        await reloader.stop()
+
+        assert (reloader.reload_count_error, reloader.reload_count_success, tracker.call_count) == (1, 1, 1)
+        assert _reload_records(reload_log) == [("WARNING", "Config reload validation failed")]
+
+    async def test_retries_of_a_failing_reload_back_off(
+        self, watched: Path, reload_log: pytest.LogCaptureFixture
+    ) -> None:
+        reloader = ConfigReloader(
+            ReloaderConfig(poll_interval=POLL, config_paths=[watched], debounce=0.0), validate_fn=lambda _s: False
+        )
+
+        await reloader.start()
+        _bump_mtime(watched)
+        await _until(lambda: reloader.reload_count_error >= 2)
+        await asyncio.sleep(POLL * 25)
+        await reloader.stop()
+
+        # A retry every poll would fail 25 more times. Doubling from 4 polls allows at most 3.
+        assert 2 <= reloader.reload_count_error <= 6
+        assert reloader.reload_count_success == 0
+
+    @pytest.mark.parametrize(
+        ("poll_interval", "failures", "expected"),
+        [
+            pytest.param(5.0, 1, 10.0, id="first-failure-doubles"),
+            pytest.param(5.0, 3, 40.0, id="third-failure"),
+            pytest.param(5.0, 4, 60.0, id="capped-at-a-minute"),
+            pytest.param(5.0, 10_000, 60.0, id="long-run-of-failures"),
+            pytest.param(120.0, 1, 120.0, id="never-shorter-than-a-long-poll"),
+        ],
+    )
+    def test_the_retry_delay(self, poll_interval: float, failures: int, expected: float) -> None:
+        from scalo.config.reloader import _retry_delay
+
+        assert _retry_delay(poll_interval, failures) == expected
+
+    async def test_periodic_interval_reloads_without_a_change(self, watched: Path) -> None:
+        tracker = CallTracker()
+        reloader = ConfigReloader(
+            ReloaderConfig(poll_interval=0.0, config_paths=[watched], periodic_interval=POLL, debounce=0.0),
+            on_reload=tracker,
+        )
+
+        await reloader.start()
+        await _until(lambda: tracker.call_count >= 2)
+        await reloader.stop()
+
+
+class TestAsyncLifecycle:
+    """start() and stop() manage the reload loops."""
+
+    async def test_stop_is_idempotent(self, watched: Path) -> None:
+        config = ReloaderConfig(poll_interval=0.05, config_paths=[watched])
         reloader = ConfigReloader(config=config)
 
         await reloader.start()
@@ -304,26 +519,14 @@ class TestAsyncLifecycle:
         # Second stop should not raise
         await reloader.stop()
 
-    @pytest.mark.asyncio
-    async def test_poll_interval_zero_disables_polling(self) -> None:
+    @pytest.mark.parametrize("poll_interval", [0.0, -1.0])
+    async def test_non_positive_poll_interval_disables_polling(self, watched: Path, poll_interval: float) -> None:
         tracker = CallTracker()
-        config = ReloaderConfig(poll_interval=0.0)
+        config = ReloaderConfig(poll_interval=poll_interval, config_paths=[watched], debounce=0.0)
         reloader = ConfigReloader(config=config, on_reload=tracker)
 
         await reloader.start()
-        await asyncio.sleep(0.1)
-        await reloader.stop()
-
-        # No polling should have occurred
-        assert tracker.call_count == 0
-
-    @pytest.mark.asyncio
-    async def test_negative_poll_interval_disables_polling(self) -> None:
-        tracker = CallTracker()
-        config = ReloaderConfig(poll_interval=-1.0)
-        reloader = ConfigReloader(config=config, on_reload=tracker)
-
-        await reloader.start()
+        _bump_mtime(watched)
         await asyncio.sleep(0.1)
         await reloader.stop()
 
@@ -380,9 +583,13 @@ class TestReloaderConfig:
     """ReloaderConfig has sensible defaults."""
 
     def test_defaults(self) -> None:
+        """The defaults are scalo-rs's: 5 s file poll, no periodic reload, 500 ms debounce."""
         config = ReloaderConfig()
         assert config.poll_interval == 5.0
         assert config.enable_sighup is True
+        assert config.config_paths is None
+        assert config.periodic_interval == 0.0
+        assert config.debounce == 0.5
 
     def test_custom_values(self) -> None:
         config = ReloaderConfig(poll_interval=10.0, enable_sighup=False)
