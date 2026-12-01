@@ -1,6 +1,6 @@
 # Health
 
-Kubernetes-style probe endpoints. Instantiate `HealthManager`, register downstream checks, serve it, and the service exposes `/livez` and `/readyz`, each returning a 200 JSON body when healthy and a 503 with check details when not. The manager needs no extra, and the FastAPI router factory imports FastAPI lazily so the module installs without it.
+Kubernetes-style probe endpoints. Instantiate `HealthManager`, register downstream checks, serve it, and the service exposes `/livez` and `/readyz`, each returning a 200 JSON body when healthy and a 503 when not. The body is `{"status": ...}` alone, as scalo-rs sends it. The manager needs no extra, and the FastAPI router factory imports FastAPI lazily so the module installs without it.
 
 ```python
 from fastapi import FastAPI
@@ -31,20 +31,18 @@ A check is a sync function, an `async def`, or any callable that returns a corou
 
 Liveness defaults to "alive" when no checks are registered -- the process is running, that's enough. Readiness defaults to NOT ready until you explicitly call `set_ready()`. This matters for K8s rolling updates: the pod stays out of the load balancer until your init code finishes connecting to downstreams.
 
-The response body:
+The response body is the status alone, the body scalo-rs sends:
 
 ```json
-{
-  "status": "ready",
-  "timestamp": "2026-05-25T10:30:00.123456+00:00",
-  "checks": {
-    "postgres": true,
-    "cache": true
-  }
-}
+{"status": "ready"}
 ```
 
-Failed probes return the same body with `"status": "not_ready"` (or `"not_alive"`) and the failing check set to `false`. Timestamps are RFC 3339 with UTC offset. Checks that raise are treated as `false` -- the manager catches every exception so one broken check never takes the probe with it.
+| Probe | Statuses |
+|-------|----------|
+| `/livez` | `alive` (200), `not_alive` (503) |
+| `/readyz` | `ready` (200), `starting` (503) before `set_started()` or `set_ready()`, `not_ready` (503) after |
+
+Which check failed is not in the body, because the port is unauthenticated. Checks that raise are treated as failing -- the manager catches every exception so one broken check never takes the probe with it.
 
 ## Paths and the K8s probe spec
 
@@ -116,7 +114,7 @@ That listener is built on the standard library's `http.server`, so it needs no e
 
 ## Readiness and the started flag
 
-`set_started()` records that init finished, and `is_started()` and `startup_response()` report it. No endpoint serves it and readiness does not depend on it, so the probes ignore it. `ServiceApp` sets it before `run_service`.
+`set_started()` records that init finished, and `is_started()` and `startup_response()` report it. No endpoint serves it. Readiness reads it only to tell `starting` from `not_ready`, both 503: a manager that has had neither `set_started()` nor `set_ready()` is `starting`, as scalo-rs answers before the app has control. `ServiceApp` sets it before `run_service`.
 
 Readiness starts off and turns on once `set_ready()` has run and every readiness check passes.
 
@@ -124,9 +122,10 @@ Readiness starts off and turns on once `set_ready()` has run and every readiness
 stateDiagram-v2
     direction LR
     accTitle: L4 Detail -- Readiness
-    accDescr: A health manager starts not ready. It is ready once set_ready has been called and every readiness check passes, and goes back to not ready when a check fails or set_ready is called with False.
+    accDescr: A health manager starts in starting. set_started moves it to not ready, as ServiceApp does before run_service. It is ready once set_ready has been called and every readiness check passes, and goes back to not ready when a check fails or set_ready is called with False.
     state "Not ready" as NotReady
-    [*] --> NotReady
+    [*] --> Starting
+    Starting --> NotReady: set_started
     NotReady --> Ready: set_ready, checks pass
     Ready --> NotReady: check fails
 ```

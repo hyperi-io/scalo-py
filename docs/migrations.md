@@ -21,6 +21,10 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
+## Next release -- Probe bodies are `{"status": ...}` alone, and readiness reports `starting` (BEHAVIOUR CHANGE)
+
+`/livez`, `/readyz` and the `HealthManager` response methods return `{"status": ...}`, the body scalo-rs sends, without `timestamp` or `checks`. `/readyz` answers `starting` until `set_started()` or `set_ready()` has run, where it answered `not_ready`. Both are 503. See [core-pillars/health.md](core-pillars/health.md). **Consumer adjustment** -- code that read `checks` or `timestamp` from a response reads `status`, and an alert on `not_ready` also matches `starting`.
+
 ## Next release -- `ContractIdentity.detect` resolves the commit as scalo-rs does (BEHAVIOUR CHANGE)
 
 `detect` trims and lowercases `GITHUB_SHA`, and a value that is still not a SHA falls through to `git rev-parse HEAD` rather than raising. `CI_COMMIT_SHA` is deprecated: scalo-rs does not read it, so it logs one warning and goes in the next release. An `image_ref` with edge whitespace is accepted as given. See [deployment/identity.md](deployment/identity.md). **Consumer adjustment** -- a GitLab pipeline sets `GITHUB_SHA` or runs where `git rev-parse HEAD` works.

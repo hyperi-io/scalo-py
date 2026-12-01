@@ -122,11 +122,11 @@ class TestProbeSemantics:
 
     def test_readiness_503_until_set_ready(self, server):
         _, health, port = server
-        assert _get(port, "/readyz")[0] == 503
+        assert _get_json(port, "/readyz")[:2] == (503, {"status": "starting"})
+        health.set_started()
+        assert _get_json(port, "/readyz")[:2] == (503, {"status": "not_ready"})
         health.set_ready()
-        status, body, _ = _get_json(port, "/readyz")
-        assert status == 200
-        assert body["status"] == "ready"
+        assert _get_json(port, "/readyz")[:2] == (200, {"status": "ready"})
 
     def test_startup_state_is_not_served_as_a_route(self, server):
         """Startup state still exists on the manager; it has no endpoint.
@@ -144,7 +144,7 @@ class TestProbeSemantics:
         health.register_ready_check("db", lambda: False)
         status, body, _ = _get_json(port, "/readyz")
         assert status == 503
-        assert body["checks"]["db"] is False
+        assert body == {"status": "not_ready"}
 
     def test_raising_check_is_treated_as_failure(self, server):
         _, health, port = server
@@ -181,11 +181,13 @@ class TestProbeSemantics:
             release.set()
 
         assert status == 503
-        assert body["checks"]["hung"] is False
+        assert body == {"status": "not_ready"}
         assert answered_while_hung, "the probe waited for the check -- timeout not enforced"
 
     def test_server_still_answers_after_a_hung_check(self, server):
         _, health, port = server
+        # Readiness runs its checks only once the flag is set.
+        health.set_ready()
         health.register_ready_check("hung", lambda: time.sleep(30) or True, per_check_timeout=0.5)
         _get(port, "/readyz")
         # Liveness is unaffected by a stuck readiness check.
