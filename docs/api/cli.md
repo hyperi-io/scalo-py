@@ -66,7 +66,7 @@ if __name__ == "__main__":
 
 ## `ServiceApp`
 
-`ServiceApp` is an abstract base class. Subclasses provide `name`, `env_prefix`, `version_info()`, and `run_service()`, overriding `run_service_async()` as well for an async service. On `run` the framework loads configuration through the 7-layer cascade with the app's `env_prefix`, initialises the logger from `--log-level`, `--log-format`, `--verbose` and the cascade, runs the `check_config()` hook, creates the metrics manager with `AppMetrics` and `ResourceMetrics` when `scalo[metrics]` is installed, binds the observability port on `--metrics-addr`, marks the health manager started, and calls `run_service_async` if the subclass overrode it, else `run_service`.
+`ServiceApp` is an abstract base class. Subclasses provide `name`, `env_prefix`, `version_info()`, and `run_service()`, overriding `run_service_async()` as well for an async service. On `run` the framework loads configuration through the 7-layer cascade with the app's `env_prefix`, initialises the logger from `--log-level`, `--log-format`, `--verbose` and the cascade, runs the `check_config()` hook, creates the metrics manager with `AppMetrics` and `ResourceMetrics` when `scalo[metrics]` is installed, binds the observability port on `--metrics-addr`, marks the health manager started and ready, and calls `run_service_async` if the subclass overrode it, else `run_service`. A service that must not take traffic until `run_service` has bound its listeners sets `manual_readiness = True` and calls `self.health().set_ready()` itself.
 
 ```python
 class MyService(ServiceApp):

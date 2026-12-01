@@ -86,15 +86,17 @@ startupProbe:
 
 Two ways, and the first is the one you want.
 
-**Dedicated observability port (recommended).** `ServiceApp` binds `--metrics-addr` (default `0.0.0.0:9090`) during `run` and serves `/metrics`, `/livez` and `/readyz` there. Register checks and flip readiness on the manager it hands you, or `/readyz` will report something the service does not mean:
+**Dedicated observability port (recommended).** `ServiceApp` binds `--metrics-addr` (default `0.0.0.0:9090`) during `run` and serves `/metrics`, `/livez` and `/readyz` there. `/readyz` answers `starting` until `run` hands control to `run_service`, then `ready` while every registered readiness check passes, as scalo-rs does. Register checks on the manager it hands you, or `/readyz` will report something the service does not mean. A service that must hold traffic until `run_service` has finished its own start sets `manual_readiness = True` and marks itself ready:
 
 ```python
 class MyService(ServiceApp):
     name = "my-service"
     env_prefix = "MYAPP"
+    manual_readiness = True
 
     def run_service(self, config):
         self.health().register_ready_check("db", db.is_connected)
+        bind_listeners()
         self.health().set_ready()
         ...
 ```
