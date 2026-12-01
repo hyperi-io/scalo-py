@@ -8,14 +8,17 @@
 
 """Async wrapper around confluent-kafka Consumer via run_blocking."""
 
-from typing import Any, AsyncIterator
+from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from confluent_kafka import Consumer, TopicPartition
 
 from ..concurrency import run_blocking
 from .config import CONSUMER_DEFAULTS, merge_config
-from .consumer import _hand_over
+from .consumer import _GroupSeries, _hand_over, _subscribe
 from .types import Message
+
+if TYPE_CHECKING:
+    from scalo.metrics.manager import MetricsManager
 
 
 class AsyncKafkaConsumer:
@@ -27,6 +30,8 @@ class AsyncKafkaConsumer:
         config: Either bootstrap.servers string or full config dict
         group_id: Consumer group ID
         verify_ssl: If False, disable SSL certificate verification
+        metrics: A manager for the consumer group series, as
+            ``KafkaConsumer`` takes it.
 
     Example:
         async with AsyncKafkaConsumer("localhost:9092", "my-group") as consumer:
@@ -41,6 +46,7 @@ class AsyncKafkaConsumer:
         config: str | dict[str, Any],
         group_id: str,
         verify_ssl: bool = True,
+        metrics: MetricsManager | None = None,
     ):
         if isinstance(config, str):
             config = {"bootstrap.servers": config}
@@ -53,6 +59,7 @@ class AsyncKafkaConsumer:
         self._stores_offsets = "enable.auto.offset.store" not in config
         if self._stores_offsets:
             self._config["enable.auto.offset.store"] = False
+        self._group_series = _GroupSeries.attach(metrics, group_id, self._config)
         self._consumer = Consumer(self._config)
         self._closed = False
 
@@ -72,12 +79,14 @@ class AsyncKafkaConsumer:
         if not self._closed:
             await run_blocking(self._consumer.close)
             self._closed = True
+            if self._group_series is not None:
+                self._group_series.close()
 
     def subscribe(self, topics: str | list[str]) -> None:
         """Subscribe to topics (sync - fast operation)."""
         if isinstance(topics, str):
             topics = [topics]
-        self._consumer.subscribe(topics)
+        _subscribe(self._consumer, topics, self._group_series)
 
     def unsubscribe(self) -> None:
         """Unsubscribe from all topics."""

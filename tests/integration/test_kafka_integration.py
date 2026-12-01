@@ -461,6 +461,58 @@ class TestKafkaProducerConsumerIntegration:
             assert sorted(delivered) == [0, 1, 2, 3, 4]
 
     @pytest.mark.full
+    def test_a_consumer_given_metrics_reports_its_groups_lag_and_rebalances(
+        self, kafka_config, kafka_topics, kafka_group
+    ):
+        """Each partition holds 3 records and the group's committed offset is 0, so the lag is 3 each until a commit."""
+        from confluent_kafka import Consumer, Producer, TopicPartition
+        from prometheus_client.parser import text_string_to_metric_families
+
+        from scalo.kafka import KafkaConsumer
+        from scalo.metrics import create_metrics
+
+        topic = kafka_topics("group-series", partitions=2)
+        group = kafka_group("group-series")
+        producer = Producer(dict(kafka_config))
+        for partition in (0, 1):
+            for n in range(3):
+                producer.produce(topic, value=str(n).encode(), partition=partition)
+        assert producer.flush(10) == 0
+        seeder = Consumer({**kafka_config, "group.id": group})
+        seeder.commit(offsets=[TopicPartition(topic, 0, 0), TopicPartition(topic, 1, 0)], asynchronous=False)
+        seeder.close()
+
+        metrics = create_metrics(f"group_series_{time.monotonic_ns()}", backend="prometheus", enable_auto_update=False)
+
+        def written(family: str) -> dict[str, float]:
+            """This group's samples of ``family``, keyed by partition where there is one."""
+            families = {f.name: f for f in text_string_to_metric_families(metrics.metrics_text)}
+            samples = families[family].samples if family in families else []
+            return {
+                s.labels.get("partition", ""): s.value
+                for s in samples
+                if s.labels.get("group_id") == group and not s.name.endswith("_created")
+            }
+
+        config = {**kafka_config, "statistics.interval.ms": 100}
+        with KafkaConsumer(config, group, verify_ssl=False, metrics=metrics) as consumer:
+            consumer.subscribe(topic)
+            read = 0
+            deadline = time.monotonic() + 30
+            while (read < 6 or written("consumer_lag") != {"0": 3.0, "1": 3.0}) and time.monotonic() < deadline:
+                read += len(consumer.consume(num_messages=10, timeout=0.5))
+            assert read == 6
+            assert written("consumer_lag") == {"0": 3.0, "1": 3.0}
+            assert written("consumer_partitions_assigned") == {"": 2.0}
+            assert written("consumer_rebalance")[""] >= 1
+
+            consumer.commit()
+            deadline = time.monotonic() + 30
+            while written("consumer_lag") != {"0": 0.0, "1": 0.0} and time.monotonic() < deadline:
+                consumer.poll(timeout=0.2)
+            assert written("consumer_lag") == {"0": 0.0, "1": 0.0}
+
+    @pytest.mark.full
     def test_produce_order_events_with_headers(self, kafka_config, test_topic, kafka_group):
         """Should produce order events with custom headers."""
         from scalo.kafka import KafkaConsumer, KafkaProducer
