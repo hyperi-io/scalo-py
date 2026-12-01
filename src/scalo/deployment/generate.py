@@ -81,6 +81,11 @@ def _cmd_line(contract: DeploymentContract) -> str:
     return f"\nCMD [{args}]"
 
 
+def _shell_quote(value: str) -> str:
+    """Single-quote ``value`` for ``sh`` as scalo-rs does: always quoted, an embedded quote closed, escaped, reopened."""
+    return "'" + value.replace("'", "'\\''") + "'"
+
+
 def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
     """Build the apt-get RUN block from native deps contract and image profile.
 
@@ -105,7 +110,8 @@ def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
 
     runtime_pkgs: list[str] = []
     for repo in deps.apt_repos:
-        runtime_pkgs.extend(repo.packages)
+        if not repo.install_env:
+            runtime_pkgs.extend(repo.packages)
     runtime_pkgs.extend(deps.apt_packages)
 
     parts: list[str] = []
@@ -136,8 +142,18 @@ def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
             f"       > /etc/apt/sources.list.d/{keyring_stem}.list \\\n"
         )
 
-    parts.append("    && apt-get update && apt-get install -y --no-install-recommends \\\n")
-    parts.append(f"       {' '.join(runtime_pkgs)} \\\n")
+    parts.append("    && apt-get update")
+    if runtime_pkgs:
+        parts.append(" && apt-get install -y --no-install-recommends \\\n")
+        parts.append(f"       {' '.join(runtime_pkgs)} \\\n")
+    else:
+        parts.append(" \\\n")
+    # A repo with install-time environment gets its own install, so the variables reach its packages only.
+    for repo in deps.apt_repos:
+        if repo.install_env:
+            env = " ".join(f"{key}={_shell_quote(value)}" for key, value in sorted(repo.install_env.items()))
+            parts.append(f"    && {env} apt-get install -y --no-install-recommends \\\n")
+            parts.append(f"       {' '.join(repo.packages)} \\\n")
     parts.append("    && rm -rf /var/lib/apt/lists/*\n")
     return "".join(parts)
 

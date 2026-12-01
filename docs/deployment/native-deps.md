@@ -59,6 +59,9 @@ A custom APT repository, for a package no distro suite has.
 | `url` | yes | Base URL after `deb` |
 | `codename` | no | E.g. `noble`. The repository's suite, the contract's `distro_codename` when empty |
 | `packages` | no | Packages installed from this specific repo |
+| `install_env` | no | Environment for the `apt-get install` of this repo's packages only, never an image `ENV`. Left out of the contract JSON when empty |
+
+A package that refuses to install until a licence is accepted takes `install_env: {"ACCEPT_EULA": "Y"}`, and its repo gets its own install line, `&& ACCEPT_EULA='Y' apt-get install -y --no-install-recommends <packages>`. Keys are sorted and values single-quoted, as scalo-rs writes them.
 
 `codename` is the suite the repository publishes, which is not always the base image's suite. Leave it empty to take the contract's release.
 
@@ -98,9 +101,9 @@ When non-empty, the block:
 
 1. Installs the base packages, adding `gnupg` when the contract names a custom repository, so the next step can read its key.
 2. For each `AptRepoContract`: downloads the GPG key, checks it against `key_fingerprint` when one is set, dearmors it to the `keyring` path, and writes a `deb [signed-by=<keyring>] <url> <codename> main` entry to `/etc/apt/sources.list.d/<keyring-stem>.list`.
-3. Re-runs `apt-get update` and installs the union of all per-repo
-   packages plus `apt_packages`.
-4. Cleans `/var/lib/apt/lists/*`.
+3. Re-runs `apt-get update` and installs the packages of every repo without `install_env`, plus `apt_packages`, when there are any.
+4. Installs each repo with `install_env` in its own command, the variables as its prefix.
+5. Cleans `/var/lib/apt/lists/*`.
 
 The development profile additionally installs `bash strace tcpdump
 procps dnsutils net-tools less jq` in the base packages step.

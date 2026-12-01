@@ -220,6 +220,37 @@ class TestGenerateDockerfile:
                 # The linked-in OpenSSL reads the CA store ca-certificates installs.
                 assert " ca-certificates" in image
 
+    def test_install_env_scopes_to_its_repos_packages(self):
+        """As scalo-rs's install_env_scopes_to_its_repos_packages: not the base install, not another repo's, no ENV."""
+        c = _full_contract()
+        c.native_deps = deps_with_repo("ubuntu:24.04")
+        plain = generate_dockerfile(c)
+        assert "&& apt-get update && apt-get install -y --no-install-recommends \\\n       vendor-runtime " in plain
+        assert "ACCEPT_EULA" not in plain
+        assert "install_env" not in c.to_json()
+
+        c.native_deps.apt_repos[0].install_env = {"NOTE": "it's", "ACCEPT_EULA": "Y"}
+        gated = generate_dockerfile(c)
+        others = " ".join(p for p in c.native_deps.apt_packages)
+        assert (
+            f"    && apt-get update && apt-get install -y --no-install-recommends \\\n       {others} \\\n"
+            "    && ACCEPT_EULA='Y' NOTE='it'\\''s' apt-get install -y --no-install-recommends \\\n"
+            "       vendor-runtime \\\n"
+        ) in gated
+        assert not [line for line in gated.splitlines() if line.startswith("ENV ACCEPT_EULA")]
+        assert '"install_env"' in c.to_json()
+
+    def test_install_env_alone_skips_the_shared_install(self):
+        c = _full_contract()
+        c.native_deps = deps_with_repo("ubuntu:24.04")
+        c.native_deps.apt_packages = []
+        c.native_deps.apt_repos[0].install_env = {"ACCEPT_EULA": "Y"}
+        assert (
+            "    && apt-get update \\\n"
+            "    && ACCEPT_EULA='Y' apt-get install -y --no-install-recommends \\\n"
+            "       vendor-runtime \\\n"
+        ) in generate_dockerfile(c)
+
     @pytest.mark.parametrize(
         ("codename", "line"),
         [
