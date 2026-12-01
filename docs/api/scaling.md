@@ -1,6 +1,6 @@
 # Scaling
 
-`ScalingPressure` is a weighted composite 0-100 score that a KEDA scaler can target. It runs the same three gates, in the same order, as scalo-rs's `src/scaling/pressure.rs` and writes the same `scaling_pressure` gauge, but the component model and the default memory gate differ (see [Cross-language parity](#cross-language-parity)). Ships in the base package.
+`ScalingPressure` is a weighted composite 0-100 score that a KEDA scaler can target. It runs the same three gates, in the same order, as scalo-rs's `src/scaling/pressure.rs`, with the same `0.8` memory gate, and writes the same `scaling_pressure` gauge, but the component model differs (see [Cross-language parity](#cross-language-parity)). Ships in the base package.
 
 ```python
 from scalo.scaling import (
@@ -24,7 +24,7 @@ score = pressure.calculate()   # 0-100, feed to KEDA external scaler
 Three gates evaluated in order:
 
 1. Circuit open -> `0.0`. Scaling cannot help if a downstream is tripped, and adding pods trips more breakers.
-2. Memory >= the gate threshold (`0.85` by default) -> `100.0`, to scale before an OOMKill.
+2. Memory >= the gate threshold (`0.8` by default) -> `100.0`, to scale before an OOMKill.
 3. Otherwise -> the weighted sum of the components x 100, clamped to `[0, 100]`.
 
 ```python
@@ -45,7 +45,7 @@ weighted_sum = (
 | `error_rate` | 0.15 | Failed requests / total |
 | `custom` | 0.05 | Whatever else matters for this service |
 
-The weights must sum to 1.0, within 0.001, and each sit in `[0.0, 1.0]`. The memory gate threshold sits in `(0.0, 1.0]`. `ScalingPressureConfig` raises `ValueError` at construction otherwise. With `memory_gate_threshold = 0.85`, memory at 85% of its limit or above pegs the score at 100 regardless of the other components, so a KEDA scaler watching it scales out at once.
+The weights must sum to 1.0, within 0.001, and each sit in `[0.0, 1.0]`. The memory gate threshold sits in `(0.0, 1.0]`. `ScalingPressureConfig` raises `ValueError` at construction otherwise. With `memory_gate_threshold = 0.8`, memory at 80% of its limit or above pegs the score at 100 regardless of the other components, so a KEDA scaler watching it scales out at once.
 
 Override via `ScalingPressureConfig`:
 
@@ -160,14 +160,15 @@ All mutating methods (`set_component`, `set_memory`, `set_circuit_open`) and rea
 
 ## Cross-language parity
 
-Both libraries gate in the same order (circuit open, then memory, then the weighted sum) and write a `scaling_pressure` gauge once a second. The rest differs:
+Both libraries gate in the same order (circuit open, then memory, then the weighted sum), default the memory gate to `0.8` and write a `scaling_pressure` gauge once a second. The rest differs:
 
 | | scalo-py | scalo-rs `scalo::scaling::ScalingPressure` |
 |---|---|---|
 | Components | five fixed slots: `memory`, `queue`, `latency`, `error`, `custom` | the app's `ScalingComponent(name, weight, saturation)` list |
 | `set_component` value | a saturation, clamped to `[0, 1]` | a raw value, scored as `min(value / saturation, 1)` |
 | Default weights | 0.25 / 0.30 / 0.25 / 0.15 / 0.05 | none, each app sets its |
-| Default memory gate | `0.85` | `0.8` |
 | Kill switch | none | `enabled: false` returns `0.0` |
+| Config | `ScalingPressureConfig` in code | a `scaling` section in the config cascade |
+| `/scaling/pressure` on the metrics port | none | the score as plain text |
 
-So the same KEDA threshold means the same thing in both only when the two apps weight comparable signals the same way and set the same memory gate.
+So the same KEDA threshold means the same thing in both only when the two apps weight comparable signals the same way.

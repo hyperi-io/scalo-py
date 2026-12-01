@@ -9,7 +9,7 @@
 """Scaling pressure calculator for KEDA autoscaling.
 
 Calculates a composite 0-100 pressure score from weighted component
-saturations, matching scalo-rs's ``src/scaling/pressure.rs`` gate logic.
+saturations, gated in the order scalo-rs's ``src/scaling/pressure.rs`` uses.
 
 Quick start::
 

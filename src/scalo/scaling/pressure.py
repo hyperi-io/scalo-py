@@ -6,7 +6,7 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-"""Scaling pressure calculator matching scalo-rs ``src/scaling/pressure.rs``.
+"""Scaling pressure calculator with scalo-rs's gate order and memory gate default.
 
 Produces a 0-100 composite score from weighted component saturations.
 Gate logic (evaluated in order):
@@ -44,7 +44,7 @@ class ScalingPressureConfig:
     latency_weight: float = 0.25
     error_rate_weight: float = 0.15
     custom_weight: float = 0.05
-    memory_gate_threshold: float = 0.85
+    memory_gate_threshold: float = 0.8
 
     def __post_init__(self) -> None:
         weights = {
@@ -99,8 +99,9 @@ def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
 class ScalingPressure:
     """Weighted composite scaling pressure calculator for KEDA autoscaling.
 
-    Matches scalo-rs's gate logic: circuit open -> 0, memory gate -> 100,
-    otherwise weighted sum of components * 100.
+    Gates in scalo-rs's order: circuit open -> 0, memory gate -> 100,
+    otherwise weighted sum of components * 100. The five fixed components
+    differ from scalo-rs's named ones, see docs/api/scaling.md.
     """
 
     def __init__(self, config: ScalingPressureConfig | None = None) -> None:

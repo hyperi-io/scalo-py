@@ -21,6 +21,10 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
+## Next release -- The scaling memory gate defaults to 0.8 (BEHAVIOUR CHANGE)
+
+`ScalingPressureConfig.memory_gate_threshold` defaults to `0.8`, scalo-rs's default, where it was `0.85`. Memory at 80% of its limit pegs the score at 100. See [api/scaling.md](api/scaling.md). **Consumer adjustment** -- a service that wants the old gate sets `memory_gate_threshold=0.85`.
+
 ## Next release -- The version check sends scalo-rs's `os` and `arch` (BEHAVIOUR CHANGE)
 
 The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` or `aarch64`, the values scalo-rs sends, where it sent Python's `Linux`, `Darwin`, `AMD64` and `arm64`. See [api/version-check.md](api/version-check.md#payload). **Consumer adjustment** -- none in a service. A version-check server that grouped by the old values reads the new ones.
