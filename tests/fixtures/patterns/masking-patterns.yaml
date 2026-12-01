@@ -12,7 +12,7 @@
 # than this list, which is allowed -- the test asserts the corpus is a SUBSET, so
 # a field here that scalo-py drops fails.
 #
-# Both sides carry the same field list and read a name by its last words, joined, case-insensitively, so `secretAccessKey` is masked on both and `tokenizer` on neither.
+# Both sides carry the same field list and match a name by case-insensitive substring, read as written and word by word, so `tokenizer` and `secretAccessKey` are masked on both.
 #
 # `should_mask` is deliberately coarse -- output differs from input, or does not.
 # Asserting the exact replacement string would encode each language's mask

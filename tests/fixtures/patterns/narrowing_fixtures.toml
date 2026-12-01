@@ -1,7 +1,6 @@
-# Card and credential-name cases grippo and scalo-py both assert.
-# The rules are in grippo's docs/scrub.md. [supersedes] replaces the named
-# cases of credential_masking_parity.json and pii_test_fixtures.toml.
-# All samples are synthetic.
+# Card and credential-name cases grippo and scalo-py both assert, all
+# synthetic. The rules are in grippo's docs/scrub.md. [supersedes] replaces
+# the named cases of credential_masking_parity.json and pii_test_fixtures.toml.
 
 [meta]
 version = "1.2.0"
