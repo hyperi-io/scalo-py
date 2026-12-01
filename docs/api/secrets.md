@@ -185,7 +185,7 @@ token = resolve_sync("env:API_TOKEN")
 
 The OpenBao connection is the cascade's `secrets.openbao` section, else the env names above. The AWS settings are `secrets.aws`, else the region from `AWS_REGION` or `AWS_DEFAULT_REGION` and the endpoint from `AWS_ENDPOINT_URL`. One provider serves every lookup against one connection, and nothing is cached, so a rotated secret is read afresh. `resolve_optional` returns None for None or an empty string, and each has a `_sync` form.
 
-Every failure is a `CredentialError`: `MissingEnvVarError` for an unset `env:` variable, `FileCredentialError` for a file that can't be read, is empty or is not UTF-8, `VaultCredentialError` and `AwsCredentialError` for a lookup, `BadSpecError` for a malformed spec (a `vault:` spec with no key, an `aws:` ARN, whose colons can't be split), and `VaultUnsupportedError` or `AwsUnsupportedError` without the extra. A failed lookup chains the provider's error as `__cause__`, so a missing path (`SecretNotFoundError`) and a bad token (`SecretPermissionError`) are told apart, and no connection configured has no cause.
+Every failure is a `CredentialError`: `MissingEnvVarError` for an unset `env:` variable, `FileCredentialError` for a file that can't be read, is empty or is not UTF-8, `VaultCredentialError` and `AwsCredentialError` for a lookup, `BadSpecError` for a malformed spec (a `vault:` spec with no key, an `aws:` ARN, whose colons can't be split), and `VaultUnsupportedError` or `AwsUnsupportedError` without the extra. A failed lookup chains the provider's error as `__cause__`, so a missing path (`SecretNotFoundError`), a policy denial (`SecretPermissionError`) and an expired or revoked token (`AuthenticationError`) are told apart, and no connection configured has no cause.
 
 ## ENV fallback
 
@@ -209,6 +209,8 @@ scalo-py and scalo-rs answer a failed read differently:
 | A name that is not a configured source | read as a file path, confined by `file.root` | `NotFound` |
 
 scalo-py's answer to a deleted or forbidden secret keeps a revoked credential from being served for `stale_grace_secs` (a day by default) past its TTL.
+
+OpenBao answers 403 for an expired or revoked token as well as for a policy denial, so on a 403 the provider reads `auth/token/lookup-self` with the same token. A token that can read its own lookup was refused by policy: `SecretPermissionError`. A 401 or 403 on the lookup raises `AuthenticationError`, which serves stale, and an AppRole or Kubernetes login runs again on the next read. AWS sends an expired session as `ExpiredTokenException`, which is an outage, and only `AccessDeniedException` is `SecretPermissionError`.
 
 ## Caching
 

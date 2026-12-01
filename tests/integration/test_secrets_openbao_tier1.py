@@ -204,9 +204,18 @@ class TestVaultCredentialSpec:
         monkeypatch.setattr(resolver, "_vault_providers", {})
         return monkeypatch
 
-    def test_specs_resolve_and_fail_by_cause(self, provider, vault_env):
-        from scalo.secrets import SecretPermissionError, VaultCredentialError, resolve_sync
+    def test_specs_resolve_and_fail_by_cause(self, provider, vault_env, openbao_endpoint):
+        import httpx
 
+        from scalo.secrets import (
+            AuthenticationError,
+            SecretPermissionError,
+            VaultCredentialError,
+            resolve_sync,
+            resolver,
+        )
+
+        addr, root_token = openbao_endpoint
         path = _unique_path("spec")
         provider.create_sync(path, b"spec-value")
         try:
@@ -217,10 +226,31 @@ class TestVaultCredentialSpec:
                 resolve_sync(f"vault:{path}-absent:value")
             assert isinstance(missing.value.__cause__, SecretNotFoundError)
 
+            # A token with only the default policy reads its own lookup but not the path: a policy denial.
+            created = httpx.post(
+                f"{addr}/v1/auth/token/create",
+                headers={"X-Vault-Token": root_token},
+                json={"policies": ["default"], "ttl": "5m"},
+            )
+            created.raise_for_status()
+            vault_env.setenv("VAULT_TOKEN", created.json()["auth"]["client_token"])
+            vault_env.setattr(resolver, "_vault_providers", {})
+            with pytest.raises(VaultCredentialError) as denied:
+                resolve_sync(f"vault:{path}:value")
+            assert isinstance(denied.value.__cause__, SecretPermissionError)
+            http_error = denied.value.__cause__.__cause__
+            assert isinstance(http_error, httpx.HTTPStatusError)
+            assert http_error.response.status_code == 403
+
+            # A token OpenBao doesn't know fails its own lookup too: expired or revoked, not a policy denial.
             vault_env.setenv("VAULT_TOKEN", "not-a-real-token")
+            vault_env.setattr(resolver, "_vault_providers", {})
             with pytest.raises(VaultCredentialError) as refused:
                 resolve_sync(f"vault:{path}:value")
-            assert isinstance(refused.value.__cause__, SecretPermissionError)
+            assert isinstance(refused.value.__cause__, AuthenticationError)
+            http_error = refused.value.__cause__.__cause__
+            assert isinstance(http_error, httpx.HTTPStatusError)
+            assert http_error.response.status_code == 403
 
             vault_env.delenv("VAULT_ADDR")
             with pytest.raises(VaultCredentialError, match="VAULT_ADDR") as unconfigured:

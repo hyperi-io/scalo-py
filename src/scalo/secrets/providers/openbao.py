@@ -33,6 +33,9 @@ except ImportError:
 # Vault's health statuses for a store that is not initialised (501) and one that is sealed (503).
 _HEALTH_STATES = {501: "not initialised", 503: "sealed"}
 
+# Readable by any valid token under OpenBao's default policy.
+_LOOKUP_SELF = "/v1/auth/token/lookup-self"
+
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
     """Parse OpenBao ISO datetime string. Returns None for empty/missing/invalid."""
@@ -339,7 +342,7 @@ class OpenBaoProvider(VersionedProvider):
             raise
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 403:
-                raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+                raise await self._denied_async(e.response, "read", path, "read")
             raise ProviderError(self.name, f"request failed: {e.response.status_code}")
         except Exception as e:
             if isinstance(e, (SecretNotFoundError, AuthenticationError, ProviderError)):
@@ -384,7 +387,7 @@ class OpenBaoProvider(VersionedProvider):
             raise
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 403:
-                raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+                raise self._denied_sync(e.response, "read", path, "read")
             raise ProviderError(self.name, f"request failed: {e.response.status_code}")
         except Exception as e:
             if isinstance(e, (SecretNotFoundError, AuthenticationError, ProviderError)):
@@ -528,6 +531,46 @@ class OpenBaoProvider(VersionedProvider):
         """Standard Vault permission hint."""
         return f"check Vault policy for '{operation}' capability on this path"
 
+    def _refusal(
+        self, refused: httpx.Response, lookup_status: int | None, operation: str, path: str, hint: str
+    ) -> ProviderError:
+        """Classify a 403 by the token's own lookup, since OpenBao answers 403 for a bad token and a policy denial alike.
+
+        A token that can still read its own lookup was denied by policy: SecretPermissionError. A 401 or
+        403 on the lookup means the token is expired or revoked: AuthenticationError, and a login method
+        logs in again on the next call. Anything else leaves the cause unknown: a plain ProviderError.
+        Only the first is authoritative to the secrets cache. Each has the refused response as an
+        ``httpx.HTTPStatusError`` ``__cause__``, so a caller sees the store answered.
+        """
+        if lookup_status == 200:
+            exc: ProviderError = SecretPermissionError(self.name, operation, path, self._permission_hint(hint))
+        elif lookup_status in (401, 403):
+            if self._config.auth_method != "token":
+                self._token = None
+            exc = AuthenticationError(self.name, f"{operation} {path} refused: the token is expired or revoked")
+        else:
+            detail = f"HTTP {lookup_status}" if lookup_status is not None else "no answer"
+            exc = ProviderError(self.name, f"{operation} {path} refused, and the token lookup gave {detail}")
+        exc.__cause__ = httpx.HTTPStatusError(f"HTTP {refused.status_code}", request=refused.request, response=refused)
+        return exc
+
+    async def _denied_async(self, refused: httpx.Response, operation: str, path: str, hint: str) -> ProviderError:
+        """Return the exception for a 403 on ``operation``, after asking OpenBao whether the token is still valid."""
+        client = await self._get_async_client()
+        try:
+            status: int | None = (await client.get(_LOOKUP_SELF)).status_code
+        except httpx.HTTPError:
+            status = None
+        return self._refusal(refused, status, operation, path, hint)
+
+    def _denied_sync(self, refused: httpx.Response, operation: str, path: str, hint: str) -> ProviderError:
+        """Return the exception for a 403 on ``operation`` (sync). See ``_denied_async``."""
+        try:
+            status: int | None = self._get_sync_client().get(_LOOKUP_SELF).status_code
+        except httpx.HTTPError:
+            status = None
+        return self._refusal(refused, status, operation, path, hint)
+
     def _parse_metadata_response(self, response_json: dict, name: str) -> SecretMetadata:
         """Convert a KV v2 GET /metadata/ response into SecretMetadata."""
         data = response_json.get("data", {}) or {}
@@ -596,7 +639,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code == 404:
             return []
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "list", filter.prefix, self._permission_hint("list"))
+            raise await self._denied_async(response, "list", filter.prefix, "list")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list {filter.prefix} failed: HTTP {response.status_code}")
 
@@ -625,7 +668,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code == 404:
             return []
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "list", filter.prefix, self._permission_hint("list"))
+            raise self._denied_sync(response, "list", filter.prefix, "list")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list {filter.prefix} failed: HTTP {response.status_code}")
 
@@ -651,7 +694,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code == 404:
             raise SecretNotFoundError(path, self.name)
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+            raise await self._denied_async(response, "read", path, "read")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_metadata {path} failed: HTTP {response.status_code}")
 
@@ -671,7 +714,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code == 404:
             raise SecretNotFoundError(path, self.name)
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+            raise self._denied_sync(response, "read", path, "read")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_metadata {path} failed: HTTP {response.status_code}")
 
@@ -697,7 +740,7 @@ class OpenBaoProvider(VersionedProvider):
             raise ProviderError(self.name, f"create {path} failed: {e}")
 
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "create", path, self._permission_hint("create"))
+            raise await self._denied_async(response, "create", path, "create")
         if response.status_code == 400 and self._is_cas_conflict(response.json()):
             raise SecretAlreadyExistsError(path, self.name)
         if response.status_code >= 400:
@@ -712,9 +755,7 @@ class OpenBaoProvider(VersionedProvider):
             except httpx.HTTPError as e:
                 raise ProviderError(self.name, f"create {path} (tags) failed: {e}")
             if md_response.status_code == 403:
-                raise SecretPermissionError(
-                    self.name, "create", path, self._permission_hint("create (custom_metadata)")
-                )
+                raise await self._denied_async(md_response, "create", path, "create (custom_metadata)")
             if md_response.status_code >= 400:
                 raise ProviderError(self.name, f"create {path} (tags) failed: HTTP {md_response.status_code}")
 
@@ -733,7 +774,7 @@ class OpenBaoProvider(VersionedProvider):
             raise ProviderError(self.name, f"create {path} failed: {e}")
 
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "create", path, self._permission_hint("create"))
+            raise self._denied_sync(response, "create", path, "create")
         if response.status_code == 400 and self._is_cas_conflict(response.json()):
             raise SecretAlreadyExistsError(path, self.name)
         if response.status_code >= 400:
@@ -748,9 +789,7 @@ class OpenBaoProvider(VersionedProvider):
             except httpx.HTTPError as e:
                 raise ProviderError(self.name, f"create {path} (tags) failed: {e}")
             if md_response.status_code == 403:
-                raise SecretPermissionError(
-                    self.name, "create", path, self._permission_hint("create (custom_metadata)")
-                )
+                raise self._denied_sync(md_response, "create", path, "create (custom_metadata)")
             if md_response.status_code >= 400:
                 raise ProviderError(self.name, f"create {path} (tags) failed: HTTP {md_response.status_code}")
 
@@ -779,7 +818,7 @@ class OpenBaoProvider(VersionedProvider):
             raise ProviderError(self.name, f"update {path} failed: {e}")
 
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "update", path, self._permission_hint("update"))
+            raise await self._denied_async(response, "update", path, "update")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"update {path} failed: HTTP {response.status_code}")
 
@@ -800,7 +839,7 @@ class OpenBaoProvider(VersionedProvider):
             raise ProviderError(self.name, f"update {path} failed: {e}")
 
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "update", path, self._permission_hint("update"))
+            raise self._denied_sync(response, "update", path, "update")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"update {path} failed: HTTP {response.status_code}")
 
@@ -824,7 +863,7 @@ class OpenBaoProvider(VersionedProvider):
             raise ProviderError(self.name, f"delete {path} failed: {e}")
 
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "delete", path, self._permission_hint("delete"))
+            raise await self._denied_async(response, "delete", path, "delete")
         if response.status_code not in (200, 204):
             raise ProviderError(self.name, f"delete {path} failed: HTTP {response.status_code}")
 
@@ -843,7 +882,7 @@ class OpenBaoProvider(VersionedProvider):
             raise ProviderError(self.name, f"delete {path} failed: {e}")
 
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "delete", path, self._permission_hint("delete"))
+            raise self._denied_sync(response, "delete", path, "delete")
         if response.status_code not in (200, 204):
             raise ProviderError(self.name, f"delete {path} failed: HTTP {response.status_code}")
 
@@ -870,7 +909,7 @@ class OpenBaoProvider(VersionedProvider):
                 raise SecretNotFoundError(path, self.name)
             raise SecretVersionNotFoundError(path, version, self.name)
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+            raise await self._denied_async(response, "read", path, "read")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_version {path}@{version} failed: HTTP {response.status_code}")
 
@@ -895,7 +934,7 @@ class OpenBaoProvider(VersionedProvider):
                 raise SecretNotFoundError(path, self.name)
             raise SecretVersionNotFoundError(path, version, self.name)
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+            raise self._denied_sync(response, "read", path, "read")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_version {path}@{version} failed: HTTP {response.status_code}")
 
@@ -915,7 +954,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code == 404:
             raise SecretNotFoundError(path, self.name)
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+            raise await self._denied_async(response, "read", path, "read")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list_versions {path} failed: HTTP {response.status_code}")
 
@@ -935,7 +974,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code == 404:
             raise SecretNotFoundError(path, self.name)
         if response.status_code == 403:
-            raise SecretPermissionError(self.name, "read", path, self._permission_hint("read"))
+            raise self._denied_sync(response, "read", path, "read")
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list_versions {path} failed: HTTP {response.status_code}")
 
