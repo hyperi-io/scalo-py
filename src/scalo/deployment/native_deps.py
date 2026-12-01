@@ -116,6 +116,15 @@ class AptRepoContract(BaseModel):
     packages: list[str] = Field(default_factory=list)
     """APT packages to install from this specific repo."""
 
+    install_env: dict[str, str] = Field(default_factory=dict, exclude_if=lambda env: not env)
+    """Environment set for the ``apt-get install`` of this repo's packages only.
+
+    A prefix on that one command, never an image ``ENV``, so the value does not
+    reach the running container: ``{"ACCEPT_EULA": "Y"}`` for a package whose
+    preinst waits for a licence. Values are single-quoted in the Dockerfile, and
+    an empty map is left out of the contract JSON, as scalo-rs leaves it out.
+    """
+
 
 class NativeDepsContract(BaseModel):
     """Runtime native dependencies for a container image.
