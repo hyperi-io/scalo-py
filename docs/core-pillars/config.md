@@ -74,6 +74,16 @@ An env key names a nested path with a double underscore between levels. A single
 
 The prefix is fixed when the settings object is built. The module-level `settings`, and `get_config()` called without `env_prefix`, take it from the `ENV_PREFIX` env var as it stood at import, else no prefix at all, so the key above is just `DATABASE__HOST`. `get_config(env_prefix="MYAPP")` takes it per call. `ServiceApp` does that with its `env_prefix` class attribute, then adopts the result as the module-level `settings` with `adopt_config()`. The `config` it hands `run_service` is therefore `settings`, prefixed and carrying the `--config` file, and so is everything that reads `settings` directly: the version check, span export, the expression profile and the Kafka health thresholds. Env keys exported bare, or under another prefix, stop reaching them. scalo hard-codes no brand.
 
+`get_config()` also reads a double underscore after the prefix, so `MYAPP__DATABASE__HOST` sets `database.host`, as scalo-rs reads it and as the contract's secret env vars are spelt. Three options cover an app whose env names were chosen before it moved onto the cascade:
+
+| Option | Does |
+|--------|------|
+| `env_map={"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}` | Reads each named var into its dotted key, whatever the prefix. The prefix rule skips a mapped name |
+| `env_raw=True` | Keeps every env value as text, so `2.2` stays `"2.2"` for the app's model to convert. By default values parse as TOML |
+| `env_empty_as_unset=True` | Skips a var set to `""`, so the layers beneath decide the key. By default an empty var sets the key to `""` |
+
+The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result.
+
 ## Multi-file discovery
 
 For each YAML layer (`defaults`, `settings`, `settings.{env}`), scalo-py searches these directories in order:
