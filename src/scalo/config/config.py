@@ -1111,7 +1111,9 @@ def get_logging_config():
     import os
     import sys
 
-    logging_config = settings.get("logging", {})
+    from scalo._aliases import renamed_section
+
+    logging_config = renamed_section(settings.get("logger"), settings.get("logging"), "logger", "logging")
 
     # LOG_LEVEL: Standard log level
     log_level = os.getenv("LOG_LEVEL")

@@ -495,7 +495,7 @@ class TestServiceApp:
         finally:
             backend.stop_auto_update()
 
-    def test_an_env_set_service_version_is_not_overridden(self, monkeypatch):
+    def test_a_legacy_service_version_is_not_overridden(self, monkeypatch):
         pytest.importorskip("opentelemetry.sdk", reason="opentelemetry extra not installed")
         monkeypatch.setenv("TEST_SYNC_METRICS__OPENTELEMETRY__SERVICE_VERSION", "7.7.7")
         for name in ("SERVICE_VERSION", "OTEL_SERVICE_NAME", "METRICS_BACKEND"):

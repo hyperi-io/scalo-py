@@ -19,12 +19,12 @@ errors every tick.
 Configuration (settings.yaml):
     metrics:
       backend: opentelemetry
-      opentelemetry:
+      otel:
         enabled: true                            # master switch for OTLP push
         endpoint: http://otel-collector:4317     # or OTEL_EXPORTER_OTLP_ENDPOINT
         protocol: grpc                           # grpc|http, or OTEL_EXPORTER_OTLP_PROTOCOL
-        export_interval_millis: 60000
-        export_timeout_millis: 10000
+        export_interval_secs: 60
+        export_timeout_secs: 10
         headers: {}                              # commonly a backend API key
         resource_attributes: {}                  # applied last, so they win
         prometheus_scrape: true                  # also expose /metrics (default: true)
@@ -264,11 +264,29 @@ class ResolvedOtelConfig:
         return self.enabled and bool(self.endpoint)
 
 
+def otel_section(metrics_config: dict[str, Any] | None) -> dict[str, Any]:
+    """Return ``metrics.otel`` with its intervals in milliseconds, ``metrics.opentelemetry`` read beneath it.
+
+    ``metrics.otel`` takes ``export_interval_secs`` and ``export_timeout_secs``, as scalo-rs does.
+    """
+    from scalo._aliases import renamed_section
+
+    metrics_config = {str(k).lower(): v for k, v in (metrics_config or {}).items()}
+    new = {str(k).lower(): v for k, v in (metrics_config.get("otel") or {}).items()}
+    for secs, millis in (
+        ("export_interval_secs", "export_interval_millis"),
+        ("export_timeout_secs", "export_timeout_millis"),
+    ):
+        if new.get(secs) is not None:
+            new[millis] = int(float(new.pop(secs)) * 1000)
+    return dict(renamed_section(new, metrics_config.get("opentelemetry"), "metrics.otel", "metrics.opentelemetry"))
+
+
 def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfig:
     """Resolve OTLP settings from config, with OTel env vars taking precedence.
 
     Precedence per field: the standard ``OTEL_*`` env var, then the config
-    cascade's ``metrics.opentelemetry.*``, then the default. The env vars win
+    cascade's ``metrics.otel.*``, then the default. The env vars win
     because they are what a deployment sets and what the charts already emit.
     For the endpoint and protocol the per-signal ``OTEL_EXPORTER_OTLP_METRICS_*``
     form outranks the generic one.
@@ -462,7 +480,7 @@ class OpenTelemetryBackend(MetricsBackend):
             self.enabled = False
             return
 
-        otel_config = config.get("opentelemetry", {}) if config else {}
+        otel_config = otel_section(config)
 
         self.resolved = resolve_otel_config(otel_config)
         resolved = self.resolved

@@ -22,10 +22,10 @@ Configuration (settings.yaml), all env-overridable::
       protocol: grpc                          # OTEL_EXPORTER_OTLP_PROTOCOL
       service_name: ""                        # OTEL_SERVICE_NAME
       sample_ratio: 0.05                      # OTEL_TRACES_SAMPLER_ARG
-      batch_scheduled_delay_millis: 5000
+      batch_scheduled_delay_ms: 5000
       batch_max_queue_size: 2048
       batch_max_export_batch_size: 512
-      export_timeout_millis: 10000
+      export_timeout_ms: 10000
 
 Mirrors ``scalo-rs/src/otel_tracing/mod.rs``, with one deliberate difference.
 scalo-rs filters its own export path (tonic, hyper, h2) out of the OTel layer,
@@ -44,6 +44,8 @@ from typing import Any, cast
 # inside ``logger.setup()``, so importing back through the package would run
 # during its own initialisation. It is the same singleton object either way.
 from loguru import logger
+
+from scalo._aliases import renamed_key
 
 from .otel_backoff import DEFAULT_ENDPOINTS, append_signal_path, normalise_protocol, signal_env
 
@@ -182,13 +184,17 @@ def config_from_cascade(settings: Any | None = None) -> OtelTracingConfig:
         service_name=str(service_name) if service_name is not None else defaults.service_name,
         sample_ratio=_as_float(section.get("sample_ratio"), defaults.sample_ratio),
         batch_scheduled_delay_millis=_as_int(
-            section.get("batch_scheduled_delay_millis"), defaults.batch_scheduled_delay_millis
+            renamed_key(section, "batch_scheduled_delay_ms", "batch_scheduled_delay_millis", "otel_tracing"),
+            defaults.batch_scheduled_delay_millis,
         ),
         batch_max_queue_size=_as_int(section.get("batch_max_queue_size"), defaults.batch_max_queue_size),
         batch_max_export_batch_size=_as_int(
             section.get("batch_max_export_batch_size"), defaults.batch_max_export_batch_size
         ),
-        export_timeout_millis=_as_int(section.get("export_timeout_millis"), defaults.export_timeout_millis),
+        export_timeout_millis=_as_int(
+            renamed_key(section, "export_timeout_ms", "export_timeout_millis", "otel_tracing"),
+            defaults.export_timeout_millis,
+        ),
     )
 
 

@@ -4,7 +4,7 @@ What the logger redacts and how. `setup()` builds one scrubber and every sink sh
 
 `LogLevelsConfig` scrubs every level by default, TRACE included, as scalo-rs does. A level set to false, as in `setup(scrub_config=ScrubConfig(log_levels=LogLevelsConfig(trace=False)))`, sends that level's message and traceback to the sinks unscrubbed, and a field with a credential name is the one thing still masked. `ScrubConfig(enabled=False)` and `ScrubConfig(observe_only=True)` leave text as it is in the same way, and the second still counts what it finds.
 
-`setup()` reads the same settings from `logging.scrub.*` when no scrubber or `scrub_config` argument is given (see [Excluding one L1 rule](#excluding-one-l1-rule)). `ServiceApp` reads that section from the config it loaded, a `--config` file and the app's env prefix included, and passes it as `scrub_config`.
+`setup()` reads the same settings from `logger.scrub.*` when no scrubber or `scrub_config` argument is given (see [Excluding one L1 rule](#excluding-one-l1-rule)). `ServiceApp` reads that section from the config it loaded, a `--config` file and the app's env prefix included, and passes it as `scrub_config`.
 
 ## Scrub architecture
 
@@ -23,7 +23,7 @@ L1 runs the gitleaks configuration grippo ships, and reports what gitleaks would
 
 grippo builds on the first scrub, not in `build_scrubber()`, and builds again when `SensitiveDataFilter.add_sensitive_fields` adds a field. A scrub that fails raises, and the logger writes `<message not logged: ...>` in place of the text.
 
-`setup()` picks the scrubber through `src/scalo/logger/scrub_resolver.py`: an explicit `scrubber=`, then `scrub_config=`, then the legacy `mask_sensitive` / `masking_level` arguments, then `logging.scrub`, then the defaults. The resolver reads `logging.scrub.*` and the legacy `logging.mask_sensitive_data` from a config dict. `setup()` hands it `get_logging_config()`, which carries `logging.scrub` when set and not `logging.mask_sensitive_data`, so that legacy key does nothing through `setup()`.
+`setup()` picks the scrubber through `src/scalo/logger/scrub_resolver.py`: an explicit `scrubber=`, then `scrub_config=`, then the legacy `mask_sensitive` / `masking_level` arguments, then `logger.scrub`, then the defaults. The resolver reads `logger.scrub.*` and the legacy `logger.mask_sensitive_data` from a config dict. `setup()` hands it `get_logging_config()`, which carries `logger.scrub` when set and not `logger.mask_sensitive_data`, so that legacy key does nothing through `setup()`.
 
 ```python
 from scalo.logger import setup
@@ -40,13 +40,13 @@ setup(scrubber=scrubber)
 L1 applies gitleaks' entropy thresholds and allowlists, but a broad rule can still match ordinary log prose that clears them. `generic-api-key` is the likeliest. Drop the offending rule by id and keep the rest of the set running:
 
 ```yaml
-logging:
+logger:
   scrub:
     secrets:
       exclude_rules: [generic-api-key]   # a comma-separated string also works, for env vars
 ```
 
-A `ServiceApp` reads that section from its loaded config. A direct `setup()` call reads it from the process-wide settings, or takes the same rule as an argument. A `logging.scrub` that is not a mapping stops startup, and a null one reads as unset:
+A `ServiceApp` reads that section from its loaded config. A direct `setup()` call reads it from the process-wide settings, or takes the same rule as an argument. A `logger.scrub` that is not a mapping stops startup, and a null one reads as unset:
 
 ```python
 from scalo.logger import setup

@@ -69,7 +69,7 @@ Two ways off, and neither costs the scrape endpoint:
 
 ```yaml
 metrics:
-  opentelemetry:
+  otel:
     enabled: false          # master switch
     endpoint: ""            # or blank the endpoint
 ```
@@ -159,12 +159,12 @@ The cap does not block anything: the metric still records, and the warning surfa
 ```yaml
 metrics:
   backend: opentelemetry
-  opentelemetry:
+  otel:
     enabled: true                           # master switch for OTLP push
     endpoint: http://otel-collector:4317    # or OTEL_EXPORTER_OTLP_ENDPOINT
     protocol: grpc                          # grpc | http
-    export_interval_millis: 60000
-    export_timeout_millis: 10000            # per-attempt deadline
+    export_interval_secs: 60
+    export_timeout_secs: 10                 # per-attempt deadline
     headers: {}                             # commonly a backend API key
     resource_attributes: {}                 # applied last, so they win
     prometheus_scrape: true                 # also expose /metrics (default)
@@ -190,7 +190,7 @@ tier without per-app wiring. `service.instance.id` is the first of
 `service_version` from its version info. Anything in
 `resource_attributes` is applied last and wins.
 
-`export_timeout_millis` is the per-attempt deadline. Without it an
+`export_timeout_secs` is the per-attempt deadline. Without it an
 endpoint that accepts the connection and never answers holds the
 exporter open past the next interval and the attempts overlap.
 

@@ -35,10 +35,10 @@ otel_tracing:
   protocol: grpc                        # grpc | http, OTEL_EXPORTER_OTLP_PROTOCOL
   service_name: ""                      # OTEL_SERVICE_NAME
   sample_ratio: 0.05                    # OTEL_TRACES_SAMPLER_ARG
-  batch_scheduled_delay_millis: 5000
+  batch_scheduled_delay_ms: 5000
   batch_max_queue_size: 2048
   batch_max_export_batch_size: 512
-  export_timeout_millis: 10000
+  export_timeout_ms: 10000
 ```
 
 `setup()` reads `otel_tracing` from the module-level `settings`. A `ServiceApp` adopts its loaded config as that object, so its `--config` file and `env_prefix` reach it, and the bare OTel env vars always do. Env vars outrank config, per the OTel spec. The per-signal
