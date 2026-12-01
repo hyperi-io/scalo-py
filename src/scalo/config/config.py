@@ -113,7 +113,7 @@ import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from dotenv import load_dotenv as dotenv_load
 from dynaconf import Dynaconf
@@ -122,6 +122,8 @@ from loguru import logger as _loguru_logger
 from scalo._env_compat import control_flag, control_var, env_prefix
 from scalo.config.env_layer import EnvLayer
 from scalo.config.env_layer import loader_module as env_loader_module
+from scalo.config.file_layer import FileLayer
+from scalo.config.file_layer import loader_module as file_loader_module
 from scalo.config.managed import ManagedSource, loader_module
 
 
@@ -703,15 +705,44 @@ def _load_dotenv_cascade(dotenv_files: list[str] | None = None) -> None:
             _debug_log(f"Loaded .env file: {path}")
 
 
-# Initialize Dynaconf with discovered settings
-settings = Dynaconf(
-    # Bare env vars by default (no prefix); <PREFIX>_<KEY> when an app sets one.
-    envvar_prefix=ENV_PREFIX or False,
-    settings_files=settings_files if settings_files else [],  # Use discovered files
-    load_dotenv=False,  # layer 3 loads on request, in _load_dotenv_layer
-    environments=False,  # Single config approach
-    # PRECEDENCE: CLI -> ENV -> .env -> settings files -> default -> hardcoded
-)
+def _cascade(
+    prefix: str, files: FileLayer, env: EnvLayer, managed: ManagedSource | None = None, merge_enabled: bool = False
+) -> Dynaconf:
+    """Build a settings object that reads ``files``, then the ``managed`` store, then ``env``.
+
+    Each layer merges itself into the ones beneath, so ``merge_enabled`` decides only
+    what an app's own ``set`` and ``update`` calls do.
+    """
+    loaders = [file_loader_module(files)]
+    if managed:
+        loaders.append(loader_module(managed))
+    loaders.append(env_loader_module(env))
+    built = Dynaconf(
+        envvar_prefix=prefix or False,
+        load_dotenv=False,  # layer 3 loads on request, in _load_dotenv_layer
+        environments=False,
+        merge_enabled=merge_enabled,
+        loaders=loaders,
+    )
+    built._setup()
+    # On the wrapped Settings, which adopt_config hands to the module-level settings.
+    object.__setattr__(built._wrapped, "_scalo_file_layer", files)
+    return built
+
+
+def config_files(config: Any = None) -> list[str]:
+    """Return the settings files ``config`` reads that exist, lowest priority first.
+
+    ``config`` defaults to the module-level ``settings``. The file layer reads them
+    itself, so Dynaconf's ``settings_module`` stays empty.
+    """
+    wrapped = getattr(settings if config is None else config, "_wrapped", None)
+    layer = getattr(wrapped, "_scalo_file_layer", None)
+    return layer.existing() if isinstance(layer, FileLayer) else []
+
+
+# Bare env vars by default (no prefix); <PREFIX>_<KEY> when an app sets one.
+settings = _cascade(ENV_PREFIX, FileLayer(tuple(settings_files), local_siblings=True), EnvLayer(ENV_PREFIX))
 
 
 def _load_dotenv_layer(cascade: bool = False, dotenv_files: list[str] | None = None) -> None:
@@ -896,12 +927,7 @@ def get_config(
     if load_dotenv or dotenv_cascade or dotenv_files:
         _load_dotenv_layer(dotenv_cascade, dotenv_files)
 
-    # Build file list
-    config_files = []
-
-    # Include existing settings files if merge_existing
-    if merge_existing and settings_files:
-        config_files.extend(settings_files)
+    config_files = list(settings_files) if merge_existing else []
 
     # Add additional files (higher priority than existing)
     if additional_files:
@@ -915,21 +941,9 @@ def get_config(
             else:
                 _debug_log(f"[WARN] Config file not found: {path}")
 
+    files = FileLayer(tuple(config_files), local_siblings=True)
     env = EnvLayer(prefix or "", dict(env_map or {}), env_raw, env_empty_as_unset)
-    # Dynaconf runs its loaders after the settings files, so the managed layer sits between them and env vars.
-    loaders = [env_loader_module(env)]
-    if managed:
-        loaders.insert(0, loader_module(managed))
-
-    # Create new Dynaconf instance (bare env vars when no prefix supplied)
-    return Dynaconf(
-        envvar_prefix=prefix or False,
-        settings_files=config_files,
-        load_dotenv=False,
-        environments=False,
-        merge_enabled=True,
-        loaders=loaders,
-    )
+    return _cascade(prefix, files, env, managed, merge_enabled=True)
 
 
 def adopt_config(config):

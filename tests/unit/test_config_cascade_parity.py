@@ -4,6 +4,7 @@ These tests verify that scalo's config cascade behaviour matches
 scalo-rs's implementation per the unified spec.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -423,6 +424,101 @@ class TestMultiLayerFileDiscovery:
 
         found = _find_config_files("defaults")
         assert [path for path in found if path.startswith(str(tmp_path))] == [str(tmp_path / "defaults.yaml")]
+
+
+_DEFAULTS_YAML = "lst: [1, 2]\ndb:\n  host: d-host\n  port: 1\n  opts: {a: 1, tags: [x]}\n"
+_SETTINGS_YAML = "lst: [3]\ndb:\n  port: 2\n  opts: {b: 2, tags: [y]}\n"
+
+
+def _cascade_files(tmp_path):
+    (tmp_path / "defaults.yaml").write_text(_DEFAULTS_YAML, encoding="utf-8")
+    (tmp_path / "settings.yaml").write_text(_SETTINGS_YAML, encoding="utf-8")
+    return [str(tmp_path / "defaults.yaml"), str(tmp_path / "settings.yaml")]
+
+
+class TestCascadeMerge:
+    """A mapping merges into the layer beneath it, and a list or scalar replaces, across files and env."""
+
+    @pytest.mark.parametrize(
+        ("env", "key", "expected"),
+        [
+            pytest.param({}, "lst", [3], id="file-list-replaces-file-list"),
+            pytest.param({"CASC_LST": "[9]"}, "lst", [9], id="env-list-replaces-files"),
+            pytest.param({"CASC_LST": "[]"}, "lst", [], id="empty-env-list-replaces"),
+            pytest.param({}, "db", {"host": "d-host", "port": 2, "opts": {"a": 1, "b": 2, "tags": ["y"]}}, id="files"),
+            pytest.param({"CASC_DB__OPTS__TAGS": '["z"]'}, "db.opts", {"a": 1, "b": 2, "tags": ["z"]}, id="nested-env"),
+            pytest.param({"CASC_DB": "{port=3}"}, "db.host", "d-host", id="env-mapping-merges"),
+            pytest.param(
+                {"CASC_DB": "{port=3}", "CASC_DB__HOST": "e"},
+                "db",
+                {"host": "e", "port": 3, "opts": {"a": 1, "b": 2, "tags": ["y"]}},
+                id="deeper-env-name-wins",
+            ),
+            pytest.param({"CASC_DB": "5"}, "db", 5, id="env-scalar-replaces-mapping"),
+            pytest.param({"CASC_LST": "@merge [9]"}, "lst", [3, 9], id="merge-token-appends"),
+            pytest.param({"CASC_DB__PORT": "@del"}, "db.port", None, id="del-token-removes"),
+        ],
+    )
+    def test_get_config(self, tmp_path, monkeypatch, env, key, expected):
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        from scalo.config import get_config
+
+        config = get_config(
+            additional_files=_cascade_files(tmp_path), env_prefix="CASC", load_dotenv=False, merge_existing=False
+        )
+
+        assert config.get(key) == expected
+
+    def test_a_reload_merges_the_same_way(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("CASC_LST", "[9]")
+
+        from scalo.config import get_config
+
+        config = get_config(
+            additional_files=_cascade_files(tmp_path), env_prefix="CASC", load_dotenv=False, merge_existing=False
+        )
+        config.get("lst")
+        config.reload()
+
+        assert config.get("lst") == [9]
+        assert config.get("db.opts") == {"a": 1, "b": 2, "tags": ["y"]}
+
+    def test_the_module_settings_merge_as_get_config_does(self, tmp_path):
+        """The import-time ``settings`` deep-merges mappings and replaces lists, from ./defaults.yaml up."""
+        _cascade_files(tmp_path)
+        probe = "import json\nfrom scalo.config import settings\nprint(json.dumps([settings.lst, settings.db]))\n"
+        env = {"HOME": str(tmp_path), "PATH": os.defpath, "LST": "[9]", "AUTO_DETECT": "false"}
+
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+
+        assert result.returncode == 0, result.stderr[-2000:]
+        lst, db = json.loads(result.stdout.strip().splitlines()[-1])
+        assert lst == [9]
+        assert db == {"host": "d-host", "port": 2, "opts": {"a": 1, "b": 2, "tags": ["y"]}}
+
+    def test_files_merge_over_a_default_the_app_set(self, tmp_path):
+        """A value set with settings.set() is a default, so a reload lays the files over it."""
+        from scalo.config.config import _cascade
+        from scalo.config.env_layer import EnvLayer
+        from scalo.config.file_layer import FileLayer
+
+        config = _cascade("CASC", FileLayer(tuple(_cascade_files(tmp_path))), EnvLayer("CASC"))
+        config.set("db", {"extra": 1, "port": 0})
+        config.reload()
+
+        assert config.get("db") == {"extra": 1, "port": 2, "host": "d-host", "opts": {"a": 1, "b": 2, "tags": ["y"]}}
 
 
 class TestGetAppEnvExport:

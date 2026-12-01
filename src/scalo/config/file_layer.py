@@ -1,0 +1,172 @@
+#  Project:   scalo
+#  File:      src/scalo/config/file_layer.py
+#  Purpose:   The settings-file layer of get_config, and the merge every cascade layer uses
+#  Language:  Python
+#
+#  License:   Apache-2.0
+#  Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""The settings-file layer of :func:`scalo.config.get_config`, and the merge every layer uses.
+
+Dynaconf merges a list by appending to it and has no option to replace one, so the
+files are read and merged here and handed to Dynaconf as one mapping. A mapping merges
+into the mapping beneath it. Any other value, a list included, replaces the one beneath.
+"""
+
+import functools
+import hashlib
+import json
+import os
+import sys
+import tomllib
+import types
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from dynaconf.loaders.base import SourceMetadata
+from dynaconf.utils import object_merge, upperfy
+from dynaconf.utils.files import get_local_filename
+from dynaconf.vendor.ruamel import yaml
+from dynaconf.vendor.ruamel.yaml.error import YAMLError, YAMLFutureWarning
+
+# ruamel raises a duplicate key as a YAMLFutureWarning, not a YAMLError.
+_PARSE_ERRORS = (tomllib.TOMLDecodeError, json.JSONDecodeError, YAMLError, YAMLFutureWarning)
+
+
+def overlay(base: Any, top: Any) -> Any:
+    """Return ``top`` laid over ``base``, changing neither.
+
+    A mapping merges into a mapping, a name matching case-insensitively and keeping
+    ``base``'s spelling. Any other value replaces the one beneath it, a list included.
+    Dynaconf's ``@del``, ``@merge``, ``@insert`` and ``@reset`` tokens act on the value
+    beneath them, as Dynaconf applies them.
+    """
+    if getattr(top, "_dynaconf_reset", False):
+        return top.unwrap()
+    if getattr(top, "_dynaconf_merge", False):
+        return object_merge(base, top.unwrap(), unique=top.unique)
+    if getattr(top, "_dynaconf_insert", False):
+        items = list(base) if isinstance(base, list) else []
+        items.insert(top.index, top.unwrap())
+        return items
+    if not isinstance(top, Mapping):
+        return top
+    if isinstance(base, dict):
+        # dict.items reads a DataDict's values as stored, so a lazy value is not evaluated here.
+        merged = dict(dict.items(base))
+    else:
+        merged = dict(base) if isinstance(base, Mapping) else {}
+    spelling = {name.lower(): name for name in merged if isinstance(name, str)}
+    for name, value in top.items():
+        match = spelling.setdefault(name.lower(), name) if isinstance(name, str) else name
+        if getattr(value, "_dynaconf_del", False):
+            merged.pop(match, None)
+        else:
+            merged[match] = overlay(merged.get(match), value)
+    return merged
+
+
+def read_file(path: str) -> dict[str, Any]:
+    """Return the mapping in the config file at ``path``.
+
+    ``.toml`` reads as TOML and ``.json`` as JSON. Any other name reads as YAML, by
+    the YAML 1.2 rules Dynaconf reads its own settings files with.
+
+    Raises:
+        OSError: The file can't be read.
+        ValueError: The file does not parse, or its top level is not a mapping.
+    """
+    suffix = Path(path).suffix.lower()
+    try:
+        if suffix == ".toml":
+            with open(path, "rb") as file:
+                data = tomllib.load(file)
+        else:
+            with open(path, encoding="utf-8") as file:
+                data = json.load(file) if suffix == ".json" else yaml.safe_load(file)
+    except _PARSE_ERRORS as exc:
+        raise ValueError(f"config file {path} does not parse: {exc}") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"config file {path} holds a {type(data).__name__}, not a mapping")
+    return data
+
+
+def _nest_dotted(data: Mapping[Any, Any]) -> dict[Any, Any]:
+    """Return ``data`` with each top-level ``a.b`` or ``a__b`` name nested, as Dynaconf nests a name it sets."""
+    nested: dict[Any, Any] = {}
+    for name, value in data.items():
+        if isinstance(name, str) and ("." in name or "__" in name):
+            *sections, leaf = upperfy(name).replace("__", ".").split(".")
+            value = {leaf: value}
+            for part in reversed(sections[1:]):
+                value = {part: value}
+            name = sections[0]
+        nested = overlay(nested, {name: value})
+    return nested
+
+
+@dataclass(frozen=True, slots=True)
+class FileLayer:
+    """The settings files get_config reads, lowest priority first.
+
+    Attributes:
+        paths: Each file to read, a later one laid over the ones before it. A file
+            that does not exist when the layer loads is skipped.
+        local_siblings: Also read the ``<name>.local.<ext>`` beside each file, after
+            all of them, as Dynaconf reads its own settings files.
+    """
+
+    paths: tuple[str, ...] = ()
+    local_siblings: bool = False
+
+    def existing(self) -> list[str]:
+        """Return the files that exist, in the order they are read."""
+        candidates = list(self.paths)
+        if self.local_siblings:
+            candidates += [get_local_filename(path) for path in self.paths if ".local." not in Path(path).name]
+        return [path for path in candidates if Path(path).is_file()]
+
+
+def _load(
+    layer: FileLayer,
+    obj: Any,
+    env: Any = None,
+    silent: bool = True,
+    key: str | None = None,
+    validate: bool = False,
+    identifier: str = "global",
+) -> None:
+    """Dynaconf loader entry point for ``layer``.
+
+    Raises:
+        OSError: A file can't be read.
+        ValueError: A file does not parse, or holds no mapping.
+    """
+    files = layer.existing()
+    data: dict[str, Any] = {}
+    for path in files:
+        data = overlay(data, _nest_dotted(read_file(path)))
+    if key is not None:
+        data = {name: value for name, value in data.items() if str(name).upper() == key.upper()}
+    if obj.filter_strategy:
+        data = obj.filter_strategy(data)
+    metadata = SourceMetadata("settings_files", os.pathsep.join(files), "global")
+    for name, value in data.items():
+        # A default an app set with settings.set() sits beneath the files.
+        value = overlay(dict.get(obj.store, upperfy(name)), value)
+        obj.set(name, value, loader_identifier=metadata, merge=False, dotted_lookup=False, validate=validate)
+
+
+def loader_module(layer: FileLayer) -> str:
+    """Register a Dynaconf loader for ``layer`` and return the import path to list in ``loaders``."""
+    digest = hashlib.sha256(repr((layer.paths, layer.local_siblings)).encode()).hexdigest()[:16]
+    name = f"{__name__}._loader_{digest}"
+    if name not in sys.modules:
+        module = types.ModuleType(name)
+        module.__dict__["load"] = functools.partial(_load, layer)
+        sys.modules[name] = module
+    return name
