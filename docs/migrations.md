@@ -61,7 +61,7 @@ The poll reloaded every `poll_interval` whether or not anything changed, firing 
 
 ## Next release -- Consumer group series carry `group_id` (BEHAVIOUR CHANGE)
 
-`consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` gain `group_id`, as scalo-rs labels them. `set_lag`, `set_partitions_assigned` and `record_rebalance` take an optional `group_id`, and leave it empty when none is passed. **Consumer adjustment** -- pass the consumer group to those setters. A query that sums the series is unchanged.
+`consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` gain `group_id`, as scalo-rs labels them. `set_lag`, `set_partitions_assigned` and `record_rebalance` take an optional `group_id`, and leave it empty when none is passed. `KafkaConsumer` and `AsyncKafkaConsumer` take an optional `metrics=` manager and then fill all three themselves, lag from librdkafka's statistics, which they turn on every second unless `statistics.interval.ms` is set. See [core-pillars/metrics.md](core-pillars/metrics.md). **Consumer adjustment** -- pass `metrics=` to a scalo consumer and drop the app's own writes of those three series, or pass the consumer group to the setters. A query that sums the series is unchanged.
 
 ## Next release -- The scaling memory gate defaults to 0.8 (BEHAVIOUR CHANGE)
 

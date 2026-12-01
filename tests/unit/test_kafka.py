@@ -11,7 +11,11 @@
 TDD approach: Write failing tests first, then implement to make them pass.
 """
 
+import json
+import time
+
 import pytest
+from confluent_kafka import TopicPartition
 
 # =============================================================================
 # Types and Config (Foundation)
@@ -1308,6 +1312,242 @@ class TestKafkaConsumerIterator:
         assert len(messages) == 2
         assert messages[0].value == b"msg1"
         assert messages[1].value == b"msg2"
+
+
+# =============================================================================
+# Consumer group series, on a real confluent-kafka Consumer with no broker
+# =============================================================================
+
+# Nothing listens here, and librdkafka's refused connects are not logged.
+_NO_BROKER = {"bootstrap.servers": "127.0.0.1:1", "log_level": 0}
+
+
+@pytest.fixture
+def group_metrics():
+    from scalo.metrics import create_metrics
+
+    return create_metrics(f"consumer_{time.monotonic_ns()}", backend="prometheus", enable_auto_update=False)
+
+
+def _samples(manager, family: str) -> dict[tuple, float]:
+    """Return the family's samples keyed by their sorted label pairs."""
+    from prometheus_client.parser import text_string_to_metric_families
+
+    families = {f.name: f for f in text_string_to_metric_families(manager.metrics_text)}
+    if family not in families:
+        return {}
+    samples = families[family].samples
+    return {tuple(sorted(s.labels.items())): s.value for s in samples if not s.name.endswith("_created")}
+
+
+def _lag(group: str, topic: str, partition: int) -> tuple:
+    return (("group_id", group), ("partition", str(partition)), ("topic", topic))
+
+
+def _statistics(partitions: dict[tuple[str, int], dict]) -> str:
+    """Return librdkafka statistics JSON holding ``partitions``, keyed by (topic, partition)."""
+    topics: dict[str, dict] = {}
+    for (topic, partition), fields in partitions.items():
+        topics.setdefault(topic, {"partitions": {}})["partitions"][str(partition)] = fields
+    return json.dumps({"topics": topics})
+
+
+class TestConsumerGroupSeries:
+    """A consumer given a metrics manager writes lag, assignment and rebalances under its group_id."""
+
+    @pytest.mark.parametrize(
+        ("partition", "read_committed", "expected"),
+        [
+            pytest.param({"consumer_lag": 7, "app_offset": 1, "ls_offset": 100}, True, 7, id="committed-lag-wins"),
+            pytest.param({"consumer_lag": 0}, True, 0, id="caught-up"),
+            pytest.param({"consumer_lag": -1, "app_offset": 5, "ls_offset": 12}, True, 7, id="app-offset-to-ls"),
+            pytest.param(
+                {"consumer_lag": -1, "app_offset": -1, "committed_offset": -1, "next_offset": 3, "ls_offset": 10},
+                True,
+                7,
+                id="fetch-position-to-ls",
+            ),
+            pytest.param(
+                {"consumer_lag": -1, "next_offset": 3, "ls_offset": 10, "hi_offset": 20},
+                False,
+                17,
+                id="read-uncommitted-to-hi",
+            ),
+            pytest.param({"consumer_lag": -1, "app_offset": 15, "ls_offset": 10}, True, 0, id="past-the-end-is-0"),
+            pytest.param({"consumer_lag": -1, "next_offset": -1, "ls_offset": 10}, True, None, id="no-position"),
+            pytest.param({"consumer_lag": -1, "next_offset": 3, "ls_offset": -1}, True, None, id="no-end"),
+            pytest.param({}, True, None, id="nothing-reported"),
+        ],
+    )
+    def test_lag_of_a_held_partition(self, partition, read_committed, expected):
+        from scalo.kafka.consumer import _held_partition_lag
+
+        assert _held_partition_lag(partition, read_committed) == expected
+
+    @pytest.mark.parametrize("consumer_class", ["KafkaConsumer", "AsyncKafkaConsumer"])
+    @pytest.mark.parametrize(
+        ("interval", "expected_interval"),
+        [pytest.param(None, 1000, id="every-second-by-default"), pytest.param(5000, 5000, id="callers-interval-kept")],
+    )
+    def test_statistics_reach_the_series_and_the_callers_callback(
+        self, group_metrics, consumer_class, interval, expected_interval
+    ):
+        import scalo.kafka
+
+        theirs: list[str] = []
+        config = {**_NO_BROKER, "stats_cb": theirs.append}
+        if interval is not None:
+            config["statistics.interval.ms"] = interval
+        consumer = getattr(scalo.kafka, consumer_class)(config, "loaders", metrics=group_metrics)
+
+        assert consumer._config["statistics.interval.ms"] == expected_interval
+        consumer._group_series.on_assign(None, [TopicPartition("events", 0)])
+        for report in (_statistics({("events", 0): {"consumer_lag": 4}}), "not json", '{"topics": {"events": 1}}'):
+            consumer._config["stats_cb"](report)
+
+        assert len(theirs) == 3
+        assert _samples(group_metrics, "consumer_lag") == {_lag("loaders", "events", 0): 4.0}
+
+    @pytest.mark.parametrize("consumer_class", ["KafkaConsumer", "AsyncKafkaConsumer"])
+    def test_without_metrics_nothing_is_routed(self, consumer_class):
+        import scalo.kafka
+
+        consumer = getattr(scalo.kafka, consumer_class)(dict(_NO_BROKER), "loaders")
+        assert consumer._group_series is None
+        assert "stats_cb" not in consumer._config
+        assert "statistics.interval.ms" not in consumer._config
+
+    def test_rebalances_set_the_assignment_and_lag_follows_it(self, group_metrics):
+        from scalo.kafka import KafkaConsumer
+
+        consumer = KafkaConsumer(dict(_NO_BROKER), "loaders", metrics=group_metrics)
+        series = consumer._group_series
+        assert series is not None
+        group = (("group_id", "loaders"),)
+
+        series.on_assign(None, [TopicPartition("events", 0), TopicPartition("events", 1)])
+        assert _samples(group_metrics, "consumer_partitions_assigned") == {group: 2.0}
+        assert _samples(group_metrics, "consumer_rebalance") == {group: 1.0}
+
+        series.on_statistics(
+            _statistics(
+                {
+                    ("events", 0): {"consumer_lag": 5},
+                    ("events", 1): {"consumer_lag": -1, "next_offset": 2, "ls_offset": 10},
+                    ("events", 2): {"consumer_lag": 99},
+                    ("events", -1): {"consumer_lag": -1},
+                }
+            )
+        )
+        assert _samples(group_metrics, "consumer_lag") == {
+            _lag("loaders", "events", 0): 5.0,
+            _lag("loaders", "events", 1): 8.0,
+        }
+
+        series.on_revoke(None, [TopicPartition("events", 1)])
+        series.on_statistics(_statistics({("events", 0): {"consumer_lag": 3}, ("events", 1): {"consumer_lag": 50}}))
+        assert _samples(group_metrics, "consumer_partitions_assigned") == {group: 1.0}
+        assert _samples(group_metrics, "consumer_rebalance") == {group: 2.0}
+        assert _samples(group_metrics, "consumer_lag") == {
+            _lag("loaders", "events", 0): 3.0,
+            _lag("loaders", "events", 1): 0.0,
+        }
+
+    @pytest.mark.parametrize("consumer_class", ["KafkaConsumer", "AsyncKafkaConsumer"])
+    def test_consumers_of_one_group_on_one_manager_report_the_partitions_they_hold_between_them(
+        self, group_metrics, consumer_class
+    ):
+        import asyncio
+
+        import scalo.kafka
+        from scalo.metrics import create_metrics
+
+        make = getattr(scalo.kafka, consumer_class)
+        first, second = (make(dict(_NO_BROKER), "loaders", metrics=group_metrics) for _ in range(2))
+        other_group = make(dict(_NO_BROKER), "indexers", metrics=group_metrics)
+        other_metrics = create_metrics(
+            f"consumer_{time.monotonic_ns()}", backend="prometheus", enable_auto_update=False
+        )
+        other_manager = make(dict(_NO_BROKER), "loaders", metrics=other_metrics)
+
+        def assigned() -> dict[str, float]:
+            return {dict(k)["group_id"]: v for k, v in _samples(group_metrics, "consumer_partitions_assigned").items()}
+
+        first._group_series.on_assign(None, [TopicPartition("events", 0), TopicPartition("events", 1)])
+        second._group_series.on_assign(None, [TopicPartition("events", 2)])
+        other_group._group_series.on_assign(None, [TopicPartition("events", 0)])
+        other_manager._group_series.on_assign(None, [TopicPartition("events", 5)])
+        assert assigned() == {"loaders": 3.0, "indexers": 1.0}
+
+        first._group_series.on_revoke(None, [TopicPartition("events", 1)])
+        assert assigned() == {"loaders": 2.0, "indexers": 1.0}
+
+        close = second.close()
+        if asyncio.iscoroutine(close):
+            asyncio.run(close)
+        assert assigned() == {"loaders": 1.0, "indexers": 1.0}
+        assert _samples(group_metrics, "consumer_lag").get(_lag("loaders", "events", 2)) == 0.0
+
+        first._group_series.on_revoke(None, [TopicPartition("events", 0)])
+        assert assigned() == {"loaders": 0.0, "indexers": 1.0}
+        assert _samples(other_metrics, "consumer_partitions_assigned") == {(("group_id", "loaders"),): 1.0}
+
+    def test_closing_a_consumer_that_never_rebalanced_writes_no_assignment(self, group_metrics):
+        from scalo.kafka import KafkaConsumer
+
+        KafkaConsumer(dict(_NO_BROKER), "loaders", metrics=group_metrics).close()
+        assert _samples(group_metrics, "consumer_partitions_assigned") == {}
+
+    def test_statistics_before_any_rebalance_write_nothing(self, group_metrics):
+        from scalo.kafka import KafkaConsumer
+
+        series = KafkaConsumer(dict(_NO_BROKER), "loaders", metrics=group_metrics)._group_series
+        assert series is not None
+        series.on_statistics(_statistics({("events", 0): {"consumer_lag": 5}}))
+        assert _samples(group_metrics, "consumer_lag") == {}
+
+    def test_read_uncommitted_counts_to_the_high_watermark(self, group_metrics):
+        from scalo.kafka import KafkaConsumer
+
+        config = {**_NO_BROKER, "isolation.level": "READ_UNCOMMITTED"}
+        series = KafkaConsumer(config, "loaders", metrics=group_metrics)._group_series
+        assert series is not None
+        series.on_assign(None, [TopicPartition("events", 0)])
+        series.on_statistics(
+            _statistics({("events", 0): {"consumer_lag": -1, "next_offset": 2, "ls_offset": 10, "hi_offset": 20}})
+        )
+        assert _samples(group_metrics, "consumer_lag") == {_lag("loaders", "events", 0): 18.0}
+
+    def test_a_write_that_fails_never_fails_the_poll_and_is_logged_once(self, group_metrics, caplog):
+        """An app's own ``consumer_lag`` without ``group_id`` refuses the consumer's writes."""
+        import logging
+
+        from scalo.kafka import KafkaConsumer
+
+        group_metrics.gauge("consumer_lag", "app's own lag", labels=["topic", "partition"])
+        series = KafkaConsumer(dict(_NO_BROKER), "loaders", metrics=group_metrics)._group_series
+        assert series is not None
+
+        with caplog.at_level(logging.WARNING, logger="scalo.kafka.consumer"):
+            series.on_assign(None, [TopicPartition("events", 0)])
+            series.on_statistics(_statistics({("events", 0): {"consumer_lag": 5}}))
+            series.on_revoke(None, [TopicPartition("events", 0)])
+            series.on_statistics(_statistics({("events", 0): {"consumer_lag": 5}}))
+
+        assert [r.getMessage() for r in caplog.records] == [
+            "Kafka consumer group metrics not written for group loaders"
+        ]
+        assert _samples(group_metrics, "consumer_rebalance") == {(("group_id", "loaders"),): 2.0}
+
+    def test_lag_series_stop_at_the_lowest_256_partitions(self, group_metrics):
+        from scalo.kafka import KafkaConsumer
+
+        series = KafkaConsumer(dict(_NO_BROKER), "loaders", metrics=group_metrics)._group_series
+        assert series is not None
+        series.on_assign(None, [TopicPartition("events", p) for p in range(300)])
+        series.on_statistics(_statistics({("events", p): {"consumer_lag": 1} for p in range(300)}))
+        written = {int(dict(labels)["partition"]) for labels in _samples(group_metrics, "consumer_lag")}
+        assert written == set(range(256))
 
 
 # =============================================================================

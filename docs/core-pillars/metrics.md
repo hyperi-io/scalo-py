@@ -98,7 +98,22 @@ Composable metric structs that mirror scalo-rs's `groups`. Wire the groups your 
 | `CircuitBreakerMetrics` | `circuit_breaker_state` (gauge: 0=closed, 1=open, 2=half_open), `circuit_breaker_transitions_total` | Apps with circuit-protected downstreams |
 | `SecretsMetrics` | `secrets_cache_hits_total`, `secrets_cache_misses_total`, `secrets_fetch_total` | Apps reading secrets |
 
-`consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` are labelled `group_id`. Pass the group to `set_lag`, `set_partitions_assigned` and `record_rebalance`: without one the label is empty, which Prometheus reads as no label. scalo-py's Kafka consumers don't fill these series yet, so a consumer app records them itself.
+`consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` are labelled `group_id`. A `KafkaConsumer` or `AsyncKafkaConsumer` given `metrics=` fills all three itself, as scalo-rs's Kafka transport does, once `subscribe` has partitions for it:
+
+- `consumer_rebalance_total` counts each assign and each revoke.
+- `consumer_partitions_assigned` is the partitions the group holds in this process after each one, summed over every consumer of the group given the same `metrics`. Closing a consumer takes its partitions out.
+- `consumer_lag` comes from librdkafka's statistics, every second unless `statistics.interval.ms` says otherwise. It counts from the committed offset, or with nothing committed from the read position, to the last stable offset (the high watermark under `read_uncommitted`). A revoked partition's lag goes to 0, as does each partition a closing consumer held, and only the lowest 256 partitions get a series.
+
+A consumer given partitions by `assign()` writes none of them. An app that runs its own consumer passes the group to `set_lag`, `set_partitions_assigned` and `record_rebalance`: without one the label is empty, which Prometheus reads as no label. Poll time and offset commits stay the app's to record.
+
+```python
+from scalo.kafka import KafkaConsumer
+from scalo.metrics import create_metrics
+
+m = create_metrics("ingest-loader")
+with KafkaConsumer("localhost:9092", "loaders", metrics=m) as consumer:
+    consumer.subscribe("events")
+```
 
 ```python
 from scalo.metrics import create_metrics

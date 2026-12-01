@@ -12,15 +12,221 @@ Provides a high-level consumer that wraps confluent-kafka
 with sensible defaults for enterprise use.
 """
 
+import heapq
+import json
 import logging
-from typing import Any, Iterator
+import threading
+import weakref
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any, Iterator
 
 from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
 
 from .config import CONSUMER_DEFAULTS, broker_call, call_timeout, merge_config
 from .types import Message
 
+if TYPE_CHECKING:
+    from scalo.metrics.manager import MetricsManager
+
 logger = logging.getLogger(__name__)
+
+# Most partitions one consumer writes `consumer_lag` for, the lowest by topic then partition.
+_MAX_LAG_SERIES = 256
+
+
+def _held_partition_lag(partition: dict[str, Any], read_committed: bool) -> int | None:
+    """Return a held partition's records left to read, from librdkafka's statistics for it.
+
+    The count runs from the committed offset, which is librdkafka's own
+    ``consumer_lag``. Without one it runs from the read position (the
+    application's offset, else the committed one, else the fetch position) to
+    the last stable offset under ``read_committed``, else the high watermark.
+
+    Returns:
+        The lag, or None while the statistics give no end or position.
+    """
+    lag = partition.get("consumer_lag", -1)
+    if lag >= 0:
+        return lag
+    offsets = (partition.get("app_offset", -1), partition.get("committed_offset", -1), partition.get("next_offset", -1))
+    position = next((offset for offset in offsets if offset >= 0), None)
+    end = partition.get("ls_offset" if read_committed else "hi_offset", -1)
+    if position is None or end < 0:
+        return None
+    return max(end - position, 0)
+
+
+class _GroupAssignment:
+    """The partitions the consumers of one group hold in this process, under one metrics manager.
+
+    ``consumer_partitions_assigned`` carries only ``group_id``, so two consumers
+    of a group sharing a manager write one series. It holds every partition
+    either holds, written under this lock so a stale count never lands last.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._members: weakref.WeakKeyDictionary[_GroupSeries, frozenset[tuple[str, int]]] = weakref.WeakKeyDictionary()
+
+    def hold(self, member: _GroupSeries, held: frozenset[tuple[str, int]]) -> None:
+        """Record the partitions ``member`` holds now, and write the group's count."""
+        with self._lock:
+            self._members[member] = held
+            member.write_assigned(len(frozenset().union(*self._members.values())))
+
+    def leave(self, member: _GroupSeries) -> None:
+        """Drop ``member``'s partitions from the group's count, and write it if ``member`` ever held any."""
+        with self._lock:
+            if self._members.pop(member, None) is not None:
+                member.write_assigned(len(frozenset().union(*self._members.values())))
+
+
+# Each manager's groups, dropped with the manager.
+_ASSIGNMENTS: weakref.WeakKeyDictionary[Any, dict[str, _GroupAssignment]] = weakref.WeakKeyDictionary()
+_ASSIGNMENTS_LOCK = threading.Lock()
+
+
+def _group_assignment(metrics: MetricsManager, group_id: str) -> _GroupAssignment:
+    """Return the assignment every consumer of ``group_id`` writing to ``metrics`` shares."""
+    with _ASSIGNMENTS_LOCK:
+        groups = _ASSIGNMENTS.setdefault(metrics, {})
+        return groups.setdefault(group_id, _GroupAssignment())
+
+
+class _GroupSeries:
+    """Writes one consumer's ``consumer_lag``, ``consumer_partitions_assigned`` and ``consumer_rebalance_total``.
+
+    Each series carries the consumer's ``group_id``. Rebalances give the
+    assignment and the count, one for each assign and each revoke, and
+    librdkafka's statistics give each held partition's lag. The assignment
+    is the group's, every partition the group's consumers on the same manager
+    hold. A consumer given partitions by ``assign()`` has no rebalances, so it
+    writes none of them.
+
+    The callbacks run inside a poll, so they never raise: a write that fails
+    is logged once and the consumer carries on.
+    """
+
+    def __init__(self, metrics: MetricsManager, group_id: str, config: dict[str, Any]) -> None:
+        from scalo.metrics.groups.consumer import ConsumerMetrics
+
+        self._series = ConsumerMetrics(metrics)
+        self._group = _group_assignment(metrics, group_id)
+        self._group_id = group_id
+        self._read_committed = str(config.get("isolation.level", "read_committed")).lower() != "read_uncommitted"
+        self._lock = threading.Lock()
+        self._held: set[tuple[str, int]] = set()
+        self._rebalanced = False
+        self._failure_logged = False
+
+    @classmethod
+    def attach(cls, metrics: MetricsManager | None, group_id: str, config: dict[str, Any]) -> _GroupSeries | None:
+        """Return the series for a consumer built from ``config``, its statistics routed to them, or None without ``metrics``."""
+        if metrics is None:
+            return None
+        series = cls(metrics, group_id, config)
+        series.route_statistics(config)
+        return series
+
+    def route_statistics(self, config: dict[str, Any]) -> None:
+        """Send librdkafka's statistics through this, every second unless ``config`` sets an interval.
+
+        A ``stats_cb`` already in ``config`` still gets every report.
+        """
+        theirs: Callable[[str], Any] | None = config.get("stats_cb")
+
+        def stats_cb(stats_json: str) -> None:
+            self.on_statistics(stats_json)
+            if theirs is not None:
+                theirs(stats_json)
+
+        config["stats_cb"] = stats_cb
+        config.setdefault("statistics.interval.ms", 1000)
+
+    def on_assign(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        """Add the partitions a rebalance gave this consumer, and count the rebalance."""
+        with self._lock:
+            self._rebalanced = True
+            self._held.update((p.topic, p.partition) for p in partitions)
+            held = frozenset(self._held)
+        self._write_rebalance(held, ())
+
+    def on_revoke(self, _consumer: Any, partitions: list[TopicPartition]) -> None:
+        """Drop the partitions a rebalance took, set their lag to 0, and count the rebalance."""
+        taken = [(p.topic, p.partition) for p in partitions]
+        with self._lock:
+            self._rebalanced = True
+            self._held.difference_update(taken)
+            held = frozenset(self._held)
+        self._write_rebalance(held, taken)
+
+    def close(self) -> None:
+        """Take this consumer's partitions out of the group's count, and set their lag to 0."""
+        with self._lock:
+            held, self._held = self._held, set()
+            self._rebalanced = False
+        try:
+            self._group.leave(self)
+            for topic, partition in held:
+                self._series.set_lag(topic, partition, 0, self._group_id)
+        except Exception:
+            self._log_failure()
+
+    def write_assigned(self, count: int) -> None:
+        """Write ``count`` as the group's ``consumer_partitions_assigned``."""
+        self._series.set_partitions_assigned(count, self._group_id)
+
+    def on_statistics(self, stats_json: str) -> None:
+        """Set ``consumer_lag`` for each held partition the statistics give a lag for."""
+        with self._lock:
+            if not self._rebalanced:
+                return
+            held = set(self._held)
+        try:
+            lags = self._lags(json.loads(stats_json), held)
+            for topic, partition in heapq.nsmallest(_MAX_LAG_SERIES, lags):
+                self._series.set_lag(topic, partition, lags[(topic, partition)], self._group_id)
+        except Exception:
+            self._log_failure()
+
+    def _write_rebalance(self, held: frozenset[tuple[str, int]], revoked: Iterable[tuple[str, int]]) -> None:
+        try:
+            self._series.record_rebalance(self._group_id)
+            self._group.hold(self, held)
+            # A lost partition must not keep reporting the lag it had here.
+            for topic, partition in revoked:
+                self._series.set_lag(topic, partition, 0, self._group_id)
+        except Exception:
+            self._log_failure()
+
+    def _log_failure(self) -> None:
+        if not self._failure_logged:
+            self._failure_logged = True
+            logger.warning("Kafka consumer group metrics not written for group %s", self._group_id, exc_info=True)
+
+    def _lags(self, stats: dict[str, Any], held: set[tuple[str, int]]) -> dict[tuple[str, int], int]:
+        lags: dict[tuple[str, int], int] = {}
+        for topic, entry in (stats.get("topics") or {}).items():
+            for partition_id, partition in (entry.get("partitions") or {}).items():
+                key = (topic, int(partition_id))
+                if key not in held:
+                    continue
+                lag = _held_partition_lag(partition, self._read_committed)
+                if lag is not None:
+                    lags[key] = lag
+        return lags
+
+
+def _subscribe(consumer: Consumer, topics: list[str], group_series: _GroupSeries | None) -> None:
+    """Subscribe ``consumer`` to ``topics``, with ``group_series`` told of each rebalance when there is one.
+
+    A partition lost without a revoke reaches ``on_revoke`` too, as confluent-kafka
+    does when no ``on_lost`` is given.
+    """
+    if group_series is None:
+        consumer.subscribe(topics)
+    else:
+        consumer.subscribe(topics, on_assign=group_series.on_assign, on_revoke=group_series.on_revoke)
 
 
 class KafkaConsumerError(Exception):
@@ -103,6 +309,11 @@ class KafkaConsumer:
         config: Either bootstrap.servers string or full config dict
         group_id: Consumer group ID (required)
         verify_ssl: If False, disable SSL certificate verification
+        metrics: A manager to write ``consumer_lag``,
+            ``consumer_partitions_assigned`` and ``consumer_rebalance_total``
+            to, labelled ``group_id``, once ``subscribe`` has given the
+            consumer partitions. Lag comes from librdkafka's statistics, every
+            second unless ``statistics.interval.ms`` says otherwise.
 
     Example:
         with KafkaConsumer("localhost:9092", "my-group") as consumer:
@@ -117,6 +328,7 @@ class KafkaConsumer:
         config: str | dict[str, Any],
         group_id: str,
         verify_ssl: bool = True,
+        metrics: MetricsManager | None = None,
     ):
         # Normalize config to dict
         if isinstance(config, str):
@@ -133,6 +345,7 @@ class KafkaConsumer:
         self._stores_offsets = "enable.auto.offset.store" not in config
         if self._stores_offsets:
             self._config["enable.auto.offset.store"] = False
+        self._group_series = _GroupSeries.attach(metrics, group_id, self._config)
 
         self._consumer = Consumer(self._config)
         self._closed = False
@@ -153,6 +366,8 @@ class KafkaConsumer:
         if not self._closed:
             self._consumer.close()
             self._closed = True
+            if self._group_series is not None:
+                self._group_series.close()
 
     # =========================================================================
     # Subscription
@@ -166,7 +381,7 @@ class KafkaConsumer:
         """
         if isinstance(topics, str):
             topics = [topics]
-        self._consumer.subscribe(topics)
+        _subscribe(self._consumer, topics, self._group_series)
 
     def unsubscribe(self) -> None:
         """Unsubscribe from all topics."""
