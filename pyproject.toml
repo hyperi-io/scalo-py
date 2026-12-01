@@ -63,7 +63,7 @@ dependencies = [
     # 4.14.2 fixes CVE-2026-63374 and CVE-2026-64847.
     "anyio>=4.14.2",
     "asyncer>=0.0.17",
-    "grippo>=0.1.3,<0.2",
+    "grippo>=0.1.3,<0.3",
 ]
 
 license = "Apache-2.0"
