@@ -2,21 +2,21 @@
 files:
   src/scalo/deployment/data/contract.schema.json:
     path: charts/scalo-service/schema/deployment-contract.v4.schema.json
-    ref: 99cad65f7b947269782fc99afd427bbf9a82fc49
+    ref: ea0aa54e71d42f06df374e2825778b79dc6f7f12
     sha256: a2416ee87f5cf544bd0d81badea3be7583a19d880f38927311f69430bdfbd4ab
     source: hyperi-io/scalo-rs
   tests/fixtures/contract-parity/deployment-contract.json:
     path: tests/fixtures/contract-parity/deployment-contract.json
-    ref: 99cad65f7b947269782fc99afd427bbf9a82fc49
+    ref: ea0aa54e71d42f06df374e2825778b79dc6f7f12
     sha256: fcc9738f30230bdaf471609a8c186e12e6cce3ed55d4337fef50e3cc716792e2
     source: hyperi-io/scalo-rs
   tests/fixtures/contract-parity/v1-output.txt:
     path: tests/fixtures/contract-parity/v1-output.txt
-    ref: 99cad65f7b947269782fc99afd427bbf9a82fc49
+    ref: ea0aa54e71d42f06df374e2825778b79dc6f7f12
     sha256: e49fb285e62ac440bbb67494d0403d5ab0362b2ccbb9f3a1e9fa097fab86e7c7
     source: hyperi-io/scalo-rs
   tests/fixtures/rules_corpus.json:
     path: tests/fixtures/rules_corpus.json
-    ref: 99cad65f7b947269782fc99afd427bbf9a82fc49
-    sha256: 5e717122d09b1879f76003aeaa69920caa8f1cb485d339fdcbd3061fc4db2164
+    ref: ea0aa54e71d42f06df374e2825778b79dc6f7f12
+    sha256: 56700c7a35cc4a0be31eac18d6f06d88b8ddfb30ffd508614e5ed927f4119639
     source: hyperi-io/scalo-rs
