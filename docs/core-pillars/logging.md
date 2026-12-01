@@ -81,7 +81,7 @@ LOG_COLOR=false              # true/false; NO_COLOR=1 also turns colour off
 LOG_ENQUEUE=0                # Sync sinks (default: fire-and-forget)
 ```
 
-`logger.intercept_stdlib` (default `true`) is read from config, see [Library and stdlib loggers](#library-and-stdlib-loggers). `get_logging_config()` reads `LOG_OUTPUT`, `LOG_TIMESTAMP_FORMAT`, `LOG_CALLER` and `LOG_STACKTRACE_LEVEL`, but `setup()` does not apply them: the console sink always writes to stderr, with RFC 3339 timestamps and the call site.
+`logger.intercept_stdlib` (default `true`) is read from config, see [Library and stdlib loggers](#library-and-stdlib-loggers). `get_logging_config()` reads `LOG_OUTPUT`, `LOG_TIMESTAMP_FORMAT`, `LOG_CALLER` and `LOG_STACKTRACE_LEVEL`, but `setup()` does not apply them: the console sink always writes to stderr, with RFC 3339 timestamps in UTC and the call site.
 
 `AUTO_LOGGER_CONFIG`, `NO_LOGGER_CONFIG` and `LOG_ENQUEUE` are scalo control vars, so they take the env prefix: bare by default, `<PREFIX>_LOG_ENQUEUE` under a prefix. `AUTO_LOGGER_CONFIG` and `NO_LOGGER_CONFIG` are read at import, so `ENV_PREFIX` alone reaches them. There is no `HYPERI_` form -- scalo hard-codes no brand.
 

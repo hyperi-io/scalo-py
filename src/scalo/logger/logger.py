@@ -606,7 +606,7 @@ def _get_log_format(
     # File logging: Plain ASCII only (CHARS-POLICY.md requirement)
     if is_file:
         return _fixed_format(
-            "{time:YYYY-MM-DDTHH:mm:ss.SSSZZ} [{level: <8}] {name}:{function}:{line} - {message}" + tail
+            "{time:YYYY-MM-DDTHH:mm:ss.SSS[Z]!UTC} [{level: <8}] {name}:{function}:{line} - {message}" + tail
         )
 
     # CI mode: Simple format without ANSI colors for GitHub Actions/GitLab CI
@@ -617,7 +617,7 @@ def _get_log_format(
     # Console logging with colors
     if color_scheme == "solarized":
         return _fixed_format(
-            f"<fg {SOLARIZED['green']}>{{time:YYYY-MM-DDTHH:mm:ss.SSSZZ}}</fg {SOLARIZED['green']}> | "
+            f"<fg {SOLARIZED['green']}>{{time:YYYY-MM-DDTHH:mm:ss.SSS[Z]!UTC}}</fg {SOLARIZED['green']}> | "
             f"<level>{{level: <8}}</level> | "
             f"<fg {SOLARIZED['cyan']}>{{name}}</fg {SOLARIZED['cyan']}>:"
             f"<fg {SOLARIZED['cyan']}>{{function}}</fg {SOLARIZED['cyan']}>:"
@@ -625,7 +625,7 @@ def _get_log_format(
             f"<level>{{message}}</level>" + tail
         )
     return _fixed_format(
-        "<green>{time:YYYY-MM-DDTHH:mm:ss.SSSZZ}</green> | "
+        "<green>{time:YYYY-MM-DDTHH:mm:ss.SSS[Z]!UTC}</green> | "
         "<level>{level: <8}</level> | "
         "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - "
         "<level>{message}</level>" + tail
