@@ -10,7 +10,6 @@ from typing import Any
 
 from .._env_compat import control_var
 from .._env_compat import metric_prefix as _resolve_metric_prefix
-from ..config import get_config
 from ..logger import logger
 from .base import MetricsBackend
 
@@ -78,8 +77,7 @@ class MetricsManager:
             backend = control_var("METRICS_BACKEND")
         if backend is None:
             try:
-                config = get_config()
-                backend = config.get("metrics", {}).get("backend", "opentelemetry")
+                backend = _settings_metrics().get("backend", "opentelemetry")
             except Exception:
                 backend = "opentelemetry"
 
@@ -110,8 +108,7 @@ class MetricsManager:
         if from_override:
             return from_override
         try:
-            config = get_config()
-            ns = config.get("metrics", {}).get("namespace", "")
+            ns = _settings_metrics().get("namespace", "")
             if isinstance(ns, str) and ns:
                 return ns
         except Exception:
@@ -388,3 +385,14 @@ def create_metrics(
         backend_config=backend_config,
         metric_prefix=metric_prefix,
     )
+
+
+def _settings_metrics() -> Any:
+    """Return the ``metrics`` section of the module-level settings.
+
+    A ServiceApp adopts its config there, prefix and config file included, so a
+    fresh get_config() would read a different cascade.
+    """
+    from ..config import settings
+
+    return settings.get("metrics", {}) or {}
