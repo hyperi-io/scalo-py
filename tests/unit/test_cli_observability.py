@@ -60,6 +60,13 @@ class _ProbeApp(ServiceApp):
         self.observed["readyz_after"] = _get(port, "/readyz")
 
 
+class _ManualProbeApp(_ProbeApp):
+    """The same probe, on a service that marks itself ready."""
+
+    name = "obs-manual-probe-app"
+    manual_readiness = True
+
+
 def _run(app: ServiceApp, addr: str = "127.0.0.1:0") -> None:
     with pytest.raises(SystemExit) as exc:
         app.cli(["run", "--metrics-addr", addr])
@@ -74,13 +81,20 @@ class TestServiceAppServesTheAdvertisedPort:
         assert status == 200
         assert body["status"] == "alive"
 
-    def test_readiness_reflects_the_apps_own_manager(self):
-        # The app and scalo must share ONE HealthManager, or /readyz reports
-        # something the service does not mean.
-        app = _ProbeApp()
+    @pytest.mark.parametrize(
+        ("app_class", "before"),
+        [
+            # Ready once run_service has control, as scalo-rs's runtime hands over.
+            (_ProbeApp, (200, {"status": "ready"})),
+            # The app and scalo share ONE HealthManager, so the app's set_ready reaches /readyz.
+            (_ManualProbeApp, (503, {"status": "not_ready"})),
+        ],
+    )
+    def test_readiness_at_handoff(self, app_class: type[_ProbeApp], before: tuple[int, dict]):
+        app = app_class()
         _run(app)
-        assert app.observed["readyz_before"][0] == 503
-        assert app.observed["readyz_after"][0] == 200
+        assert app.observed["readyz_before"] == before
+        assert app.observed["readyz_after"] == (200, {"status": "ready"})
 
     def test_startup_marked_before_service_runs(self):
         # ServiceApp calls health().set_started() before handing control to

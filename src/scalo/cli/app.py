@@ -310,6 +310,15 @@ class ServiceApp(ABC):
     the advertised address real.
     """
 
+    manual_readiness: bool = False
+    """Leave ``/readyz`` at ``not_ready`` until the app calls ``health().set_ready()``.
+
+    By default ``run`` marks the service ready as it hands control to
+    ``run_service``, as scalo-rs does, and registered readiness checks still
+    decide after that. Set True for a service that binds its listeners or
+    loads state inside ``run_service`` and must not take traffic before.
+    """
+
     def __init__(self) -> None:
         self._common_args = CommonArgs()
         self._metrics: Any = None
@@ -327,7 +336,8 @@ class ServiceApp(ABC):
         Created on first use so it is available to ``run_service`` /
         ``run_service_async`` overrides. Register checks and flip readiness
         on THIS instance -- a separate manager would leave ``/readyz``
-        reporting something the service does not mean::
+        reporting something the service does not mean. With
+        ``manual_readiness = True`` the app marks itself ready::
 
             def run_service(self, config):
                 self.health().register_ready_check("db", db.is_connected)
@@ -682,6 +692,8 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
             )
 
         service_app.health().set_started()
+        if not service_app.manual_readiness:
+            service_app.health().set_ready()
 
         # Check if run_service_async is overridden (not the default delegation)
         uses_async = _is_async_overridden(service_app)
