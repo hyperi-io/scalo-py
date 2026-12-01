@@ -21,6 +21,10 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
+## Next release -- The secrets disk cache moves to `<user cache dir>/scalo/secrets` (BEHAVIOUR CHANGE)
+
+With no `directory` and no `SECRETS_CACHE_DIR`, the disk tier writes under `<user cache dir>/scalo/secrets`, scalo-rs's directory, where it wrote `$XDG_CACHE_HOME/hs-secrets` or `scalo/secrets-cache`. On macOS that is `~/Library/Caches`. For one release it also reads and deletes entries at the old default and takes its `.salt`, so a warm cache keeps serving. See [api/secrets.md](api/secrets.md#caching). **Consumer adjustment** -- a volume or cleanup job that names the old path names the new one, or sets `SECRETS_CACHE_DIR`.
+
 ## Next release -- `ConfigReloader` reloads only when a watched file changes (BEHAVIOUR CHANGE)
 
 The poll reloaded every `poll_interval` whether or not anything changed, firing `on_reload` and counting a success each time. It now looks at `config_paths`, by default the files the live settings were loaded from, and reloads when one appeared, vanished, was replaced or had its mtime moved, at most once per `debounce` (0.5 s). A failed reload is retried with backoff until one succeeds. SIGHUP still reloads at once. Config files are kept by the path they were found or named by, not their symlink target. See [core-pillars/config.md](core-pillars/config.md#hot-reload). **Consumer adjustment** -- a service that relied on the unconditional reload sets `periodic_interval` to the old `poll_interval`.

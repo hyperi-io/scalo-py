@@ -31,6 +31,7 @@ from .buffer import BufferMetrics
 from .circuit_breaker import CircuitBreakerMetrics
 from .consumer import ConsumerMetrics
 from .resources import ResourceMetrics
+from .secrets import SecretsMetrics
 from .sink import SinkMetrics
 
 __all__ = [
@@ -40,5 +41,6 @@ __all__ = [
     "CircuitBreakerMetrics",
     "ConsumerMetrics",
     "ResourceMetrics",
+    "SecretsMetrics",
     "SinkMetrics",
 ]

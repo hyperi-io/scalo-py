@@ -246,17 +246,87 @@ class TestDiskCache:
             assert result is not None, f"Failed for name: {name}"
             assert result.decode() == f"value-for-{name}"
 
-    def test_auto_directory_resolution_xdg(self, tmp_path, monkeypatch):
-        """Test automatic directory resolution with XDG_CACHE_HOME."""
-        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    @pytest.mark.parametrize(
+        ("platform", "env", "new", "legacy"),
+        [
+            ("linux", {"XDG_CACHE_HOME": "{tmp}/xdg"}, "{tmp}/xdg/scalo/secrets", "{tmp}/xdg/hs-secrets"),
+            ("linux", {}, "{tmp}/home/.cache/scalo/secrets", "{tmp}/home/.cache/scalo/secrets-cache"),
+            ("linux", {"XDG_CACHE_HOME": "relative"}, "{tmp}/home/.cache/scalo/secrets", "relative/hs-secrets"),
+            ("darwin", {}, "{tmp}/home/Library/Caches/scalo/secrets", "{tmp}/home/.cache/scalo/secrets-cache"),
+            ("win32", {"LOCALAPPDATA": "{tmp}/app"}, "{tmp}/app/scalo/secrets", "{tmp}/app/scalo/secrets-cache"),
+        ],
+    )
+    def test_default_directory_is_scalo_rs_user_cache_dir(self, tmp_path, monkeypatch, platform, env, new, legacy):
+        """The default is ``<user cache dir>/scalo/secrets``, and the old default is read beside it."""
+        import sys
+
+        for name in ("XDG_CACHE_HOME", "LOCALAPPDATA", "SECRETS_CACHE_DIR"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value.format(tmp=tmp_path))
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(sys, "platform", platform)
+
+        cache = DiskCache(CacheConfig(enabled=True, directory=None))
+
+        assert cache._directory == Path(new.format(tmp=tmp_path))
+        assert cache._legacy_directory == Path(legacy.format(tmp=tmp_path))
+
+    @pytest.mark.parametrize("explicit", ["directory", "SECRETS_CACHE_DIR"])
+    def test_a_chosen_directory_reads_no_legacy_one(self, tmp_path, monkeypatch, explicit):
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
         monkeypatch.delenv("SECRETS_CACHE_DIR", raising=False)
+        directory = None
+        if explicit == "directory":
+            directory = str(tmp_path / "chosen")
+        else:
+            monkeypatch.setenv("SECRETS_CACHE_DIR", str(tmp_path / "chosen"))
 
-        config = CacheConfig(enabled=True, directory=None)
-        cache = DiskCache(config)
+        cache = DiskCache(CacheConfig(enabled=True, directory=directory))
 
-        # Should resolve to XDG_CACHE_HOME/hs-secrets
-        assert "xdg-cache" in str(cache._directory)
-        assert "hs-secrets" in str(cache._directory)
+        assert cache._directory == tmp_path / "chosen"
+        assert cache._legacy_directory is None
+
+    @pytest.fixture
+    def moved(self, tmp_path, monkeypatch):
+        """A cache filled at the old default, and a cache built at the new one."""
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+        monkeypatch.delenv("SECRETS_CACHE_DIR", raising=False)
+        old = DiskCache(
+            CacheConfig(enabled=True, directory=str(tmp_path / "xdg" / "hs-secrets"), encryption_key="k" * 32)
+        )
+        salt = old.salt()
+        now = datetime.now(UTC)
+        old.set("plain", SecretValue(data=b"one", fetched_at=now))
+        old.set("grouped", SecretValue(data=b"two", fetched_at=now), group="g")
+        new = DiskCache(CacheConfig(enabled=True, directory=None, encryption_key="k" * 32))
+        return old, new, salt
+
+    def test_legacy_entries_still_serve_from_the_new_default(self, moved):
+        old, new, salt = moved
+
+        assert new._directory != old._directory
+        assert new.salt() == salt
+        assert new.get("plain").decode() == "one"
+        assert new.get("grouped", group="g").decode() == "two"
+        assert new.get("absent") is None
+
+    @pytest.mark.parametrize(
+        ("drop", "gone"),
+        [
+            (lambda cache: cache.delete("plain"), "plain"),
+            (lambda cache: cache.delete_group("g"), "grouped"),
+            (lambda cache: cache.clear(), "plain"),
+        ],
+    )
+    def test_a_delete_reaches_the_legacy_directory(self, moved, drop, gone):
+        """A changed secret must not keep serving from the old directory."""
+        _, new, _ = moved
+        group = "g" if gone == "grouped" else None
+
+        drop(new)
+
+        assert new.get(gone, group=group) is None
 
     def test_auto_directory_resolution_env(self, tmp_path, monkeypatch):
         """Test automatic directory resolution with SECRETS_CACHE_DIR."""

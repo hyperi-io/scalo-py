@@ -96,6 +96,7 @@ Composable metric structs that mirror scalo-rs's `groups`. Wire the groups your 
 | `SinkMetrics` | `sink_duration_seconds`, `sink_errors_total`, `bytes_sent_total`, `concurrent_inserts` | Apps writing to downstream |
 | `BackpressureMetrics` | `backpressure_events_total`, `backpressure_duration_seconds_total` | Pipelines that pause |
 | `CircuitBreakerMetrics` | `circuit_breaker_state` (gauge: 0=closed, 1=open, 2=half_open), `circuit_breaker_transitions_total` | Apps with circuit-protected downstreams |
+| `SecretsMetrics` | `secrets_cache_hits_total`, `secrets_cache_misses_total`, `secrets_fetch_total` | Apps reading secrets |
 
 `consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` are labelled `group_id`. Pass the group to `set_lag`, `set_partitions_assigned` and `record_rebalance`: without one the label is empty, which Prometheus reads as no label. scalo-py's Kafka consumers don't fill these series yet, so a consumer app records them itself.
 
