@@ -12,12 +12,13 @@ release:
 # against offline, and the rules corpus both implementations are tested on.
 vendor:
   - source: hyperi-io/scalo-rs
-    ref: 67b8f5dc406c4cdc8eef21ebaa46785f340a9cdc
+    ref: b89cba298a57eb55e6db0fcb37c213987e3e8115
     files:
       charts/scalo-service/schema/deployment-contract.v4.schema.json: src/scalo/deployment/data/contract.schema.json
       tests/fixtures/rules_corpus.json: tests/fixtures/rules_corpus.json
       tests/fixtures/contract-parity/v1-output.txt: tests/fixtures/contract-parity/v1-output.txt
       tests/fixtures/contract-parity/deployment-contract.json: tests/fixtures/contract-parity/deployment-contract.json
+      tests/fixtures/secrets_cache_envelope.json: tests/fixtures/secrets_cache_envelope.json
 
 test:
   min_coverage: 70
