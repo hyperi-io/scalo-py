@@ -12,10 +12,81 @@ A read gives the field's text, or one of three markers for a field with none: mi
 null, or an object or array.
 """
 
+import math
+import re
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import Final
 
-__all__ = ["COMPOSITE", "MISSING", "NULL", "Found", "parse_path", "present_text", "read_path"]
+__all__ = [
+    "COMPOSITE",
+    "MISSING",
+    "NULL",
+    "Found",
+    "NumberText",
+    "normalised_number",
+    "parse_path",
+    "present_text",
+    "read_path",
+]
+
+_JSON_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
+_I64_MIN = -(2**63)
+_U64_MAX = 2**64 - 1
+
+
+class NumberText(str):
+    """A JSON number's text as scalo-rs prints it, so ``equals`` can compare it as a number."""
+
+    __slots__ = ()
+
+
+def _float_text(value: float) -> str:
+    """Return ``value`` as serde_json prints an f64: shortest digits, fixed from 1e-5 to below 1e16."""
+    if value == 0:
+        return "-0.0" if math.copysign(1.0, value) < 0 else "0.0"
+    sign = "-" if value < 0 else ""
+    _, digit_tuple, exponent = Decimal(repr(abs(value))).normalize().as_tuple()
+    digits = "".join(map(str, digit_tuple))
+    dec_exp = len(digits) - 1 + int(exponent)
+    if -5 <= dec_exp <= 15:
+        if len(digits) - 1 <= dec_exp:
+            return f"{sign}{digits}{'0' * (dec_exp - len(digits) + 1)}.0"
+        if dec_exp >= 0:
+            return f"{sign}{digits[: dec_exp + 1]}.{digits[dec_exp + 1 :]}"
+        return f"{sign}0.{'0' * (-dec_exp - 1)}{digits}"
+    mantissa = digits[0] + (f".{digits[1:]}" if len(digits) > 1 else "")
+    return f"{sign}{mantissa}e{'+' if dec_exp >= 0 else '-'}{abs(dec_exp)}"
+
+
+def _number_text(value: int | float) -> NumberText:
+    """Return a parsed JSON number's text: an integer in i64 or u64 range as written, the rest as an f64."""
+    if isinstance(value, int) and _I64_MIN <= value <= _U64_MAX:
+        return NumberText(str(value))
+    # serde_json rejects these, so scalo-rs never reads one: keep Python's own text.
+    try:
+        as_float = float(value)
+    except OverflowError:
+        return NumberText(str(value))
+    if not math.isfinite(as_float):
+        return NumberText(repr(as_float))
+    return NumberText(_float_text(as_float))
+
+
+def normalised_number(text: str) -> str:
+    """Return JSON number text as scalo-rs prints it, so ``1.50`` reads ``1.5`` and ``1e2`` ``100.0``.
+
+    Text that is no JSON number, or overflows an f64, comes back unchanged.
+    """
+    match = _JSON_NUMBER.fullmatch(text)
+    if match is None:
+        return text
+    if match.group(1) is None and match.group(2) is None and text != "-0":
+        return _number_text(int(text))
+    value = float(text)
+    if math.isinf(value):
+        return text
+    return NumberText(_float_text(value))
 
 
 class _Marker:
@@ -54,10 +125,8 @@ def _text(value: object) -> Found:
         return value
     if isinstance(value, bool):
         return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        return repr(value)
+    if isinstance(value, int | float):
+        return _number_text(value)
     return COMPOSITE
 
 

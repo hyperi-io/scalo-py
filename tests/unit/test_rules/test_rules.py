@@ -166,10 +166,44 @@ class TestActions:
         assert unknown.rule == "main"
         assert rules.evaluate({}).value("_source") == "main"
 
-    def test_numbers_and_booleans_read_as_their_json_text(self):
+    @pytest.mark.parametrize(
+        ("json_value", "text"),
+        [
+            ("42", "42"),
+            ("-3", "-3"),
+            ("1.5", "1.5"),
+            ("1.50", "1.5"),
+            ("1e2", "100.0"),
+            ("-2.5E-3", "-0.0025"),
+            ("-0.0", "-0.0"),
+            ("1e-5", "0.00001"),
+            ("1e-7", "1e-7"),
+            ("1e15", "1000000000000000.0"),
+            ("1e16", "1e+16"),
+            ("18446744073709551615", "18446744073709551615"),
+            ("18446744073709551616", "1.8446744073709552e+19"),
+            ("-9223372036854775809", "-9.223372036854776e+18"),
+            ("true", "true"),
+            ("false", "false"),
+        ],
+    )
+    def test_numbers_and_booleans_read_as_scalo_rs_prints_them(self, json_value, text):
         rules = compile_set(two_targets(row("copy", "_source", {"from": "v"})))
-        for value, text in [(42, "42"), (1.5, "1.5"), (True, "true"), (False, "false"), (-3, "-3")]:
-            assert rules.evaluate({"v": value}).value("_source") == text
+        assert rules.evaluate(json.loads(f'{{"v": {json_value}}}')).value("_source") == text
+
+
+@pytest.mark.parametrize(
+    ("record", "text"),
+    [
+        pytest.param(json.loads('{"v": 1e400}'), "inf", id="overflowed-exponent"),
+        pytest.param(json.loads('{"v": -1e400}'), "-inf", id="negative-overflow"),
+        pytest.param(json.loads('{"v": NaN}'), "nan", id="nan"),
+        pytest.param({"v": 10**400}, str(10**400), id="int-past-a-float"),
+    ],
+)
+def test_numbers_scalo_rs_cannot_read_keep_pythons_text(record, text):
+    rules = compile_set(two_targets(row("copy", "_source", {"from": "v"})))
+    assert rules.evaluate(record).value("_source") == text
 
 
 class TestNativeTests:
@@ -197,6 +231,34 @@ class TestNativeTests:
     def test_every_native_test_reads_the_fields_text(self, match: dict[str, Any], value: str, expected: bool):
         rules = compile_set(two_targets(row("r", "_source", {"value": "hit"}, match={"field": "h", **match})))
         assert (len(rules.evaluate({"h": value})) > 0) is expected
+
+    @pytest.mark.parametrize(
+        ("literal", "json_value", "expected"),
+        [
+            pytest.param("1.50", "1.5", True, id="literal-normalised"),
+            pytest.param("1.5", "1.50", True, id="record-normalised"),
+            pytest.param("1e2", "100", False, id="int-is-not-a-float"),
+            pytest.param("1e2", "100.0", True, id="exponent-literal"),
+            pytest.param("100", "100", True, id="int"),
+            pytest.param("-0", "-0.0", True, id="negative-zero"),
+            pytest.param("1.50", '"1.50"', True, id="string-compares-as-written"),
+            pytest.param("1.5", '"1.50"', False, id="string-is-not-normalised"),
+            pytest.param("abc", "1", False, id="non-number-literal"),
+        ],
+    )
+    def test_equals_compares_a_number_as_scalo_rs_does(self, literal, json_value, expected):
+        rules = compile_set(
+            two_targets(row("r", "_source", {"value": "hit"}, match={"field": "h", "op": "equals", "value": literal}))
+        )
+        assert (len(rules.evaluate(json.loads(f'{{"h": {json_value}}}'))) > 0) is expected
+
+    def test_a_number_text_reads_as_a_string_for_the_other_tests(self):
+        rules = compile_set(
+            two_targets(
+                row("r", "_source", {"value": "hit"}, match={"field": "h", "op": "starts_with", "value": "0.00"})
+            )
+        )
+        assert len(rules.evaluate({"h": 1e-5})) == 1
 
     @pytest.mark.parametrize("record", [{}, {"h": None}, {"h": {"x": 1}}, {"h": [1]}])
     def test_a_test_on_a_missing_null_or_composite_field_fails_and_its_negation_holds(self, record):

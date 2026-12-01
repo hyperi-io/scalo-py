@@ -2,7 +2,7 @@
 
 `scalo.rules` (needs the `expression` extra) sets target fields on a record from an ordered rule set. For each target in the order the set lists them, the first row in declared order that matches the record and resolves a value sets it. A row tests the record with a native test or a [CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) Fast condition, and takes its value as a literal, a copy of a field, or a field mapped through a bounded lookup table.
 
-The format, the findings and the outcomes are scalo-rs's `scalo::rules`, checked against the same corpus (`tests/fixtures/rules_corpus.json`, copied from scalo-rs). Every corpus case gives the same findings and outcomes in both, and both read CEL literals and comments the same way when they scan a `when` condition for restricted calls (scalo-rs 2.14.19 and later). One difference is known, in number text. A native test or lookup reads a number's text, and Python writes a float as `repr` gives it. So `1e16` reads `1e+16` here and `1e16` in scalo-rs, `0.00001` reads `1e-05`, and `1e400` reads `inf` where scalo-rs rejects the record. An integer past 2^64 stays exact here and becomes a float in scalo-rs. Rows that test integers, plain decimals, strings and booleans route the same way in both.
+The format, the findings and the outcomes are scalo-rs's `scalo::rules`, checked against the same corpus (`tests/fixtures/rules_corpus.json`, copied from scalo-rs). Every corpus case gives the same findings and outcomes in both, and both read CEL literals and comments the same way when they scan a `when` condition for restricted calls (scalo-rs 2.14.19 and later). A number reads as serde_json prints it, in both. An integer in the i64 or u64 range is written as is. Any other number is an f64 in its shortest digits, fixed from `0.00001` to below `1e16` (`1.50` reads `1.5`, `1e2` reads `100.0`), and in exponent form outside that (`1e-7`, `1.8446744073709552e+19`). `equals` compares a number field with its value read the same way, so `"1.50"` matches `1.5`, and compares a string field with the value as written. One difference is known. Python's `json` reads `-0` as the integer `0`, so a record holding `-0` reads `0` here and `-0.0` in scalo-rs.
 
 Each target takes the value of its first matching row, in the order the set lists the targets, and a per-call clamp can then replace a value outside its allowed set.
 
@@ -70,7 +70,7 @@ The config is the parsed YAML or JSON mapping. A key the format does not have, o
 
 ### Native tests
 
-Every test but `exists` reads the field's text: a string as written, an integer or boolean as its JSON text, a float as Python writes it (`1.5`). A missing field, null, an object or an array fails every test, and so passes a negated one.
+Every test but `exists` reads the field's text: a string as written, a boolean as its JSON text, a number as serde_json prints it (`1.5`, `100.0`, `1e-7`). A missing field, null, an object or an array fails every test, and so passes a negated one.
 
 | `op` | Operands | Holds when the text |
 | --- | --- | --- |
