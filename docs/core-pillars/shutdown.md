@@ -125,7 +125,7 @@ async def drain():
     logger.remove()           # stop sinks
 ```
 
-Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) for synchronous sinks if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging.md](logging.md#rate-limiting-and-the-record-path).
+Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) for synchronous sinks if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging.md](logging.md#throttling-and-the-record-path).
 
 ## The grace period budget
 

@@ -1,24 +1,38 @@
 #  Project:      scalo
 #  File:         test_logger_rate_limit_filter.py
-#  Purpose:      Tests for RateLimitFilter's fixed-window suppression
+#  Purpose:      Tests for setup()'s log throttle and RateLimitFilter
 #  Language:     Python
 #
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-"""Tests for RateLimitFilter, scalo-py's fixed-window log rate limit.
+"""Tests for setup()'s log throttle and for RateLimitFilter.
 
-Identical (or normalised) messages within a window are suppressed, and the next
-emission after the window appends a "(suppressed N similar)" summary. scalo-rs
-throttles differently, with a token bucket set by ``LOG_THROTTLE_*``, so these
-tests pin scalo-py's own behaviour, not parity.
+The throttle is scalo-rs's: a token bucket per line signature, burst 50 and one
+token a second by default, set by ``ThrottleConfig`` or ``LOG_THROTTLE_*``, with
+``request_id``, ``trace_id`` and ``span_id`` left out of the signature.
+
+RateLimitFilter is a fixed window for one call site, which scalo-rs does not
+have. Identical (or normalised) messages within a window are suppressed, and
+the next emission after the window appends a "(suppressed N similar)" summary.
 """
 
+import importlib
+import io
+import json
+import sys
 import time
+from datetime import UTC, datetime
 
 import pytest
+from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
+from loguru import logger
 
-from scalo.logger.filters import RateLimitFilter
+from scalo.logger import ThrottleConfig, setup
+from scalo.logger.filters import RateLimitFilter, ThrottleFilter
+
+# The package's `logger` attribute is loguru's logger, which hides the module of that name.
+logger_module = importlib.import_module("scalo.logger.logger")
 
 
 @pytest.fixture
@@ -60,13 +74,14 @@ class TestDeduplicationWithinWindow:
         f(_make_record("Connection refused"))
         assert f(_make_record("Connection refused")) is False
 
-    def test_many_identical_messages_all_suppressed(self):
+    @pytest.mark.parametrize("count", [10, 1000])
+    def test_many_identical_messages_all_suppressed(self, count):
         """All subsequent messages within the window are suppressed, not just the second."""
         f = RateLimitFilter(period_sec=30)
-        results = [f(_make_record("DB timeout")) for _ in range(10)]
-        # First passes, rest suppressed
+        results = [f(_make_record("DB timeout")) for _ in range(count)]
         assert results[0] is True
-        assert all(r is False for r in results[1:])
+        assert results.count(True) == 1
+        assert f.get_suppressed_count(name="test.logger", level=20, message="DB timeout") == count - 1
 
     def test_suppressed_count_increments_for_each_dropped(self):
         """Suppressed count tracks every dropped message."""
@@ -338,5 +353,297 @@ class TestWindowExpiry:
 
         f.reset()
 
-        # After reset, message should pass again
+        assert f.get_suppressed_count(name="test.logger", level=20, message=msg) == 0
         assert f(_make_record(msg)) is True
+
+
+# ---------------------------------------------------------------------------
+# setup()'s throttle
+# ---------------------------------------------------------------------------
+
+
+class _Clock:
+    """A monotonic clock a test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _line(message: str = "Connection refused", **overrides) -> dict:
+    """A loguru-shaped record with its own time stamp, as loguru hands a filter."""
+    record = {
+        "message": message,
+        "level": logger.level("WARNING"),
+        "name": "svc.worker",
+        "file": "svc/worker.py",
+        "line": 10,
+        "extra": {},
+        "time": datetime.now(UTC),
+    }
+    record.update(overrides)
+    return record
+
+
+def _throttle(burst: float = 1.0, rate: float = 1.0, **kwargs) -> tuple[ThrottleFilter, _Clock]:
+    clock = _Clock()
+    config = ThrottleConfig(enabled=True, burst=burst, rate=rate, **kwargs)
+    return ThrottleFilter(config, clock=clock), clock
+
+
+def test_throttle_defaults_are_scalo_rs_defaults():
+    assert ThrottleConfig() == ThrottleConfig(
+        enabled=False,
+        burst=50.0,
+        rate=1.0,
+        max_signatures=10_000,
+        excluded_fields=("request_id", "trace_id", "span_id"),
+    )
+
+
+@pytest.mark.parametrize("max_signatures", [0, -1])
+def test_a_signature_limit_below_one_is_refused(max_signatures):
+    with pytest.raises(ValueError, match="max_signatures"):
+        ThrottleConfig(max_signatures=max_signatures)
+
+
+# Each step moves the clock, sends that many identical lines, and counts the ones let through.
+@pytest.mark.parametrize(
+    ("burst", "rate", "steps"),
+    [
+        pytest.param(3, 1.0, [(0, 4, 3), (1, 2, 1), (10, 5, 3)], id="burst-then-one-a-second-capped-at-burst"),
+        pytest.param(50, 1.0, [(0, 60, 50), (0.5, 1, 0), (0.5, 1, 1)], id="default-burst-and-rate"),
+        pytest.param(1, 0.25, [(0, 2, 1), (2, 1, 0), (2, 1, 1)], id="a-token-every-four-seconds"),
+        pytest.param(1, 1.0, [(0, 1, 1), (-5, 1, 0), (1, 1, 1)], id="clock-back-adds-nothing"),
+        pytest.param(0, 1.0, [(0, 60, 50)], id="zero-burst-falls-back-to-50-and-1"),
+        pytest.param(5, -1.0, [(0, 60, 50), (1, 2, 1)], id="negative-rate-falls-back-to-50-and-1"),
+        pytest.param(float("nan"), 1.0, [(0, 60, 50)], id="nan-burst-falls-back"),
+    ],
+)
+def test_burst_then_refill(burst, rate, steps):
+    throttle, clock = _throttle(burst, rate)
+    for advance, sent, expected in steps:
+        clock.now += advance
+        allowed = [throttle(_line()) for _ in range(sent)]
+        assert allowed.count(True) == expected, (advance, sent)
+
+
+# With burst 1 the second line goes through only when it has a signature of its own.
+@pytest.mark.parametrize(
+    ("first", "second", "shared"),
+    [
+        pytest.param({"extra": {"request_id": "r1"}}, {"extra": {"request_id": "r2"}}, True, id="request_id"),
+        pytest.param({"extra": {"trace_id": "t1"}}, {"extra": {"trace_id": "t2"}}, True, id="trace_id"),
+        pytest.param({"extra": {"span_id": "s1"}}, {"extra": {"span_id": "s2"}}, True, id="span_id"),
+        pytest.param(
+            {"extra": {"request_id": "r1", "trace_id": "t1", "span_id": "s1"}},
+            {"extra": {"request_id": "r2", "trace_id": "t2", "span_id": "s2"}},
+            True,
+            id="all-three-ids",
+        ),
+        pytest.param({}, {"extra": {"request_id": "r1"}}, True, id="an-id-added"),
+        pytest.param({"extra": {"order_id": 1}}, {"extra": {"order_id": 2}}, False, id="another-field"),
+        pytest.param({}, {"extra": {"order_id": 1}}, False, id="another-field-added"),
+        pytest.param({}, {"level": logger.level("ERROR")}, False, id="level"),
+        pytest.param({}, {"name": "svc.other"}, False, id="logger-name"),
+        pytest.param({}, {"line": 11}, False, id="call-site-line"),
+        pytest.param({}, {"file": "svc/other.py"}, False, id="call-site-file"),
+        pytest.param({}, {"message": "Connection reset"}, False, id="message"),
+    ],
+)
+def test_signature_leaves_out_only_the_three_ids(first, second, shared):
+    throttle, _clock = _throttle()
+    assert throttle(_line(**first)) is True
+    assert throttle(_line(**second)) is (not shared)
+
+
+def test_excluded_fields_are_configurable():
+    throttle = ThrottleFilter(ThrottleConfig(enabled=True, burst=1, excluded_fields=("tenant",)))
+    assert throttle(_line(extra={"tenant": "a"})) is True
+    assert throttle(_line(extra={"tenant": "b"})) is False
+    assert throttle(_line(extra={"request_id": "r1"})) is True
+
+
+@pytest.mark.parametrize(("normalise", "second_allowed"), [(False, True), (True, False)])
+def test_normalise_numbers_matches_messages_differing_in_ids(normalise, second_allowed):
+    throttle = ThrottleFilter(ThrottleConfig(enabled=True, burst=1), normalise_numbers=normalise)
+    assert throttle(_line("Failed order_id=1")) is True
+    assert throttle(_line("Failed order_id=2")) is second_allowed
+
+
+@pytest.mark.parametrize(
+    ("max_signatures", "expected"),
+    [
+        # b is the least recently seen when c arrives, so it starts again with a full bucket.
+        pytest.param(2, [True, True, False, True, True, True], id="evicts-least-recently-seen"),
+        pytest.param(10, [True, True, False, True, False, False], id="room-for-all"),
+    ],
+)
+def test_signatures_past_the_limit_are_forgotten_least_recent_first(max_signatures, expected):
+    throttle, _clock = _throttle(max_signatures=max_signatures)
+    sent = ["a", "b", "a", "c", "b", "a"]
+    assert [throttle(_line(message)) for message in sent] == expected
+
+
+def test_one_record_reaching_several_sinks_takes_one_token():
+    throttle, _clock = _throttle(burst=2)
+    record = _line()
+    assert [throttle(record), throttle(record), throttle(record)] == [True, True, True]
+    assert throttle(_line()) is True
+    assert throttle(_line()) is False
+
+
+def test_a_record_without_a_time_stamp_is_judged_each_call():
+    throttle, _clock = _throttle()
+    record = _line()
+    del record["time"]
+    assert [throttle(record), throttle(record)] == [True, False]
+
+
+def test_a_field_that_cannot_be_read_lets_the_line_through():
+    class Unprintable:
+        def __str__(self) -> str:
+            raise RuntimeError("no text")
+
+    throttle, _clock = _throttle()
+    assert [throttle(_line(extra={"value": Unprintable()})) for _ in range(3)] == [True, True, True]
+
+
+def test_reset_gives_every_signature_a_full_bucket():
+    throttle, _clock = _throttle()
+    assert [throttle(_line()), throttle(_line())] == [True, False]
+    throttle.reset()
+    assert throttle(_line()) is True
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        pytest.param({}, ThrottleConfig(), id="unset"),
+        pytest.param({"LOG_THROTTLE_ENABLED": "1"}, ThrottleConfig(enabled=True), id="1"),
+        pytest.param({"LOG_THROTTLE_ENABLED": "true"}, ThrottleConfig(enabled=True), id="true"),
+        pytest.param({"LOG_THROTTLE_ENABLED": "TRUE"}, ThrottleConfig(enabled=True), id="TRUE"),
+        pytest.param({"LOG_THROTTLE_ENABLED": "yes"}, ThrottleConfig(), id="yes-is-off-as-in-scalo-rs"),
+        pytest.param({"LOG_THROTTLE_ENABLED": "0"}, ThrottleConfig(), id="0"),
+        pytest.param({"LOG_THROTTLE_ENABLED": ""}, ThrottleConfig(), id="blank"),
+        pytest.param({"LOG_THROTTLE_ENABLED": " 1"}, ThrottleConfig(), id="padded"),
+        pytest.param(
+            {"LOG_THROTTLE_BURST": "5", "LOG_THROTTLE_RATE": "0.25"},
+            ThrottleConfig(burst=5.0, rate=0.25),
+            id="burst-and-rate",
+        ),
+        pytest.param({"LOG_THROTTLE_BURST": "many"}, ThrottleConfig(), id="unparsable-burst"),
+        pytest.param({"LOG_THROTTLE_RATE": ""}, ThrottleConfig(), id="blank-rate"),
+        pytest.param({"LOG_THROTTLE_RATE": "-2"}, ThrottleConfig(rate=-2.0), id="negative-rate-kept-for-the-filter"),
+    ],
+)
+def test_env_knobs(monkeypatch, env, expected):
+    for name in ("LOG_THROTTLE_ENABLED", "LOG_THROTTLE_BURST", "LOG_THROTTLE_RATE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert ThrottleConfig.from_env() == expected
+
+
+@pytest.mark.parametrize(
+    ("throttle", "rate_limit_sec", "expected"),
+    [
+        pytest.param(None, 30, ThrottleConfig(enabled=True, burst=1.0, rate=1 / 30), id="window-to-bucket"),
+        pytest.param(None, 0.5, ThrottleConfig(enabled=True, burst=1.0, rate=2.0), id="sub-second-window"),
+        pytest.param(None, 0, ThrottleConfig(), id="zero-is-off"),
+        pytest.param(ThrottleConfig(burst=7), 30, ThrottleConfig(burst=7), id="throttle-wins"),
+    ],
+)
+def test_rate_limit_sec_maps_to_the_nearest_bucket(monkeypatch, throttle, rate_limit_sec, expected):
+    monkeypatch.setenv("LOG_THROTTLE_ENABLED", "1")
+    assert logger_module._resolve_throttle(throttle, rate_limit_sec) == expected
+
+
+# ---------------------------------------------------------------------------
+# The throttle through setup() and real loguru records
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def isolated_logger(monkeypatch):
+    for name in LOGGER_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOG_ENQUEUE", "0")
+    monkeypatch.setattr(logger_module, "_rate_limit_sec_warned", False)
+    with preserved_stdlib_logging():
+        yield
+        logger.remove()
+
+
+def _setup(monkeypatch, **kwargs) -> StreamDouble:
+    stream = StreamDouble(False)
+    monkeypatch.setattr(sys, "stderr", stream)
+    setup(otel_tracing=False, log_format="json", **kwargs)
+    return stream
+
+
+def _messages(stream: StreamDouble) -> list[str]:
+    return [json.loads(line)["message"] for line in stream.getvalue().splitlines()]
+
+
+@pytest.mark.parametrize(
+    ("env", "kwargs", "written"),
+    [
+        pytest.param({}, {}, 5, id="off-by-default"),
+        pytest.param({"LOG_THROTTLE_ENABLED": "1", "LOG_THROTTLE_BURST": "2"}, {}, 2, id="env"),
+        pytest.param(
+            {"LOG_THROTTLE_ENABLED": "1", "LOG_THROTTLE_BURST": "2"},
+            {"throttle": ThrottleConfig()},
+            5,
+            id="throttle-off-beats-env",
+        ),
+        pytest.param({}, {"throttle": ThrottleConfig(enabled=True, burst=3)}, 3, id="throttle-arg"),
+    ],
+)
+def test_setup_throttles_the_console(isolated_logger, monkeypatch, env, kwargs, written):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    stream = _setup(monkeypatch, **kwargs)
+    for n in range(5):
+        logger.warning("disk full", request_id=f"r{n}")
+    assert _messages(stream).count("disk full") == written
+
+
+def test_setup_keeps_lines_whose_other_fields_differ(isolated_logger, monkeypatch):
+    stream = _setup(monkeypatch, throttle=ThrottleConfig(enabled=True, burst=1))
+    for n in range(5):
+        logger.warning("disk full", volume=f"v{n}")
+    assert _messages(stream).count("disk full") == 5
+
+
+def test_rate_limit_sec_still_throttles_and_warns_once(isolated_logger, monkeypatch):
+    first = _setup(monkeypatch, rate_limit_sec=30)
+    for _ in range(5):
+        logger.warning("disk full")
+    second = _setup(monkeypatch, rate_limit_sec=30)
+
+    assert _messages(first).count("disk full") == 1
+    assert sum("rate_limit_sec" in message for message in _messages(first)) == 1
+    assert not any("rate_limit_sec" in message for message in _messages(second))
+
+
+def test_rate_limit_sec_zero_turns_the_env_throttle_off(isolated_logger, monkeypatch):
+    monkeypatch.setenv("LOG_THROTTLE_ENABLED", "1")
+    monkeypatch.setenv("LOG_THROTTLE_BURST", "1")
+    stream = _setup(monkeypatch, rate_limit_sec=0)
+    for _ in range(3):
+        logger.warning("disk full")
+    assert _messages(stream).count("disk full") == 3
+
+
+def test_every_sink_gets_the_lines_the_throttle_lets_through(isolated_logger):
+    throttle = ThrottleFilter(ThrottleConfig(enabled=True, burst=2))
+    logger.remove()
+    sinks = [io.StringIO(), io.StringIO()]
+    for sink in sinks:
+        logger.add(sink, filter=throttle, format="{message}")
+    for _ in range(5):
+        logger.warning("disk full")
+    assert [sink.getvalue().splitlines() for sink in sinks] == [["disk full"] * 2] * 2

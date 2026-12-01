@@ -20,6 +20,7 @@ ENV overrides:
     LOG_LEVEL=DEBUG
     LOG_FORMAT=json       # json, text, auto
     LOG_COLOR=false       # also NO_COLOR=1
+    LOG_THROTTLE_ENABLED=1  # Token bucket throttle, sized by LOG_THROTTLE_BURST and LOG_THROTTLE_RATE
     AUTO_LOGGER_CONFIG=1  # Run setup() on import, without span export
     NO_LOGGER_CONFIG=1    # Veto AUTO_LOGGER_CONFIG
 
@@ -40,8 +41,14 @@ from typing import Any
 from loguru import logger as _logger
 
 from scalo._env_compat import control_flag, control_var
+from scalo.logger.filters import (
+    RateLimitFilter,
+    ThrottleConfig,
+    ThrottleFilter,
+    credential_scrubber,
+    credential_terms,
+)
 
-from .filters import RateLimitFilter, credential_scrubber, credential_terms
 from .scrub import LayeredScrubber
 from .scrub import Scrubber as _Scrubber
 from .scrub_resolver import resolve_scrubber
@@ -417,7 +424,7 @@ def _add_emoji_to_record(
     allow_all: bool = False,
     mask_sensitive: bool = True,
     masking_level: str = "simple",
-    rate_limit_filter: RateLimitFilter | None = None,
+    rate_limit_filter: ThrottleFilter | None = None,
     scrubber: _Scrubber | None = None,
 ):
     """Create a filter function that adds emojis or converts them to text.
@@ -429,7 +436,7 @@ def _add_emoji_to_record(
         mask_sensitive: With no ``scrubber``, False builds one that scrubs no text.
         masking_level: With no ``scrubber``, the legacy selector ``setup()`` maps
             to a :class:`ScrubConfig`: ``"simple"`` leaves PII out.
-        rate_limit_filter: Optional RateLimitFilter instance for suppressing repeated messages
+        rate_limit_filter: The log throttle, shared by every sink, or None for none.
         scrubber: The :class:`Scrubber` to run. Its ``config.log_levels``, when it
             has one, says which levels have their text scrubbed.
 
@@ -519,7 +526,7 @@ def _add_emoji_to_record(
 
     def filter_func(record):
         """Scrub the record, then add emoji to it or convert emojis to text."""
-        # Rate limiting keys on the message as the caller wrote it.
+        # Throttling keys on the message and fields as the caller wrote them.
         if rate_limit_filter is not None and not rate_limit_filter(record):
             return False
 
@@ -788,6 +795,32 @@ def _unrecognised_format(log_format, config) -> str | None:
     return None
 
 
+def _resolve_throttle(throttle: ThrottleConfig | None, rate_limit_sec: float | None) -> ThrottleConfig:
+    """Return ``throttle``, else the token bucket nearest ``rate_limit_sec``'s window, else ``LOG_THROTTLE_*``."""
+    if throttle is not None:
+        return throttle
+    if rate_limit_sec is not None:
+        if rate_limit_sec > 0:
+            return ThrottleConfig(enabled=True, burst=1.0, rate=1.0 / rate_limit_sec)
+        return ThrottleConfig()
+    return ThrottleConfig.from_env()
+
+
+_rate_limit_sec_warned = False
+
+
+def _warn_rate_limit_sec() -> None:
+    """Log, once a process, that ``setup(rate_limit_sec=)`` is deprecated."""
+    global _rate_limit_sec_warned
+    if _rate_limit_sec_warned:
+        return
+    _rate_limit_sec_warned = True
+    logger.warning(
+        "setup(rate_limit_sec=) is deprecated and goes in the next release: "
+        "pass throttle=ThrottleConfig(...) or set LOG_THROTTLE_ENABLED, LOG_THROTTLE_BURST and LOG_THROTTLE_RATE"
+    )
+
+
 def setup(
     settings=None,
     color_scheme="solarized",
@@ -806,6 +839,7 @@ def setup(
     otel_tracing=True,
     service_name=None,
     intercept_stdlib=None,
+    throttle=None,
 ):
     """Set up standard logging with RFC 3339 compliance and CHARS-POLICY.md enforcement.
 
@@ -828,14 +862,16 @@ def setup(
             - "simple": secrets and credential names, no PII
             - "advanced": every layer, as the defaults
             - "advanced-ner": deprecated, warns and acts as ``"advanced"``
-        rate_limit_sec: Rate limit period in seconds for repeated messages
-            - None (default): no rate limiting; ``logging.rate_limit_sec`` does not reach ``setup()``
-            - 0: Disable rate limiting
-            - 30: Suppress identical messages within 30 seconds (recommended)
-        rate_limit_similar: Normalise numbers/UUIDs/IPs for similar message matching
-            - False (default): Only suppress exact duplicate messages
-            - True: Treat messages differing only in numbers/IDs as similar
-              e.g., "Failed order 123" and "Failed order 456" are grouped together
+        rate_limit_sec: Deprecated, use ``throttle``. Logs one warning a
+            process and goes in the next release.
+            - None (default): ``throttle``, then ``LOG_THROTTLE_*``, decide
+            - 0: no throttle
+            - N: ``ThrottleConfig(enabled=True, burst=1, rate=1 / N)``, one
+              line a signature every N seconds
+        rate_limit_similar: Match throttle signatures on the message with its
+            numbers, UUIDs, timestamps and IPs as placeholders
+            - False (default): the message as written
+            - True: "Failed order 1234" and "Failed order 5678" share a bucket
         ci_mode: CI mode for GitHub Actions / GitLab CI compatible output
             - None (default): Auto-detect from environment (GITHUB_ACTIONS, CI, etc.)
             - True: Force CI mode - use workflow commands (::error::, ::warning::, etc.)
@@ -887,6 +923,11 @@ def setup(
               and scrubbing as a loguru call.
             - False: stdlib logging is left alone, and a handler a previous
               call installed is removed.
+        throttle: A :class:`ThrottleConfig` for the console and file sinks.
+            - None (default): ``rate_limit_sec`` when given, else
+              ``LOG_THROTTLE_ENABLED``, ``LOG_THROTTLE_BURST`` and
+              ``LOG_THROTTLE_RATE``, off unless ``LOG_THROTTLE_ENABLED`` is
+              ``1`` or ``true``
 
     The stdlib ``boto3``, ``botocore``, ``s3transfer``, ``urllib3``, ``httpx``
     and ``httpcore`` loggers are raised to WARNING whatever ``level`` is,
@@ -974,17 +1015,10 @@ def setup(
     if masking_level is None:
         masking_level = config.get("masking_level", "advanced-ner")
 
-    # Rate limiting is off unless the caller passes rate_limit_sec.
-    if rate_limit_sec is None:
-        rate_limit_sec = config.get("rate_limit_sec", 0)
-
-    # Create rate limit filter if enabled (shared across all handlers)
+    throttle_config = _resolve_throttle(throttle, rate_limit_sec)
     rate_limit_filter = None
-    if rate_limit_sec and rate_limit_sec > 0:
-        rate_limit_filter = RateLimitFilter(
-            period_sec=rate_limit_sec,
-            normalise_numbers=rate_limit_similar,
-        )
+    if throttle_config.enabled:
+        rate_limit_filter = ThrottleFilter(throttle_config, normalise_numbers=rate_limit_similar)
 
     # Configure color scheme (skip if CI mode - no colors)
     if not ci_mode and color_scheme == "solarized":
@@ -1115,6 +1149,9 @@ def setup(
             accepted="json, text, console, pretty, human, auto",
         )
 
+    if rate_limit_sec is not None:
+        _warn_rate_limit_sec()
+
     # Span export last, so whatever it reports goes through the sinks just built.
     # Telemetry failures degrade telemetry and never stop a service starting, so
     # this cannot raise past here.
@@ -1189,6 +1226,7 @@ __all__ = [
     "EMOJI_TO_TEXT",
     "LOG_LEVEL_EMOJIS",
     "RateLimitFilter",
+    "ThrottleConfig",
     "debug",
     "emojis_to_text",
     "error",
