@@ -19,6 +19,7 @@ from typing import Any
 import cel as _cel
 import grippo
 
+from scalo._grippo import panics_as_errors
 from scalo.expression.cel import compile_diagnosed
 from scalo.expression.profile import ProfileConfig, cascade_profile
 
@@ -181,7 +182,13 @@ def _regex_matcher(pattern: str) -> grippo.StrMatcher | str:
 
 
 def _regex_test(matcher: grippo.StrMatcher) -> Callable[[Found], bool]:
-    return lambda found: isinstance(found, str) and matcher.is_match(found)
+    def test(found: Found) -> bool:
+        if not isinstance(found, str):
+            return False
+        with panics_as_errors():
+            return matcher.is_match(found)
+
+    return test
 
 
 def _exists(found: Found) -> bool:

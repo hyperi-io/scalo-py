@@ -25,6 +25,7 @@ from typing import Any
 import grippo
 
 from ..._env_compat import control_var
+from ..._grippo import panics_as_errors
 from ..filters import SensitiveDataFilter, credential_scrubber, credential_terms
 from .config import ScrubConfig
 from .metrics import ScrubMetrics
@@ -198,7 +199,8 @@ class LayeredScrubber:
         """Return ``run()``, its duration observed and a failure counted before it propagates."""
         start = time.perf_counter()
         try:
-            out = run()
+            with panics_as_errors():
+                out = run()
         except Exception as exc:
             self._metrics.inc_error(_ALL_LAYERS, type(exc).__name__)
             raise

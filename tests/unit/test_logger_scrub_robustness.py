@@ -24,6 +24,7 @@ from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_l
 from loguru import logger
 
 from scalo.config import config as config_module
+from scalo.logger.filters import SensitiveDataFilter
 from scalo.logger.logger import (
     _FIELD_SCRUB_BUDGET,
     _MAX_FIELD_DEPTH,
@@ -32,7 +33,8 @@ from scalo.logger.logger import (
     _unrecognised_format,
     setup,
 )
-from scalo.logger.scrub import build_scrubber
+from scalo.logger.scrub import ScrubConfig, build_scrubber
+from scalo.logger.scrub.chain import LayeredScrubber
 
 LOGURU_ERROR = "Logging error in Loguru"
 
@@ -84,6 +86,26 @@ class _BrokenScrubber:
 
     def scrub(self, text: str) -> str:
         raise RuntimeError("scrubber down")
+
+
+_PanicException = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+
+
+class _PanickingGrippo:
+    """Stands in for a grippo.Scrubber whose Rust code panics, as pyo3 surfaces it."""
+
+    def __getattr__(self, name: str):
+        def panic(*args, **kwargs):
+            raise _PanicException("index out of bounds")
+
+        return panic
+
+
+class _PanickingScrubber(LayeredScrubber):
+    """The scalo scrub chain over a grippo that panics on every call."""
+
+    def _scrubbers(self):
+        return _PanickingGrippo(), _PanickingGrippo()
 
 
 class _AuthError(Exception):
@@ -181,6 +203,27 @@ def test_a_failing_scrubber_never_lets_the_record_out_raw(monkeypatch, log_forma
     assert secret not in output
     assert "<message not logged: RuntimeError while scrubbing it>" in output
     assert "<traceback not logged: RuntimeError while rendering it>" in output
+
+
+@pytest.mark.parametrize("log_format", ["json", "text"])
+def test_a_grippo_panic_is_withheld_like_any_scrub_failure(monkeypatch, log_format):
+    stream = _setup(monkeypatch, log_format, scrubber=_PanickingScrubber(ScrubConfig()))
+    secret = opaque_secret("panickingscrubber")
+
+    logger.info(f"login password={secret}", password=secret)
+
+    output = stream.getvalue()
+    assert LOGURU_ERROR not in output
+    assert secret not in output
+    assert "<message not logged: GrippoPanic while scrubbing it>" in output
+
+
+def test_a_grippo_panic_in_the_stdlib_filter_withholds_the_record(monkeypatch):
+    record = logging.LogRecord("app", logging.INFO, __file__, 1, "token=%s", ("abc",), None)
+    monkeypatch.setattr(SensitiveDataFilter, "_scrubber", lambda _self: _PanickingGrippo())
+    assert SensitiveDataFilter().filter(record) is True
+    assert record.msg == "<message not logged: GrippoPanic while scrubbing it>"
+    assert record.args == ()
 
 
 # ---------------------------------------------------------------------------
