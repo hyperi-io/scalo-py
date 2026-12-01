@@ -88,6 +88,19 @@ class TestMetricPrefixSsot:
         monkeypatch.setenv("METRIC_PREFIX", "acme")
         assert metric_prefix() == "acme"
 
+    def test_namespace_comes_from_the_adopted_settings(self, tmp_path, monkeypatch):
+        """A namespace set under an app's prefix reaches the manager through the settings it adopted."""
+        from scalo.config import adopt_config, get_config
+        from scalo.metrics import MetricsManager
+
+        monkeypatch.delenv("METRIC_PREFIX", raising=False)
+        monkeypatch.setenv("NSAPP_METRICS__NAMESPACE", "fromenv")
+        monkeypatch.setenv("NSAPP_METRICS__BACKEND", "prometheus")
+        adopt_config(get_config(env_prefix="NSAPP", load_dotenv=False, merge_existing=False))
+        manager = MetricsManager(app_name="ns-app", enable_auto_update=False)
+        assert manager.metric_prefix == "fromenv"
+        assert manager._actual_backend == "prometheus"
+
 
 class TestValidateMetricPrefix:
     """Test the configurable-prefix validator."""
