@@ -2,6 +2,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- HTTP retries and Kafka defaults follow scalo-rs (BEHAVIOUR CHANGE)
+
+`HttpClient` and `AsyncHttpClient` retry a 408, 429, 500, 502, 503 or 504, honour `Retry-After`, and wait 100 ms doubling to 30 s. A 501 or 505 is no longer retried, a 408 or 429 now is, and PURGE and any other method outside GET, HEAD, PUT, DELETE and OPTIONS is sent once unless it carries an idempotency key. `retries` counts the retries after the first attempt, so the default 3 makes 4 attempts where it made 3. A 10 s connect timeout is new. See [api/http-client.md](api/http-client.md#retry-policy).
+
+`PRODUCER_DEFAULTS` sets `enable.idempotence: true`, and `CONSUMER_DEFAULTS` sets `partition.assignment.strategy: cooperative-sticky`, as scalo-rs does. A user `message.timeout.ms` now replaces the default `delivery.timeout.ms`.
+
+**Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
+
 ## Next release -- The log scrubber is grippo (BEHAVIOUR CHANGE)
 
 Secrets, credential names and pairs, PII and the rules `regex` test run on grippo, and `regex`, `phonenumbers` and `python-stdnum` leave the base install. A value masked by its name logs as `[CREDENTIAL_FIELD_REDACTED]` where it logged `***REDACTED***`, in record fields, message text and `SensitiveDataFilter` alike. An int past 64 bits in a field logs as its decimal text.

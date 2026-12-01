@@ -15,7 +15,7 @@ data = response.json()
 ```
 
 - Default 30 s timeout silences Bandit B113 and stops hung connections from holding a worker forever.
-- Stamina retries transport errors and 5xx server errors, with exponential backoff and jitter. 4xx errors surface immediately, because retrying a client error repeats the same mistake.
+- Stamina retries transport errors and a 408, 429, 500, 502, 503 or 504, honouring `Retry-After`, with the same set and schedule as scalo-rs's client. Any other status surfaces at once.
 - A retry is logged and counted by stamina's default hooks, which name the error by class and status only, never the request URL.
 - `stamina.set_testing(True)` disables backoff in tests so suites stay fast and deterministic.
 
@@ -43,28 +43,22 @@ Both expose the same surface: `get`, `post`, `put`, `patch`, `delete`,
 
 ## Retry policy
 
-```python
-def _is_retryable(exc):
-    if isinstance(exc, (httpx.LocalProtocolError, httpx.UnsupportedProtocol)):
-        return False
-    if isinstance(exc, httpx.TransportError):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return 500 <= exc.response.status_code < 600
-    return False
-```
+The policy is scalo-rs's, so a Python and a Rust service treat a struggling dependency the same way.
 
 | Setting | Default |
 |---------|---------|
-| `attempts` | 3 (configurable via `retries=`) |
-| `wait_initial` | 0.5 s |
-| `wait_max` | 10 s |
-| `wait_jitter` | 1.0 s |
-| Retry on | `httpx.TransportError` other than `httpx.LocalProtocolError` and `httpx.UnsupportedProtocol`, 5xx |
-| Never retry on | 4xx, `httpx.LocalProtocolError`, `httpx.UnsupportedProtocol` |
-| Methods retried | GET, HEAD, PUT, DELETE and OPTIONS always. POST and PATCH only with an idempotency key, or `retry_non_idempotent=True` on the client |
+| Attempts | 4: the first, then `retries=3` |
+| Wait | `Retry-After` when the response sends one, capped at `max_retry_interval`. Else 100 ms doubling each retry, 20% jitter either side, capped at 30 s (`min_retry_interval`, `max_retry_interval`) |
+| Retry on | `httpx.TransportError` other than `httpx.LocalProtocolError` and `httpx.UnsupportedProtocol`, and 408, 429, 500, 502, 503, 504 |
+| Never retry on | any other status, `httpx.LocalProtocolError`, `httpx.UnsupportedProtocol` |
+| Methods retried | GET, HEAD, PUT, DELETE and OPTIONS. Any other method only with an idempotency key, or `retry_non_idempotent=True` on the client |
+| Timeouts | 30 s a request (`timeout`), 10 s to connect (`connect_timeout`) |
 
-Both mean httpx refused to send the request, so they are raised at once. `httpx.LocalProtocolError` comes from a header value holding a line break, and `httpx.UnsupportedProtocol` from a URL with no `http://` or `https://` scheme. The `LocalProtocolError` message quotes the refused header value, which can be a credential. scalo's logger masks that value whatever its auth scheme (see [Layer 2](../core-pillars/scrubbing.md#layer-2-field-name-regex)), and any other log path needs to log the class rather than the text.
+Both protocol errors mean httpx refused to send the request, so they are raised at once. `httpx.LocalProtocolError` comes from a header value holding a line break, and `httpx.UnsupportedProtocol` from a URL with no `http://` or `https://` scheme. The `LocalProtocolError` message quotes the refused header value, which can be a credential. scalo's logger masks that value whatever its auth scheme (see [Layer 2](../core-pillars/scrubbing.md#layer-2-field-name-regex)), and any other log path needs to log the class rather than the text.
+
+One difference from scalo-rs stays: when the retries run out on a failing status, scalo-py raises `httpx.HTTPStatusError`, and scalo-rs hands back the last response.
+
+`from_cascade()` builds either client from the cascade's `http_client` section, with scalo-rs's key names: `timeout_secs`, `connect_timeout_secs`, `max_retries`, `min_retry_interval_ms`, `max_retry_interval_ms`, `retry_non_idempotent` and `user_agent`. Arguments passed to it win.
 
 Override via constructor:
 
@@ -72,9 +66,9 @@ Override via constructor:
 client = HttpClient(timeout=60.0, retries=5, base_url="https://slow.api")
 ```
 
-`response.raise_for_status()` runs before each retry decision: 4xx, and a 3xx when redirects are not followed, escape immediately, and 5xx feeds back into the retry loop.
+`response.raise_for_status()` runs before each retry decision: a status outside the retry set, and a 3xx when redirects are not followed, escape immediately.
 
-POST and PATCH are sent once by default, because a request that timed out or came back 5xx may have been applied, and a resend would apply it twice. A request opts in with `idempotency_key=` (or its `Idempotency-Key` header), which a deduplicating service such as Stripe or AWS honours. A client whose endpoint dedupes, or whose POST only reads, opts in for every request:
+POST, PATCH and any other method outside the list are sent once by default, because a request that timed out or came back 5xx may have been applied, and a resend would apply it twice. A request opts in with `idempotency_key=` (or its `Idempotency-Key` header), which a deduplicating service such as Stripe or AWS honours. A client whose endpoint dedupes, or whose POST only reads, opts in for every request:
 
 ```python
 client = HttpClient(base_url="https://query.internal", retry_non_idempotent=True)
@@ -177,7 +171,7 @@ assert client.get("/anything").json() == {"ok": True}
 Errors that escape after retries are exhausted:
 
 - `httpx.TransportError` -- DNS, TCP, TLS, read/write errors
-- `httpx.HTTPStatusError` -- 5xx after `attempts` tries, a 5xx to a POST or PATCH that was not opted in, or any 4xx, and a 3xx when redirects are not followed, immediately
+- `httpx.HTTPStatusError` -- a retryable status after every attempt, a retryable status to a method that was not opted in, any other 4xx or 5xx, and a 3xx when redirects are not followed, immediately
 - `httpx.TimeoutException` -- exceeded `timeout` on every attempt
 - `httpx.LocalProtocolError`, `httpx.UnsupportedProtocol` -- a request httpx refused to send, immediately
 
