@@ -31,7 +31,7 @@ password = await sm.get_string("db_password")
 | Provider | Extra | Versioned | Native async | Listing filter | Auth chain |
 |----------|-------|-----------|--------------|----------------|------------|
 | `file` | (always available) | no | thread-pool | `prefix` is the directory listed, required, and tags are ignored | n/a |
-| `openbao` / `vault` | `secrets-vault` | yes (KV v2) | yes (httpx) | `prefix` is the path LIST reads, required, and tags are ignored | token, approle, kubernetes |
+| `openbao` | `secrets-vault` | yes (KV v2) | yes (httpx) | `prefix` is the path LIST reads, required, and tags are ignored | token, approle, kubernetes |
 | `aws` | `secrets-aws` | yes | yes (aiobotocore) | prefix + tags, server-side | boto3 default chain |
 | `gcp` | `secrets-gcp` | yes | yes (async client) | prefix + labels, server-side | ADC |
 | `azure` | `secrets-azure` | yes | yes (`azure.identity.aio`) | prefix client-side, tags ignored | `DefaultAzureCredential` or service principal |
@@ -39,7 +39,7 @@ password = await sm.get_string("db_password")
 
 `pattern` is a client-side fnmatch on every provider.
 
-OpenBao and HashiCorp Vault share the KV v2 protocol, so the same provider talks to both. Use the `openbao` provider for Vault as well. A config key of either `openbao` or `vault` builds it, registered under both names.
+OpenBao and HashiCorp Vault share the KV v2 protocol, so the same provider talks to both. Use the `openbao` provider for Vault as well. `vault`, as a config section, a source's `provider` or a `provider=` argument, still works for one release and logs a deprecation warning once. The provider is registered under both names until then.
 
 ## Configuration
 
@@ -70,7 +70,25 @@ sm = SecretsManager.from_config({
 })
 ```
 
-A configured provider falls back to the usual env vars for a key the dict leaves out: `VAULT_ADDR`, `VAULT_TOKEN`, `VAULT_ROLE_ID`, `VAULT_SECRET_ID`, `VAULT_NAMESPACE`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_VAULT_URL`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. The cache and fallback settings read `SECRETS_CACHE_DIR`, `SECRETS_CACHE_TTL`, `SECRETS_CACHE_KEY` and `SECRETS_ENV_PREFIX`, as `<PREFIX>_SECRETS_CACHE_DIR` and so on under an env prefix.
+A configured provider falls back to the usual env vars for a key the dict leaves out: the `VAULT_*` names in [OpenBao connection](#openbao-connection), `AWS_REGION`, `AWS_DEFAULT_REGION`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_VAULT_URL`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. The cache and fallback settings read `SECRETS_CACHE_DIR`, `SECRETS_CACHE_TTL`, `SECRETS_CACHE_KEY` and `SECRETS_ENV_PREFIX`, as `<PREFIX>_SECRETS_CACHE_DIR` and so on under an env prefix.
+
+### OpenBao connection
+
+Each key the `openbao` section leaves out is read from Vault's own env name, the one the `vault` and `bao` CLIs read:
+
+| Key | Default | Env |
+| --- | --- | --- |
+| `address` | none | `VAULT_ADDR` |
+| `auth.token` | none | `VAULT_TOKEN`, then the file `VAULT_TOKEN_FILE` names, then `~/.vault-token` |
+| `auth.role_id`, `auth.secret_id` | none | `VAULT_ROLE_ID`, `VAULT_SECRET_ID` |
+| `auth.role` | none | `VAULT_K8S_ROLE` |
+| `auth.mount`, `auth.token_path` | `approle` or `kubernetes`, the pod's service account token | |
+| `namespace` | none | `VAULT_NAMESPACE` |
+| `ca_cert` | the system trust store | `VAULT_CACERT` |
+| `skip_verify` | false | `VAULT_SKIP_VERIFY`: `true`, `1`, `yes` or `on` |
+| `timeout_secs` | 60, the Vault CLI's, and `0` sets no limit | `VAULT_CLIENT_TIMEOUT`: whole seconds, a trailing `s` allowed |
+
+With no `auth.method` the method is `token` when a token is found, else `approle` when a role id and secret id are, else `kubernetes` when a role is. scalo-rs reads the same names, and its legacy `OPENBAO_*`, `BAO_*`, `VAULT_TLS_SKIP_VERIFY` and `VAULT_CA_CERT` as well, but only when the config has no `secrets.openbao` section. A section there must be complete.
 
 ### Confining the file provider
 
@@ -146,6 +164,29 @@ Sync siblings exist for every method (`get_sync`, `get_string_sync`, `list_sync`
 
 `SecretValue` has the raw `data: bytes`, `fetched_at`, `version` (for rotation detection), and `source` (provider name).
 
+## Credential specs
+
+A config value that holds a credential can name where it lives instead, and `resolve` reads it through the providers. The spec table and the errors are scalo-rs's `secrets::resolve`, so one config string reads the same in both.
+
+```python
+from scalo.secrets import resolve, resolve_sync
+
+password = await resolve(settings.kafka.sasl_password)   # "vault:kv/app/kafka:password"
+token = resolve_sync("env:API_TOKEN")
+```
+
+| Spec | Resolves to |
+| --- | --- |
+| `vault:mount/path:key`, `bao:...`, `openbao:...` | the key in OpenBao, the KV v2 `data` segment optional |
+| `file:path` | the file's contents, typically a mounted Kubernetes Secret |
+| `aws:secret_id` or `aws:secret_id:key` | the AWS secret, or one JSON key of it |
+| `env:VAR` | the variable |
+| anything else | itself, so a password with a colon stays a literal |
+
+The OpenBao connection is the cascade's `secrets.openbao` section, else the env names above. The AWS settings are `secrets.aws`, else the region from `AWS_REGION` or `AWS_DEFAULT_REGION` and the endpoint from `AWS_ENDPOINT_URL`. One provider serves every lookup against one connection, and nothing is cached, so a rotated secret is read afresh. `resolve_optional` returns None for None or an empty string, and each has a `_sync` form.
+
+Every failure is a `CredentialError`: `MissingEnvVarError` for an unset `env:` variable, `FileCredentialError` for a file that can't be read, is empty or is not UTF-8, `VaultCredentialError` and `AwsCredentialError` for a lookup, `BadSpecError` for a malformed spec (a `vault:` spec with no key, an `aws:` ARN, whose colons can't be split), and `VaultUnsupportedError` or `AwsUnsupportedError` without the extra. A failed lookup chains the provider's error as `__cause__`, so a missing path (`SecretNotFoundError`) and a bad token (`SecretPermissionError`) are told apart, and no connection configured has no cause.
+
 ## ENV fallback
 
 When a named source's read fails -- a `ProviderError`, a provider left out of the config, or `SecretNotFoundError` -- `SecretsManager` reads one ENV variable, picked for each source when the manager is built:
@@ -155,6 +196,19 @@ When a named source's read fails -- a `ProviderError`, a provider left out of th
 3. else `NAME.upper()` (no prefix)
 
 An unset variable does not fall through to the next one. For `env_prefix="APP"` and source `db_password`, the manager reads `APP_DB_PASSWORD` only, so a set `DB_PASSWORD` is never used. The fallback is logged at WARNING, naming the source and the variable.
+
+## When a read fails
+
+scalo-py and scalo-rs answer a failed read differently:
+
+| Failure | scalo-py | scalo-rs |
+| --- | --- | --- |
+| An outage: refused connection, timeout, 5xx, a refused login | the newest cached value within `stale_grace_secs`, else the error | the same |
+| `SecretNotFoundError`, `SecretPendingDeletionError`, `SecretPermissionError` | drops the path from both cache tiers and raises | a cached value within the grace, else the error |
+| Any error on a named source, once the cache has no answer | the source's ENV fallback, when set | the error: there is no ENV fallback |
+| A name that is not a configured source | read as a file path, confined by `file.root` | `NotFound` |
+
+scalo-py's answer to a deleted or forbidden secret keeps a revoked credential from being served for `stale_grace_secs` (a day by default) past its TTL.
 
 ## Caching
 
@@ -285,6 +339,7 @@ The warning is written when the check first fails and not again while it keeps f
 | `SecretVersionNotFoundError` | `get_version()` for unknown version |
 | `VersioningNotSupportedError` | versioned op on file/kubernetes |
 | `CacheError` | disk cache I/O failed |
+| `CredentialError` | a credential spec could not be resolved, see [Credential specs](#credential-specs) |
 
 ## Lifecycle
 

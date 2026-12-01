@@ -200,7 +200,7 @@ class TestOpenBaoConfig:
         assert config.token_path == "/var/run/secrets/kubernetes.io/serviceaccount/token"
         assert config.namespace is None
         assert config.skip_verify is False
-        assert config.timeout_secs == 30
+        assert config.timeout_secs == 60
 
     def test_approle_config(self):
         """Test AppRole configuration."""

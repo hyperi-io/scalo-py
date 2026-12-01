@@ -6,8 +6,11 @@ import json
 import logging
 import os
 import random
+import re
 import threading
+from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from .._env_compat import control_var
@@ -46,6 +49,116 @@ logger = logging.getLogger(__name__)
 _AUTHORITATIVE = (SecretNotFoundError, SecretPendingDeletionError, SecretPermissionError)
 
 _FAULT_LOG = "Health check of provider %s raised %s: %s"
+
+_VAULT_TIMEOUT_SECS = 60
+_VAULT_TRUE = ("true", "1", "yes", "on")
+
+# Each old spelling warns once per process.
+_deprecations_logged: set[str] = set()
+
+
+def _deprecated(old: str, new: str) -> None:
+    """Log that ``old`` is a deprecated spelling of ``new``, once per process."""
+    if old not in _deprecations_logged:
+        _deprecations_logged.add(old)
+        logger.warning("%s is deprecated and goes in the next release: use %s", old, new)
+
+
+def _vault_env(name: str) -> str | None:
+    """Return a ``VAULT_*`` variable, or None when it is unset or empty."""
+    return os.environ.get(name) or None
+
+
+def _vault_token_from_file() -> str | None:
+    """Return the token the ``vault`` and ``bao`` CLIs fall back to, trimmed, or None.
+
+    The file is the one ``VAULT_TOKEN_FILE`` names, else ``~/.vault-token``.
+    """
+    named = os.environ.get("VAULT_TOKEN_FILE")
+    try:
+        path = Path(named) if named else Path.home() / ".vault-token"
+        token = path.read_text(encoding="utf-8").strip()
+    except OSError, RuntimeError, ValueError:
+        return None
+    if not token:
+        return None
+    logger.debug("Using the OpenBao token from the token file", extra={"path": str(path)})
+    return token
+
+
+def _vault_timeout() -> int:
+    """Return ``VAULT_CLIENT_TIMEOUT`` in whole seconds, a trailing ``s`` allowed, else 60."""
+    raw = (os.environ.get("VAULT_CLIENT_TIMEOUT") or "").strip().rstrip("s")
+    if re.fullmatch(r"\+?[0-9]+", raw) and int(raw) < 2**64:
+        return int(raw)
+    return _VAULT_TIMEOUT_SECS
+
+
+def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
+    """Build an :class:`OpenBaoConfig` from a ``secrets.openbao`` section, filling each key it leaves out from env.
+
+    The env names are Vault's own: ``VAULT_ADDR``, ``VAULT_TOKEN`` (then the file ``VAULT_TOKEN_FILE``
+    names, then ``~/.vault-token``), ``VAULT_ROLE_ID``, ``VAULT_SECRET_ID``, ``VAULT_K8S_ROLE``,
+    ``VAULT_NAMESPACE``, ``VAULT_CACERT``, ``VAULT_SKIP_VERIFY`` and ``VAULT_CLIENT_TIMEOUT``. With no
+    ``auth.method`` the method is token when a token is found, else approle when a role and secret id
+    are, else kubernetes when a role is, else token.
+
+    Args:
+        cfg: The section, ``{}`` to read env alone.
+
+    Returns:
+        The connection config.
+    """
+    auth = cfg.get("auth") or {}
+    method = auth.get("method")
+    token = auth.get("token") or _vault_env("VAULT_TOKEN")
+    role_id = auth.get("role_id") or _vault_env("VAULT_ROLE_ID")
+    secret_id = auth.get("secret_id") or _vault_env("VAULT_SECRET_ID")
+    role = auth.get("role")
+    k8s_role = _vault_env("VAULT_K8S_ROLE")
+    if not token and method in (None, "token"):
+        token = _vault_token_from_file()
+    if method is None:
+        if token:
+            method = "token"
+        elif role_id and secret_id:
+            method = "approle"
+        elif role or k8s_role:
+            method = "kubernetes"
+        else:
+            method = "token"
+    if method == "kubernetes" and not role:
+        role = k8s_role
+    skip_verify = cfg.get("skip_verify")
+    if skip_verify is None:
+        skip_verify = os.environ.get("VAULT_SKIP_VERIFY", "").lower() in _VAULT_TRUE
+    timeout_secs = cfg.get("timeout_secs")
+    return OpenBaoConfig(
+        address=cfg.get("address") or os.environ.get("VAULT_ADDR", ""),
+        auth_method=method,
+        token=token,
+        role_id=role_id,
+        secret_id=secret_id,
+        role=role,
+        token_path=auth.get("token_path", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
+        mount=auth.get("mount"),
+        namespace=cfg.get("namespace") or _vault_env("VAULT_NAMESPACE"),
+        ca_cert=cfg.get("ca_cert") or _vault_env("VAULT_CACERT"),
+        skip_verify=bool(skip_verify),
+        timeout_secs=_vault_timeout() if timeout_secs is None else timeout_secs,
+    )
+
+
+def _openbao_config_from_env() -> OpenBaoConfig | None:
+    """Build an :class:`OpenBaoConfig` from env alone, as scalo-rs's ``OpenBaoConfig::from_env`` does.
+
+    Returns:
+        The config, or None when ``VAULT_ADDR`` is unset or no token, AppRole pair or Kubernetes
+        role is found.
+    """
+    config = _openbao_config({})
+    has_auth = config.token or (config.role_id and config.secret_id) or config.role
+    return config if config.address and has_auth else None
 
 
 class _CacheKey(NamedTuple):
@@ -154,9 +267,11 @@ class SecretsManager:
         file_config = config.get("file") or {}
         providers: dict[str, SecretProvider] = {"file": FileProvider(root=file_config.get("root"))}
 
-        # OpenBao/Vault provider. Config key is "openbao" or its alias
-        # "vault" (HashiCorp Vault speaks the same KV API).
-        ob_config_dict = config.get("openbao") or config.get("vault")
+        # OpenBao and HashiCorp Vault speak the same KV API, so one provider serves both.
+        ob_config_dict = config.get("openbao") or None
+        if ob_config_dict is None and config.get("vault"):
+            _deprecated("secrets.vault", "secrets.openbao")
+            ob_config_dict = config["vault"]
         if ob_config_dict is not None:
             try:
                 from .providers.openbao import OpenBaoProvider
@@ -212,6 +327,9 @@ class SecretsManager:
         sources: dict[str, SourceConfig] = {}
         for name, source_cfg in config.get("sources", {}).items():
             provider_type = source_cfg.get("provider", "file")
+            if provider_type == ProviderType.VAULT.value:
+                _deprecated("secrets source provider vault", "provider openbao")
+                provider_type = ProviderType.OPENBAO.value
             sources[name] = SourceConfig(
                 provider=ProviderType(provider_type),
                 path=source_cfg.get("path"),
@@ -247,22 +365,8 @@ class SecretsManager:
 
     @staticmethod
     def _parse_openbao_config(cfg: dict) -> OpenBaoConfig:
-        """Parse OpenBao config with env var fallbacks."""
-        auth = cfg.get("auth", {})
-        return OpenBaoConfig(
-            address=cfg.get("address") or os.environ.get("VAULT_ADDR", ""),
-            auth_method=auth.get("method", "token"),
-            token=auth.get("token") or os.environ.get("VAULT_TOKEN"),
-            role_id=auth.get("role_id") or os.environ.get("VAULT_ROLE_ID"),
-            secret_id=auth.get("secret_id") or os.environ.get("VAULT_SECRET_ID"),
-            role=auth.get("role"),
-            token_path=auth.get("token_path", "/var/run/secrets/kubernetes.io/serviceaccount/token"),
-            mount=auth.get("mount"),
-            namespace=cfg.get("namespace") or os.environ.get("VAULT_NAMESPACE"),
-            ca_cert=cfg.get("ca_cert"),
-            skip_verify=cfg.get("skip_verify", False),
-            timeout_secs=cfg.get("timeout_secs", 30),
-        )
+        """Parse OpenBao config, filling each key it leaves out from Vault's env vars."""
+        return _openbao_config(cfg)
 
     @staticmethod
     def _parse_aws_config(cfg: dict) -> AWSConfig:
@@ -780,6 +884,8 @@ class SecretsManager:
         p = self._providers.get(provider_name)
         if p is None:
             raise ProviderNotConfiguredError(provider_name)
+        if provider_name == ProviderType.VAULT.value and p is self._providers.get(ProviderType.OPENBAO.value):
+            _deprecated('provider="vault"', 'provider="openbao"')
         return p
 
     def _memory_get(self, cache_key: _CacheKey) -> SecretValue | None:

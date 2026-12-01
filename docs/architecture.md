@@ -14,7 +14,7 @@ Beside them sit the Kafka producer, consumer and admin clients (sync and async),
 
 ## Module import graph
 
-`cli` sits on top and pulls in most of the library, and `config`, `logger`, `concurrency` and `crypto` import nothing outside themselves.
+`cli` sits on top and pulls in most of the library, and `config`, `logger`, `concurrency` and `crypto` import nothing outside the base tier.
 
 ```mermaid
 flowchart LR
@@ -54,7 +54,8 @@ An arrow means some module in the box imports one in the next box, and a module 
 | `version_check` | `config`, `crypto` |
 | `resilience`, `ddl` | `logger` |
 | `config` / `logger` | each other |
-| `concurrency`, `crypto`, `scaling` | nothing |
+| `crypto` | `config` |
+| `concurrency`, `scaling` | nothing |
 
 `resilience` is a hand-rolled `CircuitBreaker` and `ReconnectingResilience` that nothing else in scalo imports, so wrap a call in one yourself. The HTTP client retries with stamina and has no breaker.
 
@@ -68,7 +69,7 @@ Each module under `src/scalo/` and what you import from it:
 | `cli` | `ServiceApp`, `CommonArgs`, `VersionInfo`, re-exported Typer types, and `cli.openapi`, a CLI built from a spec (the `cli` extra) |
 | `concurrency` | `run_blocking`, `make_async`, `Bulkhead`, `gather_with_timeouts` |
 | `config` | `settings`, `get_config`, `get_environment`, `get_app_name`, `init_config_directory`, `ConfigReloader`, `DirectoryConfigStore` |
-| `crypto` | `CryptoProfile`, `ssl_context`, the TLS policy the HTTP client and secrets providers share |
+| `crypto` | `CryptoProfile`, `ssl_context`, `TlsProfiles`: the TLS profiles the HTTP client and secrets providers share |
 | `data` | data files: gitleaks rules and national-ID definitions |
 | `ddl` | `EngineResolver`, `parse_engine`: ClickHouse table-engine selection |
 | `deployment` | `DeploymentContract`, `generate_*`, `ContractIdentity`, `test_support` |

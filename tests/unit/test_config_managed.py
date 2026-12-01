@@ -33,8 +33,11 @@ NOT_SECRETS = {
     "alert_email": "x",
     "private_network": True,
     "max_tokens": 9,
-    "headers": [{"name": "X-Key", "value": "x"}],
+    "header_size": 4,
     "tls": {"key_file": "/k.pem"},
+    "auth": {"key_file": "/k.pem", "mode": "key"},
+    "proxy": "http://proxy.internal:3128",
+    "callback": "https://host.example/hook?to=ops@example.com",
 }
 
 MAPPING_CASES = [
@@ -69,7 +72,9 @@ MAPPING_CASES = [
     ),
     ("registry secret", {"sink": {"password": ("hunter2", SZ)}}, registry_value, "sink.password"),
     ("secret of a skipped type", {"api_key": (b"\x01", BINARY)}, registry_value, "api_key"),
-    ("secret inside a value", {"sink": ('{token="x"}', SZ)}, registry_value, "sink (token)"),
+    ("secret inside a value", {"sink": ('{token="x"}', SZ)}, registry_value, "sink.token"),
+    ("authorization header name", {"Proxy_Authorization": ("Basic x", SZ)}, registry_value, "Proxy_Authorization"),
+    ("url with a password", {"proxy": ("http://u:p@proxy:3128", SZ)}, registry_value, "proxy"),
     ("empty plist", {}, plist_value, {}),
     (
         "plist types",
@@ -83,7 +88,21 @@ MAPPING_CASES = [
         plist_value,
         {"keep": "x"},
     ),
-    ("plist secret in a list", {"routes": [{"name": "x", "token": "s3cret"}]}, plist_value, "routes (token)"),
+    ("plist secret in a list", {"routes": [{"name": "x", "token": "s3cret"}]}, plist_value, "routes.token"),
+    ("auth key", {"Http": {"Auth": {"Key": "x"}}}, plist_value, "Http.Auth.Key"),
+    ("any header value", {"Otlp": {"Headers": {"X-Api-Key": "x"}}}, plist_value, "Otlp.Headers.X-Api-Key"),
+    (
+        "header pairs in a list",
+        {"sink": {"headers": [{"name": "X-Key", "value": "x"}]}},
+        plist_value,
+        "sink.headers.name",
+    ),
+    (
+        "url with a user in a list",
+        {"sink": {"urls": ["https://a.example", "https://u@b.example"]}},
+        plist_value,
+        "sink.urls",
+    ),
     ("names that only look secret", NOT_SECRETS, plist_value, NOT_SECRETS),
     ("sasl password", {"kafka": {"sasl_password": "x"}}, plist_value, "kafka.sasl_password"),
     ("upper-case api key", {"API_KEY": "x"}, plist_value, "API_KEY"),
@@ -107,7 +126,7 @@ def managed_log(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixtur
     ("tree", "leaf", "expected"), [case[1:] for case in MAPPING_CASES], ids=[c[0] for c in MAPPING_CASES]
 )
 def test_to_config_maps_store_trees(tree, leaf, expected):
-    """A store tree maps to config sections, and a secret key is refused by name."""
+    """A store tree maps to config sections, and a value that looks like a secret is refused."""
     if isinstance(expected, str):
         with pytest.raises(ValueError, match=re.escape(f"key {expected} holds a secret")):
             to_config(tree, leaf)
@@ -138,17 +157,33 @@ def _write(path: Path, data: dict | list | bytes, mode: int) -> int:
         ({"sink": {"port": 1}}, 0o664, 0, None),
         ({"sink": {"port": 1}}, 0o646, 0, None),
         ({"sink": {"port": 1}}, 0o644, 1, None),
-        (["not", "a", "dict"], 0o644, 0, None),
-        (b"not a plist", 0o644, 0, None),
-        (b"<plist><dict><key>a</key>", 0o644, 0, None),
+        (["not", "a", "dict"], 0o644, 0, "the plist root is not a dict"),
+        (b"not a plist", 0o644, 0, "could not be read"),
+        (b"<plist><dict><key>a</key>", 0o644, 0, "could not be read"),
+        (b"", 0o000, 0, "Permission denied"),
     ],
-    ids=["trusted", "group-writable", "world-writable", "other owner", "array root", "not a plist", "broken xml"],
+    ids=[
+        "trusted",
+        "group-writable",
+        "world-writable",
+        "other owner",
+        "array root",
+        "not a plist",
+        "broken xml",
+        "unreadable",
+    ],
 )
 def test_read_plist_trusts_only_an_owned_locked_file(tmp_path, data, mode, uid_offset, expected):
-    """The plist is read only when its owner matches and nobody else can write it."""
+    """The plist is read only when its owner matches and nobody else can write it, and a store it can't read fails."""
     path = tmp_path / "com.example.app.plist"
     uid = _write(path, data, mode)
-    assert read_plist(path, owner_uid=uid + uid_offset) == expected
+    if isinstance(expected, str):
+        if mode == 0o000 and os.geteuid() == 0:
+            pytest.skip("root reads a file whatever its mode")
+        with pytest.raises(ValueError, match=expected):
+            read_plist(path, owner_uid=uid + uid_offset)
+    else:
+        assert read_plist(path, owner_uid=uid + uid_offset) == expected
 
 
 def test_read_plist_missing_file_is_no_layer(tmp_path):

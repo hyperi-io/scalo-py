@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import plistlib
+import re
 import stat
 import sys
 import types
@@ -39,6 +40,7 @@ _SECRET_TERMS = (
     "private_key",
     "credential",
     "credentials",
+    "authorization",
 )
 
 # winreg's value type ids, so the mapping runs and is tested on every OS.
@@ -81,6 +83,9 @@ def read_registry(subkey: str, hive: int | None = None) -> dict[str, Any] | None
 
     Subkeys come back as nested dicts and values as ``(data, type)`` pairs.
     ``hive`` defaults to ``HKEY_LOCAL_MACHINE``.
+
+    Raises:
+        ValueError: The key exists but can't be read, so the load fails rather than drop the policy.
     """
     if sys.platform != "win32":
         return None
@@ -104,15 +109,17 @@ def read_registry(subkey: str, hive: int | None = None) -> dict[str, Any] | None
     except FileNotFoundError:
         return None
     except OSError as exc:
-        logger.warning("Managed config %s skipped: %s", subkey, exc)
-        return None
+        raise _unreadable(rf"HKLM\{subkey}" if hive is None else subkey, exc) from exc
 
 
 def read_plist(path: Path, owner_uid: int = 0) -> dict[str, Any] | None:
     """Return the dict in the plist at ``path``, or None when it is absent or unsafe to trust.
 
     The file must be owned by ``owner_uid`` and writable by nobody else, else it is skipped
-    with a warning. A file that does not parse to a dict is skipped the same way.
+    with a warning.
+
+    Raises:
+        ValueError: The file exists but can't be read, doesn't parse, or its root is not a dict.
     """
     try:
         with path.open("rb") as file:
@@ -124,12 +131,16 @@ def read_plist(path: Path, owner_uid: int = 0) -> dict[str, Any] | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError, ExpatError) as exc:
-        logger.warning("Managed config %s skipped: %s", path, exc)
-        return None
+        raise _unreadable(str(path), exc) from exc
     if not isinstance(data, dict):
-        logger.warning("Managed config %s skipped: the plist root is not a dict", path)
-        return None
+        raise _unreadable(str(path), "the plist root is not a dict")
     return data
+
+
+def _unreadable(label: str, reason: object) -> ValueError:
+    """Build the error for a store that exists and can't be read: a policy is never dropped quietly."""
+    logger.error("Managed config %s could not be read: %s", label, reason)
+    return ValueError(f"managed config {label} could not be read: {reason}")
 
 
 def registry_value(raw: tuple[Any, int]) -> Any:
@@ -160,7 +171,9 @@ def to_config(tree: Mapping[str, Any], leaf: Callable[[Any], Any]) -> dict[str, 
     a warning.
 
     Raises:
-        ValueError: A key names a credential. Secrets come from a file, never from policy.
+        ValueError: A value looks like a secret: a credential key name, ``auth.key``, any value
+            under ``headers``, or a URL with a user name or password. Other users can read the
+            store, so secrets come from a file or the environment, never from policy.
     """
     config: dict[str, Any] = {}
     for path, raw in _leaves(tree):
@@ -169,7 +182,7 @@ def to_config(tree: Mapping[str, Any], leaf: Callable[[Any], Any]) -> dict[str, 
             logger.warning("Managed config value %s skipped: empty name", dotted)
             continue
         value = leaf(raw)
-        _refuse_secret(path, value)
+        _refuse_secret(dotted, value)
         if value is _SKIP:
             logger.warning("Managed config value %s skipped: unsupported type", dotted)
             continue
@@ -194,32 +207,40 @@ def _leaves(tree: Mapping[str, Any], parts: tuple[str, ...] = ()) -> Iterator[tu
             yield path, raw
 
 
-def _key_names(name: str, value: Any) -> Iterator[str]:
-    """Yield each key name that holds a non-dict value at or inside ``value``."""
-    if not isinstance(value, dict):
-        yield name
-    for item in value if isinstance(value, list) else [value]:
-        if isinstance(item, dict):
-            for key, child in item.items():
-                yield from _key_names(key, child)
+def _refuse_secret(key: str, value: Any) -> None:
+    """Raise ValueError when the leaf at dotted ``key``, or one inside its value, looks like a secret.
+
+    A list's items are checked under the list's own key, as each item of it is the key's value.
+    """
+    if isinstance(value, dict):
+        for name, item in value.items():
+            _refuse_secret(f"{key}.{name}", item)
+    elif isinstance(value, list):
+        for item in value:
+            _refuse_secret(key, item)
+    elif (hint := _secret_hint(key, value)) is not None:
+        logger.error("Managed config key %s refused: it holds a secret", key)
+        raise ValueError(f"managed config key {key} holds a secret, and other users can read managed policy: {hint}")
 
 
-def _is_secret_name(name: str) -> bool:
-    """Return True when ``name`` is a secret term or ends with ``_`` and one, ignoring case."""
-    lower = name.lower()
-    return any(lower == term or lower.endswith(f"_{term}") for term in _SECRET_TERMS)
+def _secret_hint(key: str, value: Any) -> str | None:
+    """Say where the secret in the leaf at dotted ``key`` belongs instead, or None when it holds none."""
+    head, _, leaf = key.lower().rpartition(".")
+    parent = head.rpartition(".")[2]
+    if any(leaf == term or leaf.endswith(f"_{term}") for term in _SECRET_TERMS):
+        return f"use the key's file-path form, such as {leaf}_file"
+    if parent == "headers" or (parent == "auth" and leaf == "key"):
+        return "set it in a config file or the environment"
+    if isinstance(value, str) and _has_userinfo(value):
+        return "the URL has a user name or password: set it in a config file or the environment"
+    return None
 
 
-def _refuse_secret(path: tuple[str, ...], value: Any) -> None:
-    """Raise ValueError when the key at ``path``, or one inside its value, names a secret."""
-    for name in _key_names(path[-1], value):
-        if _is_secret_name(name):
-            key = ".".join(path) if name == path[-1] else f"{'.'.join(path)} ({name})"
-            logger.error("Managed config key %s refused: it holds a secret", key)
-            raise ValueError(
-                f"managed config key {key} holds a secret, which policy must not set. "
-                "Set its file-path form (a key ending _file or _path) instead"
-            )
+def _has_userinfo(text: str) -> bool:
+    """Return True when ``text`` is a URL with user info, ``scheme://user:password@host``."""
+    _, separator, rest = text.partition("://")
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    return bool(separator) and "@" in authority
 
 
 def _overlay(base: Any, top: Any) -> Any:

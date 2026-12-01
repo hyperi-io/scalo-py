@@ -83,6 +83,7 @@ Config, logger and health need no extra. Metrics and tracing need the `metrics` 
 | Deployment | [deployment/test-support.md](deployment/test-support.md) | e2e probes, skip helper, shared test services, `KindClusterGuard` |
 | API modules | [api/secrets.md](api/secrets.md) | OpenBao / Vault / AWS / GCP / Azure / Kubernetes Secret / file |
 | API modules | [api/http-client.md](api/http-client.md) | `HttpClient` + `AsyncHttpClient` with retries |
+| API modules | [api/crypto.md](api/crypto.md) | TLS profiles `strong`, `commercial` and `cnsa2`, and the `tls` cascade keys |
 | API modules | [api/concurrency.md](api/concurrency.md) | `run_blocking`, `Bulkhead`, `gather_with_timeouts` |
 | API modules | [api/directory-config.md](api/directory-config.md) | YAML directory store with optional git tracking |
 | API modules | [api/expression.md](api/expression.md) | [CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) via Rust/PyO3 (Python/Rust evaluation parity) |
