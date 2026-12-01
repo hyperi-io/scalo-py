@@ -75,7 +75,7 @@ Text is coloured when stderr is a TTY and not otherwise. `LOG_COLOR` (`true`/`fa
 ## Level and environment
 
 ```bash
-LOG_LEVEL=DEBUG              # DEBUG, INFO, WARNING, ERROR, CRITICAL
+LOG_LEVEL=DEBUG              # trace, debug, info, warn(ing), error, critical or fatal, or 1 (error) to 5 (trace), any case
 LOG_FORMAT=json              # json, text, auto (console, pretty, human mean text)
 LOG_COLOR=false              # true/false; NO_COLOR=1 also turns colour off
 LOG_ENQUEUE=0                # Sync sinks (default: fire-and-forget)

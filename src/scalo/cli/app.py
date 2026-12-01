@@ -107,11 +107,14 @@ class CommonArgs:
             return "DEBUG"
         if self.quiet:
             return "ERROR"
-        if self.log_level:
-            return self.log_level.upper()
+        from scalo.logger.logger import parse_level
+
+        from_flag = parse_level(self.log_level)
+        if from_flag:
+            return from_flag
         from_config = _config_section(config, "logging").get("level")
-        if isinstance(from_config, str) and from_config:
-            return from_config.upper()
+        if isinstance(from_config, str | int):
+            return parse_level(str(from_config)) or "INFO"
         return "INFO"
 
     def effective_log_format(self, config: Any | None = None) -> str:
@@ -556,21 +559,23 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
 
         # Auto-init metrics if available (metrics extra installed)
         try:
+            from scalo._env_compat import control_var
             from scalo.metrics import create_metrics
             from scalo.metrics.groups import AppMetrics, ResourceMetrics
 
-            ns = service_app.name.replace("-", "_")
+            # Plain dicts lose Dynaconf's case-insensitive lookup, and an env-set key arrives upper-cased.
+            metrics_section = {str(k).lower(): v for k, v in _config_section(config, "metrics").items()}
+            otel_section = {str(k).lower(): v for k, v in (metrics_section.get("opentelemetry") or {}).items()}
+            otel_section.setdefault("service_version", os.environ.get("SERVICE_VERSION") or info.version)
+            metrics_section["opentelemetry"] = otel_section
             # Backend knob, then the cascade, then opentelemetry. The OTel
             # backend is DUAL -- it pushes over OTLP and keeps serving /metrics
             # -- so defaulting to it costs a Prometheus-estate deployer nothing
             # and stops a service silently exporting nothing when the platform
             # has handed it a collector endpoint.
-            from scalo._env_compat import control_var
-
-            metrics_section = _config_section(config, "metrics")
             backend = control_var("METRICS_BACKEND") or metrics_section.get("backend") or "opentelemetry"
             _warn_on_unreachable_otlp_endpoint(backend)
-            metrics_manager = create_metrics(ns, backend=backend, backend_config=metrics_section)
+            metrics_manager = create_metrics(service_app.name, backend=backend, backend_config=metrics_section)
             # A second setup() gives the scrub layers their log_scrub_* metrics, because
             # create_metrics() logs and its lines must already go through the scrubber.
             # setup() swaps the sinks, so a failure part-way leaves none: it is reported on
@@ -584,7 +589,7 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
             ResourceMetrics(mgr=metrics_manager)
             service_app._metrics = metrics_manager
             service_app._app_metrics = app_metrics
-            logger.debug("metrics auto-initialised", namespace=ns)
+            logger.debug("metrics auto-initialised", service=service_app.name)
         except ImportError:
             service_app._metrics = None
             service_app._app_metrics = None

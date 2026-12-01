@@ -244,6 +244,36 @@ _LEVEL_NAME_TO_GATE = {
 }
 
 
+_LEVEL_ALIASES = {
+    "WARN": "WARNING",
+    "FATAL": "CRITICAL",
+    "1": "ERROR",
+    "2": "WARNING",
+    "3": "INFO",
+    "4": "DEBUG",
+    "5": "TRACE",
+}
+_LEVEL_NAMES = frozenset({"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"})
+
+
+def parse_level(name: str | None) -> str | None:
+    """Return the loguru level an operator's level name means, or None when it is blank.
+
+    Takes any case and surrounding spaces, ``warn`` and ``fatal``, and ``1`` (ERROR)
+    to ``5`` (TRACE), the names scalo-rs reads.
+
+    Raises:
+        ValueError: ``name`` is no level.
+    """
+    if name is None or not name.strip():
+        return None
+    key = name.strip().upper()
+    level = _LEVEL_ALIASES.get(key, key)
+    if level not in _LEVEL_NAMES:
+        raise ValueError(f"unknown log level {name!r}: use trace, debug, info, warn, error, critical or 1-5")
+    return level
+
+
 def _scrub_level_enabled(level_name: str, log_levels) -> bool:
     """Return True if scrubbing is enabled for this loguru level."""
     attr = _LEVEL_NAME_TO_GATE.get(level_name.upper(), "info")
@@ -897,7 +927,11 @@ def setup(
 
     # A caller-resolved level outranks the config it was resolved from: it has
     # already folded in --verbose/--quiet and the CLI flag.
-    resolved_level = level or config.get("level", "INFO")
+    if isinstance(level, int):
+        resolved_level = level
+    else:
+        from_config = config.get("level")
+        resolved_level = parse_level(level) or parse_level(None if from_config is None else str(from_config)) or "INFO"
 
     # Fire-and-forget mode by default -- sinks run on a background thread, so
     # logger.info() returns in ~us even with slow disk/network sinks. Override
@@ -1161,6 +1195,7 @@ __all__ = [
     "info",
     "log",
     "logger",
+    "parse_level",
     "setup",
     "strip_emojis",
     "success",

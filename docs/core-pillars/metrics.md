@@ -183,7 +183,11 @@ The resource has `service.name`, `service.version`,
 semconv key, sourced from scalo's env detection
 (`APP_ENV` / `ENVIRONMENT` / `ENV`), so telemetry is tagged with the
 tier without per-app wiring. `service.instance.id` is the first of
-`OTEL_RESOURCE_ATTRIBUTES`, `POD_NAME` and the hostname. Anything in
+`OTEL_RESOURCE_ATTRIBUTES`, `POD_NAME` and the hostname. `service.name` is
+`OTEL_SERVICE_NAME`, else the app's name as written, dashes kept.
+`service.version` is `opentelemetry.service_version`, else
+`SERVICE_VERSION`, and absent when neither is set. A `ServiceApp` fills
+`service_version` from its version info. Anything in
 `resource_attributes` is applied last and wins.
 
 `export_timeout_millis` is the per-attempt deadline. Without it an

@@ -258,6 +258,29 @@ class TestBackendComposition:
         assert attributes["deployment.environment.name"] == "canary"
 
     @pytest.mark.parametrize(
+        ("configured", "env", "expected"),
+        [
+            pytest.param("2.4.1", {"SERVICE_VERSION": "9.9.9"}, "2.4.1", id="config-wins"),
+            pytest.param(None, {"SERVICE_VERSION": "3.0.0"}, "3.0.0", id="env"),
+            pytest.param(None, {"SERVICE_VERSION": "  "}, None, id="blank-env-is-none"),
+            pytest.param(None, {}, None, id="none-not-a-made-up-1.0.0"),
+        ],
+    )
+    def test_service_version_is_config_then_env_else_absent(self, monkeypatch, otel_backend, configured, env, expected):
+        monkeypatch.delenv("SERVICE_VERSION", raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        otel = {"endpoint": ""} | ({"service_version": configured} if configured else {})
+        backend = otel_backend("versioned", {"opentelemetry": otel})
+        attributes = backend._provider._sdk_config.resource.attributes
+        assert attributes.get("service.version") == expected
+
+    def test_service_name_keeps_its_dashes(self, monkeypatch, otel_backend):
+        monkeypatch.delenv("OTEL_SERVICE_NAME", raising=False)
+        backend = otel_backend("orders-api", {"opentelemetry": {"endpoint": ""}})
+        assert backend._provider._sdk_config.resource.attributes["service.name"] == "orders-api"
+
+    @pytest.mark.parametrize(
         ("env", "expected"),
         [
             ({}, "host"),
