@@ -829,3 +829,40 @@ class TestOldOpenBaoSpellings:
         assert isinstance(provider, OpenBaoProvider)
         assert provider._config.address == "https://new:8200"
         assert "deprecated" not in caplog.text
+
+
+def _counter(metrics, name: str) -> float:
+    for line in metrics.get_metrics().decode().splitlines():
+        if line.startswith(f"{name} ") or line.startswith(f"{name}{{"):
+            return float(line.rsplit(" ", 1)[1])
+    return 0.0
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_secrets_counters_move_with_reads(tmp_path, mode):
+    """A first read misses and fetches, a second read hits the memory tier."""
+    import asyncio
+    import time
+
+    from scalo.metrics import create_metrics
+
+    metrics = create_metrics(f"secrets_{time.monotonic_ns()}", backend="prometheus", enable_auto_update=False)
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("v")
+    manager = SecretsManager(cache=CacheConfig(directory=str(tmp_path / "cache")), metrics=metrics)
+    for _ in range(2):
+        if mode == "sync":
+            manager.get_sync(str(secret_file))
+        else:
+            asyncio.run(manager.get(str(secret_file)))
+    assert _counter(metrics, "secrets_cache_misses_total") == 1
+    assert _counter(metrics, "secrets_fetch_total") == 1
+    assert _counter(metrics, "secrets_cache_hits_total") == 1
+
+
+def test_without_metrics_nothing_is_registered(tmp_path):
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("v")
+    manager = SecretsManager()
+    assert manager.get_sync(str(secret_file)).decode() == "v"
+    assert manager._metrics is None

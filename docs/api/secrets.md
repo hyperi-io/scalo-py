@@ -220,7 +220,7 @@ Every manager on a host shares the disk directory, so each entry is keyed by the
 
 The disk directory is `directory`, else `SECRETS_CACHE_DIR`, else `<user cache dir>/scalo/secrets`, the directory scalo-rs uses: `$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. For one release the cache also reads, and deletes from, the old default (`$XDG_CACHE_HOME/hs-secrets`, else `scalo/secrets-cache` under `~/.cache` or `%LOCALAPPDATA%`), and a new directory takes its `.salt`, so entries written there still serve.
 
-`scalo.metrics.groups.SecretsMetrics` registers `secrets_cache_hits_total`, `secrets_cache_misses_total` and `secrets_fetch_total`, the counters scalo-rs emits. `SecretsManager` does not record them yet.
+`scalo.metrics.groups.SecretsMetrics` registers `secrets_cache_hits_total`, `secrets_cache_misses_total` and `secrets_fetch_total`, the counters scalo-rs emits. Pass a metrics manager as `SecretsManager(metrics=...)` and it counts a read either cache tier serves, a read neither does, and each value fetched from a backend.
 
 `"enabled": False` turns off both tiers. Every read goes to the provider, nothing is held in memory or written to disk, there is no stale-grace fallback, and a provider failure raises. Use it where a secret rotates and a stale value is worse than an error.
 
