@@ -8,7 +8,7 @@
 
 """Canonical Python ``DeploymentContract`` used by golden + validate tests."""
 
-from __future__ import annotations
+from typing import Any
 
 from scalo.deployment import (
     DEFAULT_DISTRO_CODENAME,
@@ -52,3 +52,17 @@ def deps_with_repo(base_image: str, *, distro_codename: str = DEFAULT_DISTRO_COD
         )
     )
     return deps
+
+
+def memory_profile_json() -> dict[str, Any]:
+    """The profile JSON a ``bench-memory`` run writes, as scalo-rs's ``memory_profile.rs`` test builds it."""
+    return {
+        "min_bytes": 40 << 20,
+        "avg_bytes": 48 << 20,
+        "max_bytes": 64 << 20,
+        "load": {"records_per_second": 5000, "record_bytes": 1024, "sources": 1},
+        "warmup_seconds": 30,
+        "window_seconds": 120,
+        "samples": 120,
+        "reading": "cgroup-v2",
+    }

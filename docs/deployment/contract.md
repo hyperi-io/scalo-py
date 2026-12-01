@@ -51,6 +51,7 @@ from scalo.deployment import (
 | `writable_paths` | `list[WritablePath]` | `[]`, left out when empty | Directories the app writes, so the root filesystem stays read-only (v4) -- see [Writable paths, resources and security](#writable-paths-resources-and-security) |
 | `termination_grace_seconds` | `int` (0..2^32-1) | `45` | Seconds between SIGTERM and SIGKILL (v4) |
 | `resources` | `ResourcesContract` | empty, left out when empty | The app's requests and limits. Empty leaves the chart default (v4) |
+| `memory` | `MemoryProfile \| None` | `None`, left out when unset | Memory the service held under the standard load. Only `generate-artefacts --memory-profile` sets it -- see [Writable paths, resources and security](#writable-paths-resources-and-security) |
 | `security` | `SecurityContract` | uid/gid/fsGroup 1000, read-only root | Identity and capabilities the image runs with (v4) |
 | `singleton` | `bool` | `False` | Exactly one pod: nothing autoscales it, and a new pod starts only after the old one stops (v4) |
 | `service_account` | `ServiceAccount` | `OWN`, left out while `own` | `NONE` for an app that calls no Kubernetes API: the scalo-service chart creates no ServiceAccount and the pod names none (v4) |
@@ -236,6 +237,10 @@ A chart always adds a scratch `/tmp` beside the declared paths.
 
 Construction rejects what scalo-rs's `validate()` rejects here: a writable path name or path outside the rules above, a control character in a writable path's `path`, `size`, `size_limit` or `when`, two writable paths with one name or one mount path (a trailing `/` ignored), a persistent path with a blank `size`, a capability that is not an upper-case name, a `singleton` with KEDA on, a `hot_paths` entry that is not a dotted path of letters, digits, `_` and `-` segments or is listed twice, `hot_paths` with no `config_mount_path`, and KEDA on with nothing to scale on (see [keda.md](keda.md)).
 
+`memory` holds one `bench-memory` run: `min_bytes`, `avg_bytes` and `max_bytes`, the `load` it ran under, `warmup_seconds`, `window_seconds`, `samples`, and the `reading` each sample took (`cgroup-v2`, `cgroup-v1`, `proc-status`, `working-set` or `task-info`). A chart can take its memory request from `avg_bytes` and its limit from `max_bytes` plus headroom.
+
+The profile file is its only source. `generate-artefacts --memory-profile <file>` reads it in, and writes nothing when the app's `deployment_contract()` sets `memory` itself. scalo-rs's `bench-memory` writes the file, and scalo-py has none yet. Construction rejects a zero `min_bytes`, `window_seconds`, `samples` or `load` figure, and min, average and max bytes that do not rise in that order, as scalo-rs's `validate()` does.
+
 ## Dials
 
 A dial is a config setting an operator is expected to tune per deployment.
@@ -310,7 +315,7 @@ the one committed in the repo. The fields scalo-rs leaves out when unset are
 left out here as well: `unbound_listen_paths`, a port's `when`, `bound_from`,
 `public` and `app_protocol`, a secret group's `optional`, `writable_paths`
 and a writable path's `size_limit`, `persistent` and `when`, `resources` and
-its empty halves, `security.capabilities_add`, and `native_deps.distro`,
+its empty halves, `memory`, `security.capabilities_add`, and `native_deps.distro`,
 `unresolved_base_image` and `contradicted_base_image`.
 
 ## Building a contract from your `Config`

@@ -510,9 +510,15 @@ def _build_typer_app(service_app: ServiceApp) -> Any:
     @app.command(name="generate-artefacts")
     def generate_artefacts(
         output_dir: str = Option("ci", "--output-dir", "-o", help="Output directory for generated artefacts"),
+        memory_profile: str | None = Option(
+            None,
+            "--memory-profile",
+            help="A profile bench-memory wrote, put in the contract as its memory block. Without it the contract "
+            "has none",
+        ),
     ) -> None:
         """Generate deployment artefacts (contract JSON, container manifest, runtime Dockerfile) from contract."""
-        _handle_generate_artefacts(service_app, output_dir)
+        _handle_generate_artefacts(service_app, output_dir, memory_profile)
 
     # Let app register custom subcommands
     service_app.register_commands(app)
@@ -699,23 +705,62 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
         raise Exit(1) from exc
 
 
-def _handle_generate_artefacts(service_app: ServiceApp, output_dir: str) -> None:
+def _with_memory_profile(contract: Any, profile_path: str | None) -> Any:
+    """Return ``contract`` with its ``memory`` block read from the profile at ``profile_path``.
+
+    The profile file is the only source of the block, so a contract that sets
+    ``memory`` itself is rejected, as scalo-rs rejects it.
+
+    Raises:
+        typer.Exit: With code 1, after printing why, when the contract sets
+            ``memory`` or the file cannot be read as a profile.
+    """
+    from pydantic import ValidationError
+    from typer import Exit
+
+    from scalo.deployment import MemoryProfile
+
+    if contract.memory is not None:
+        print_error(
+            f"{contract.app_name}: the contract sets `memory` in code, so no artefacts were written -- the figures "
+            "come only from a `bench-memory` profile passed as --memory-profile"
+        )
+        raise Exit(1)
+    if profile_path is None:
+        return contract
+    try:
+        text = Path(profile_path).read_text(encoding="utf-8")
+    except OSError as exc:
+        print_error(f"--memory-profile {profile_path}: {exc}")
+        raise Exit(1) from exc
+    try:
+        profile = MemoryProfile.model_validate_json(text)
+    except ValidationError as exc:
+        print_error(f"--memory-profile {profile_path}: not a bench-memory profile: {exc}")
+        raise Exit(1) from exc
+    return contract.model_copy(update={"memory": profile})
+
+
+def _handle_generate_artefacts(service_app: ServiceApp, output_dir: str, memory_profile: str | None = None) -> None:
     """Handle the 'generate-artefacts' subcommand.
 
     Mirrors scalo-rs's ``generate_artefacts`` CLI command: writes
     ``deployment-contract.json``, ``container-manifest.json``,
     ``Dockerfile.runtime`` and ``.dockerignore`` into ``output_dir`` based on
-    the app's ``deployment_contract()`` return value.
+    the app's ``deployment_contract()`` return value. The profile at
+    ``memory_profile`` becomes the contract's ``memory`` block, and one with
+    no contract to carry it is rejected before anything is written.
     """
-    from pathlib import Path
-
     from typer import Exit
 
     contract = service_app.deployment_contract()
+    if contract is None and memory_profile is not None:
+        print_error(f"--memory-profile {memory_profile}: the app builds no deployment contract to carry it")
+        raise Exit(1)
     out = Path(output_dir)
-    out.mkdir(parents=True, exist_ok=True)
 
     if contract is None:
+        out.mkdir(parents=True, exist_ok=True)
         print_error(
             f"[warn] {type(service_app).__name__}.deployment_contract() returned None for "
             f"`{service_app.name}` -- no deployment artefacts emitted. Override the method "
@@ -734,6 +779,8 @@ def _handle_generate_artefacts(service_app: ServiceApp, output_dir: str) -> None
         print_error("deployment subsystem unavailable -- install with: pip install 'scalo[deployment]'")
         raise Exit(1) from exc
 
+    contract = _with_memory_profile(contract, memory_profile)
+    out.mkdir(parents=True, exist_ok=True)
     (out / "deployment-contract.json").write_text(contract.to_json(), encoding="utf-8", newline="\n")
     (out / "container-manifest.json").write_text(generate_container_manifest(contract), encoding="utf-8", newline="\n")
     (out / "Dockerfile.runtime").write_text(generate_runtime_stage(contract), encoding="utf-8", newline="\n")
