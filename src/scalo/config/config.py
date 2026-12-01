@@ -112,7 +112,7 @@ import sys
 import tempfile
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -283,10 +283,10 @@ class MountConfig:
 
     def __post_init__(self):
         """Convert string paths to Path objects."""
-        for field in ("config_dir", "secrets_dir", "data_dir", "temp_dir", "logs_dir", "cache_dir", "run_dir"):
-            value = getattr(self, field)
+        for name in ("config_dir", "secrets_dir", "data_dir", "temp_dir", "logs_dir", "cache_dir", "run_dir"):
+            value = getattr(self, name)
             if isinstance(value, str):
-                setattr(self, field, Path(value))
+                setattr(self, name, Path(value))
 
 
 def detect_helm_deployment() -> bool:
@@ -752,23 +752,66 @@ def config_files(config: Any = None) -> list[str]:
 settings = _cascade(ENV_PREFIX, FileLayer(tuple(settings_files), local_siblings=True), EnvLayer(ENV_PREFIX))
 
 
+@dataclass(slots=True)
+class _DotenvLayer:
+    """What the .env layer has done to os.environ, held process-wide as os.environ is.
+
+    Attributes:
+        added: Each variable the layer added, and the value it set.
+        off: A named config file turned the layer off, so ./.env and ~/.env stay unread.
+    """
+
+    added: dict[str, str] = field(default_factory=dict)
+    off: bool = False
+
+
+_DOTENV = _DotenvLayer()
+
+
 def _load_dotenv_layer(cascade: bool = False, dotenv_files: list[str] | None = None) -> None:
     """Load layer 3 into os.environ, beneath every variable already set.
 
     Called from get_config() and ServiceApp.cli(), never at import, so a
     process that only imports scalo keeps the environment it started with.
     The DOTENV_CASCADE flag adds ~/.env exactly as ``cascade=True`` does.
+    Once a named config file has turned the layer off, only ``dotenv_files``
+    loads.
 
     Args:
         cascade: Put ~/.env beneath ./.env.
         dotenv_files: Files to load instead of the defaults, lowest priority first.
     """
+    if _DOTENV.off and not dotenv_files:
+        return
     before = dict(os.environ)
     if not dotenv_files:
         dotenv_files = _default_dotenv_files(cascade or control_flag("DOTENV_CASCADE"))
     _load_dotenv_cascade(dotenv_files)
+    _DOTENV.added.update((name, value) for name, value in os.environ.items() if name not in before)
     # Dynaconf snapshots the environment on first access, so a settings object already read would miss the load.
     if settings.configured and dict(os.environ) != before:
+        settings.reload()
+
+
+def _set_by_dotenv(name: str) -> bool:
+    """Return True when the variable ``name`` still holds the value the .env layer gave it."""
+    value = _DOTENV.added.get(name)
+    return value is not None and os.environ.get(name) == value
+
+
+def _turn_off_dotenv_layer() -> None:
+    """Take each variable the .env layer added back out of os.environ, and load no more.
+
+    A variable whose value has changed since it loaded is kept. ``ServiceApp`` calls
+    this when a config file is named, before it parses the flags, so neither the
+    flags nor a later ``get_config()`` read ``.env``.
+    """
+    removed = [name for name, value in _DOTENV.added.items() if os.environ.get(name) == value]
+    for name in removed:
+        del os.environ[name]
+    _DOTENV.added.clear()
+    _DOTENV.off = True
+    if removed and settings.configured:
         settings.reload()
 
 
@@ -872,8 +915,9 @@ def get_config(
                     Set False for security-sensitive contexts
         merge_existing: Read the defaults, settings and settings.{env} files
                        the standard locations hold (default: True), found
-                       after the .env load so its APP_ENV counts.
-                       Set False to use only additional_files
+                       after the .env load so its APP_ENV counts, and the
+                       <name>.local.<ext> beside each file read.
+                       Set False to read additional_files alone
         dotenv_cascade: Enable .env cascade loading (default: False, or the
                        DOTENV_CASCADE flag). When on, loads ~/.env then ./.env
                        (home as base, project as overlay). Implies load_dotenv=True.
@@ -951,7 +995,7 @@ def get_config(
             else:
                 _debug_log(f"[WARN] Config file not found: {path}")
 
-    files = FileLayer(tuple(config_files), local_siblings=True)
+    files = FileLayer(tuple(config_files), local_siblings=merge_existing)
     env = EnvLayer(prefix or "", dict(env_map or {}), env_raw, env_empty_as_unset)
     return _cascade(prefix, files, env, managed, merge_enabled=True)
 

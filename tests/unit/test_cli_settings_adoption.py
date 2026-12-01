@@ -119,6 +119,108 @@ def test_bare_env_keys_no_longer_reach_an_app_with_a_prefix(monkeypatch):
     assert {key: seen[key] for key in DEFAULTS} == DEFAULTS
 
 
+class _WholeConfigApp(ServiceApp):
+    """Records which layer each key came from while running."""
+
+    name = "whole-config-app"
+    env_prefix = PREFIX
+    serve_observability = False
+
+    def version_info(self) -> VersionInfo:
+        return VersionInfo(self.name, "0.1.0")
+
+    def run_service(self, config) -> None:
+        import os
+
+        self.seen = {key: config.get(key) for key in ("named", "base", "envfile", "defaults", "dotenv", "env")}
+        self.seen["dotenv_in_environ"] = os.environ.get("WHOLE_CONFIG_DOTENV_PROBE")
+        args = self._common_args
+        self.seen["flags"] = (
+            args.effective_log_level(config),
+            args.effective_log_format(config),
+            args.effective_metrics_addr(config),
+        )
+
+
+_EVERY_LAYER = {
+    "named": None,
+    "base": "settings",
+    "envfile": "development",
+    "defaults": "defaults",
+    "dotenv": "dotenv",
+    "env": "env",
+    "dotenv_in_environ": "loaded",
+    "flags": ("DEBUG", "text", "127.0.0.1:7002"),
+}
+_NAMED_ONLY = {**_EVERY_LAYER, "named": "named", "base": None, "envfile": None, "defaults": None, "dotenv": None}
+_NAMED_ONLY["dotenv_in_environ"] = None
+_NAMED_ONLY["flags"] = ("WARNING", "json", "127.0.0.1:7001")
+_NAMED_FILE = "named: named\nlogger: {level: warning, format: json}\nmetrics: {address: '127.0.0.1:7001'}\n"
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "dotenv", "expected"),
+    [
+        pytest.param(["run"], {}, "", _EVERY_LAYER, id="no-file-reads-every-layer"),
+        pytest.param(["run", "--config", "named.yaml"], {}, "", _NAMED_ONLY, id="flag"),
+        pytest.param(["run", "--config=named.yaml"], {}, "", _NAMED_ONLY, id="flag-with-equals"),
+        pytest.param(
+            ["run", "-vcnamed.yaml"],
+            {},
+            "",
+            {**_NAMED_ONLY, "flags": ("DEBUG", "json", "127.0.0.1:7001")},
+            id="short-flags",
+        ),
+        pytest.param(["run"], {f"{PREFIX}_CONFIG": "named.yaml"}, "", _NAMED_ONLY, id="prefixed-env"),
+        pytest.param(["run"], {"CLI_CONFIG": "named.yaml"}, "", _NAMED_ONLY, id="cli-config-env"),
+        pytest.param(
+            ["run", "--config", "named.yaml"],
+            {"LOG_LEVEL": "error", "LOG_FORMAT": "text", "METRICS_ADDR": "127.0.0.1:7004"},
+            "",
+            {**_NAMED_ONLY, "flags": ("ERROR", "text", "127.0.0.1:7004")},
+            id="real-env-beats-the-file",
+        ),
+        pytest.param(
+            ["run", "--config", "named.yaml", "--log-level", "critical", "--metrics-addr", "127.0.0.1:7003"],
+            {},
+            "",
+            {**_NAMED_ONLY, "flags": ("CRITICAL", "json", "127.0.0.1:7003")},
+            id="flags-beat-the-file",
+        ),
+        pytest.param(
+            ["run"], {}, f"{PREFIX}_CONFIG=named.yaml\nCLI_CONFIG=named.yaml\n", _EVERY_LAYER, id="dotenv-names-no-file"
+        ),
+    ],
+)
+def test_a_named_config_file_is_the_whole_config(tmp_path, monkeypatch, argv, env, dotenv, expected):
+    """Standard locations, settings.{env}.yaml and .env are off once a file is named. Flags and env vars still apply."""
+    (tmp_path / "defaults.yaml").write_text("defaults: defaults\nbase: defaults\n", encoding="utf-8")
+    (tmp_path / "settings.yaml").write_text("base: settings\n", encoding="utf-8")
+    (tmp_path / "settings.development.yaml").write_text("envfile: development\n", encoding="utf-8")
+    (tmp_path / "named.yaml").write_text(_NAMED_FILE, encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        f"{PREFIX}_DOTENV=dotenv\nWHOLE_CONFIG_DOTENV_PROBE=loaded\n"
+        f"LOG_LEVEL=debug\nLOG_FORMAT=text\nMETRICS_ADDR=127.0.0.1:7002\n{dotenv}",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    cleared = ("APP_ENV", "ENVIRONMENT", "ENV", "CLI_CONFIG", f"{PREFIX}_CONFIG", f"{PREFIX}_DOTENV")
+    for name in (*cleared, "WHOLE_CONFIG_DOTENV_PROBE", "LOG_LEVEL", "LOG_FORMAT", "METRICS_ADDR"):
+        # Set first, so monkeypatch also removes a value the .env load leaves.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    monkeypatch.setenv(f"{PREFIX}_ENV", "env")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    app = _WholeConfigApp()
+
+    with pytest.raises(SystemExit) as exc:
+        app.cli(argv)
+
+    assert exc.value.code in (0, None)
+    assert app.seen == expected
+
+
 def test_adopt_config_keeps_the_identity_of_settings():
     before = settings
     adopted = adopt_config(get_config(env_prefix=PREFIX, load_dotenv=False))

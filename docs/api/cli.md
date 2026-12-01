@@ -93,7 +93,7 @@ Standard flags on `run`. `config-check` takes the same set without `--log-format
 
 | Flag | Env var | Default | Purpose |
 |------|---------|---------|---------|
-| `--config`, `-c` | `<PREFIX>_CONFIG`, else `CLI_CONFIG` | none | Path to an extra config file added to the cascade. A relative path is read from the working directory, and a missing or unreadable file stops `run` and `config-check` with exit 1 |
+| `--config`, `-c` | `<PREFIX>_CONFIG`, else `CLI_CONFIG` | none | Path to the config file, read as the whole config in place of the standard locations and `.env`. A relative path is read from the working directory, and a missing or unreadable file stops `run` and `config-check` with exit 1 |
 | `--log-level`, `-l` | `LOG_LEVEL` | config, else `info` | Log level |
 | `--log-format` | `LOG_FORMAT` | config, else `auto` | `json`, `text` or `auto` (JSON unless stderr is a TTY), see [logging.md](../core-pillars/logging.md#format-selection) |
 | `--metrics-addr` | `METRICS_ADDR` | `metrics.address`, else `0.0.0.0:9090` | Bind address for `/metrics`, `/livez` and `/readyz`. An IPv6 literal goes in brackets, and `[::]:9090` answers IPv4 as well where the kernel allows dual-stack |
