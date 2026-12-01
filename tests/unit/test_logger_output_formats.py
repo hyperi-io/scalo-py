@@ -28,7 +28,7 @@ from scalo.logger.logger import (
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 PROBE_FIELDS = 'stderr="openssl: bad key" sigma_id=abc123'
-JSON_KEYS = {"timestamp", "level", "target", "function", "line_number", "message", "fields"}
+JSON_KEYS = {"timestamp", "level", "fields", "target", "filename", "line_number"}
 
 
 class _Connection:
@@ -85,11 +85,10 @@ def test_auto_on_a_pipe_writes_one_flat_json_object_with_fields(monkeypatch):
 
     record = _only_json(stream)
     assert set(record) == JSON_KEYS
-    assert record["fields"] == {"stderr": "openssl: bad key", "sigma_id": "abc123"}
-    assert record["level"] == "WARNING"
-    assert record["message"] == "probe line"
+    assert record["fields"] == {"message": "probe line", "stderr": "openssl: bad key", "sigma_id": "abc123"}
+    assert record["level"] == "WARN"
     assert record["target"] == __name__
-    assert record["function"] == "_probe"
+    assert record["filename"] == __file__
     assert isinstance(record["line_number"], int)
     assert record["timestamp"].endswith("Z")
     assert "\x1b" not in stream.getvalue()
@@ -105,12 +104,12 @@ def test_auto_on_a_tty_writes_coloured_text_with_fields(monkeypatch):
 
 
 @pytest.mark.parametrize("tty", [False, True])
-def test_json_record_has_empty_fields_object_when_none_are_given(monkeypatch, tty):
+def test_json_fields_hold_only_the_message_when_none_are_given(monkeypatch, tty):
     stream = _setup(monkeypatch, tty=tty, log_format="json")
     logger.info("bare")
 
     record = _only_json(stream)
-    assert record["fields"] == {}
+    assert record["fields"] == {"message": "bare"}
     assert "exception" not in record
 
 
@@ -193,7 +192,7 @@ def test_unrecognised_format_falls_back_to_auto_and_says_which(monkeypatch):
 
     lines = [json.loads(line) for line in stream.getvalue().splitlines()]
     assert len(lines) == 2
-    assert lines[0]["message"] == "Unrecognised log format, using auto"
+    assert lines[0]["fields"]["message"] == "Unrecognised log format, using auto"
     assert lines[0]["fields"]["log_format"] == "logfmt"
     assert lines[1]["fields"]["sigma_id"] == "abc123"
 
@@ -330,9 +329,9 @@ def test_json_exception_stays_on_one_line_with_the_traceback(monkeypatch):
         logger.exception("failed", job="j1")
 
     record = _only_json(stream)
-    assert record["fields"] == {"job": "j1"}
-    assert "Traceback" in record["exception"]
-    assert "ValueError: boom" in record["exception"]
+    assert record["fields"]["job"] == "j1"
+    assert "Traceback" in record["fields"]["exception"]
+    assert "ValueError: boom" in record["fields"]["exception"]
 
 
 def test_enqueued_json_keeps_fields_across_the_writer_thread(monkeypatch):
@@ -341,7 +340,7 @@ def test_enqueued_json_keeps_fields_across_the_writer_thread(monkeypatch):
     _probe()
     logger.complete()
 
-    assert _only_json(stream)["fields"] == {"stderr": "openssl: bad key", "sigma_id": "abc123"}
+    assert _only_json(stream)["fields"] == {"message": "probe line", "stderr": "openssl: bad key", "sigma_id": "abc123"}
 
 
 def test_non_json_values_are_rendered_as_json_types_or_strings(monkeypatch):

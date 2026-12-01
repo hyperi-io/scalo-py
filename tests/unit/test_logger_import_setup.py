@@ -57,7 +57,7 @@ def _logged_line(tmp_path, **env: str) -> str:
 
 def _from_scalos_sink(line: str) -> bool:
     try:
-        return json.loads(line).get("message") == _MARKER
+        return json.loads(line).get("fields", {}).get("message") == _MARKER
     except ValueError:
         return False
 

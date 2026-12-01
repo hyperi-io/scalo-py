@@ -1,0 +1,172 @@
+#  Project:   scalo
+#  File:      tests/unit/test_logger_json_line.py
+#  Purpose:   The JSON log line is scalo-rs's, byte for byte, spans included
+#  Language:  Python
+#
+#  License:   Apache-2.0
+#  Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""scalo-py prints scalo-rs's JSON log line, pinned by tests/fixtures/json_log_line_parity.json."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
+from loguru import logger
+
+from scalo.logger.logger import _pod_fields, setup, span
+
+LOGGER_MODULE = sys.modules["scalo.logger.logger"]
+FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "json_log_line_parity.json").read_text("utf-8"))
+
+# The fixture's tracing level names, as loguru names them.
+_LOGURU_LEVEL = {"WARN": "WARNING"}
+
+
+@pytest.fixture(autouse=True)
+def _isolate(monkeypatch):
+    for name in LOGGER_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOG_ENQUEUE", "0")
+    with preserved_stdlib_logging():
+        yield
+        logger.remove()
+
+
+def _setup(monkeypatch, **kwargs) -> StreamDouble:
+    stream = StreamDouble(False)
+    monkeypatch.setattr(sys, "stderr", stream)
+    setup(log_format="json", level="TRACE", otel_tracing=False, intercept_stdlib=False, **kwargs)
+    return stream
+
+
+def _lines(stream: StreamDouble) -> list[dict]:
+    logger.complete()
+    return [json.loads(line) for line in stream.getvalue().splitlines()]
+
+
+def test_the_line_is_scalo_rs_line_byte_for_byte(monkeypatch):
+    stream = _setup(monkeypatch, service_name=FIXTURE["service"], service_version=FIXTURE["version"])
+    event, outer = FIXTURE["event"], FIXTURE["span"]
+    at_target = logger.patch(lambda record: record.update(name=event["target"]))
+    level = _LOGURU_LEVEL.get(event["level"], event["level"])
+
+    with span(outer["name"], **outer["fields"]):
+        line_number = sys._getframe().f_lineno + 1
+        at_target.log(level, event["message"], **event["fields"])
+
+    logger.complete()
+    (line,) = stream.getvalue().splitlines()
+    expected = (
+        FIXTURE["line"]
+        .replace("{timestamp}", json.loads(line)["timestamp"])
+        .replace("{filename}", json.dumps(__file__)[1:-1])
+        .replace("{line_number}", str(line_number))
+    )
+    pod = "".join(f',"{key}":{json.dumps(value)}' for key, value in _pod_fields().items())
+    assert line == f"{expected[:-1]}{pod}}}"
+    assert json.loads(line)["timestamp"].endswith("Z")
+
+
+def test_each_loguru_level_prints_under_tracing_name(monkeypatch):
+    stream = _setup(monkeypatch)
+    for level in ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"):
+        logger.log(level, level)
+
+    printed = {line["fields"]["message"]: line["level"] for line in _lines(stream)}
+    assert [printed[name] for name in ("TRACE", "DEBUG", "INFO", "WARNING", "ERROR")] == FIXTURE["levels"]
+    assert printed["SUCCESS"] == "INFO"
+    assert printed["CRITICAL"] == "ERROR"
+
+
+@pytest.mark.parametrize("enqueue", ["0", "1"], ids=["direct", "enqueued"])
+def test_nested_spans_print_innermost_and_every_open_span(monkeypatch, enqueue):
+    monkeypatch.setenv("LOG_ENQUEUE", enqueue)
+    stream = _setup(monkeypatch)
+
+    logger.info("before")
+    with span("request", request_id="r-1"), span("batch", batch_id="b-7", password="hunter2"):
+        logger.info("inside")
+    logger.info("after")
+
+    before, inside, after = _lines(stream)
+    batch = {"batch_id": "b-7", "password": "[CREDENTIAL_FIELD_REDACTED]", "name": "batch"}
+    assert inside["span"] == batch
+    assert inside["spans"] == [{"request_id": "r-1", "name": "request"}, batch]
+    assert not {"span", "spans"} & set(before)
+    assert not {"span", "spans"} & set(after)
+    assert "hunter2" not in json.dumps(inside)
+
+
+def test_no_service_and_no_pod_leaves_the_root_keys_out(monkeypatch):
+    for name in ("POD_NAME", "POD_NAMESPACE", "NODE_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(LOGGER_MODULE, "_pod_fields", dict)
+    stream = _setup(monkeypatch)
+
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        logger.exception("failed")
+
+    (line,) = _lines(stream)
+    assert list(line) == ["timestamp", "level", "fields", "target", "filename", "line_number"]
+    assert list(line["fields"]) == ["message", "exception"]
+    assert "ValueError: boom" in line["fields"]["exception"]
+
+
+@pytest.mark.parametrize(
+    ("env", "container", "namespace_file", "expected"),
+    [
+        pytest.param(
+            {"POD_NAME": "p", "POD_NAMESPACE": "ns", "NODE_NAME": "n"},
+            True,
+            None,
+            {"pod_name": "p", "namespace": "ns", "node_name": "n"},
+            id="all-set",
+        ),
+        pytest.param({"HOSTNAME": "h"}, True, "from-sa\n", {"pod_name": "h", "namespace": "from-sa"}, id="container"),
+        pytest.param({"HOSTNAME": "h"}, False, None, {}, id="bare-metal-ignores-hostname"),
+        pytest.param({"POD_NAME": ""}, False, None, {"pod_name": ""}, id="empty-is-still-set"),
+    ],
+)
+def test_pod_keys_follow_scalo_rs_runtime_context(monkeypatch, tmp_path, env, container, namespace_file, expected):
+    module = LOGGER_MODULE
+
+    for name in ("POD_NAME", "POD_NAMESPACE", "NODE_NAME", "HOSTNAME"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr("scalo.config.config.detect_environment", lambda: "kubernetes" if container else "bare_metal")
+    sa_file = tmp_path / "namespace"
+    if namespace_file is not None:
+        sa_file.write_text(namespace_file, "utf-8")
+    monkeypatch.setattr(module, "_SERVICE_ACCOUNT_NAMESPACE", str(sa_file))
+    assert module._pod_fields() == expected
+
+
+def test_a_span_opens_an_otel_span_with_its_fields_masked(monkeypatch):
+    pytest.importorskip("opentelemetry.sdk")
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
+
+    with span("batch", batch_id="b-7", password="hunter2", rows=[1, 2], count=3):
+        pass
+
+    (finished,) = exporter.get_finished_spans()
+    assert finished.name == "batch"
+    assert dict(finished.attributes or {}) == {
+        "batch_id": "b-7",
+        "password": "[CREDENTIAL_FIELD_REDACTED]",
+        "rows": "[1, 2]",
+        "count": 3,
+    }
