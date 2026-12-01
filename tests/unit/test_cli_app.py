@@ -118,9 +118,46 @@ class TestCommonArgs:
         # explicit flag, and would outrank the config cascade permanently.
         assert args.log_level is None
         assert args.log_format is None
-        assert args.metrics_addr == "0.0.0.0:9090"
+        assert args.metrics_addr is None
+        assert args.effective_metrics_addr() == "0.0.0.0:9090"
         assert args.verbose is False
         assert args.quiet is False
+
+    @pytest.mark.parametrize(
+        ("flag", "config", "expected"),
+        [
+            pytest.param("127.0.0.1:1", {"metrics": {"address": "127.0.0.1:2"}}, "127.0.0.1:1", id="flag-wins"),
+            pytest.param(None, {"metrics": {"address": "127.0.0.1:2"}}, "127.0.0.1:2", id="config"),
+            pytest.param("  ", {"metrics": {"address": "127.0.0.1:2"}}, "127.0.0.1:2", id="blank-flag-is-unset"),
+            pytest.param(None, {"metrics": {"address": " "}}, "0.0.0.0:9090", id="blank-config-is-unset"),
+            pytest.param(None, {}, "0.0.0.0:9090", id="default"),
+        ],
+    )
+    def test_effective_metrics_addr(self, flag, config, expected):
+        assert CommonArgs(metrics_addr=flag).effective_metrics_addr(_settings(config)) == expected
+
+    @pytest.mark.parametrize(
+        ("flag", "env", "expected"),
+        [
+            pytest.param("/flag.yaml", {"APP_CONFIG": "/p.yaml", "CLI_CONFIG": "/c.yaml"}, "/flag.yaml", id="flag"),
+            pytest.param(None, {"APP_CONFIG": "/p.yaml", "CLI_CONFIG": "/c.yaml"}, "/p.yaml", id="prefixed"),
+            pytest.param(None, {"CLI_CONFIG": "/c.yaml"}, "/c.yaml", id="cli-config-fallback"),
+            pytest.param(None, {"APP_CONFIG": " ", "CLI_CONFIG": "/c.yaml"}, "/c.yaml", id="blank-prefixed"),
+            pytest.param(None, {"OTHER_CONFIG": "/o.yaml"}, None, id="other-prefix"),
+            pytest.param(None, {}, None, id="none"),
+        ],
+    )
+    def test_config_path(self, monkeypatch, flag, env, expected):
+        for name in ("APP_CONFIG", "CLI_CONFIG", "OTHER_CONFIG"):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        assert CommonArgs(config=flag).config_path("APP") == expected
+
+    def test_config_path_without_a_prefix_reads_cli_config(self, monkeypatch):
+        monkeypatch.setenv("CLI_CONFIG", "/c.yaml")
+        monkeypatch.setenv("_CONFIG", "/odd.yaml")
+        assert CommonArgs().config_path("") == "/c.yaml"
 
     def test_unset_level_resolves_to_info(self):
         assert CommonArgs().effective_log_level() == "INFO"
@@ -524,6 +561,17 @@ class TestServiceApp:
         assert result.exit_code == 0
         assert "127.0.0.1:19099" in result.output
         assert "0.0.0.0:9090" not in result.output
+
+    def test_config_check_reads_the_prefixed_config_file_and_its_metrics_address(self, monkeypatch, tmp_path):
+        config_file = tmp_path / "service.yaml"
+        config_file.write_text("metrics:\n  address: 127.0.0.1:19096\n")
+        for name in ("METRICS_ADDR", "CLI_CONFIG"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("TEST_SYNC_CONFIG", str(config_file))
+        result = runner.invoke(_build_typer_app(_SyncApp()), ["config-check"])
+        assert result.exit_code == 0
+        assert str(config_file) in result.output
+        assert "127.0.0.1:19096" in result.output
 
     def test_config_check_reads_metrics_addr_from_the_env(self, monkeypatch):
         monkeypatch.setenv("METRICS_ADDR", "127.0.0.1:19098")

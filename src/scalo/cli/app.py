@@ -52,7 +52,10 @@ from .version_info import VersionInfo
 if TYPE_CHECKING:
     from scalo.config.managed import ManagedSource
 
+DEFAULT_METRICS_ADDR = "0.0.0.0:9090"
+
 __all__ = [
+    "DEFAULT_METRICS_ADDR",
     "CommonArgs",
     "ServiceApp",
     "run_app",
@@ -82,8 +85,8 @@ class CommonArgs:
     log_format: str | None = None
     """Log output format (json, text, auto; console, pretty and human mean text). ``None`` = not specified."""
 
-    metrics_addr: str = "0.0.0.0:9090"
-    """Metrics server bind address."""
+    metrics_addr: str | None = None
+    """Metrics server bind address from ``--metrics-addr`` or ``METRICS_ADDR``. ``None`` defers to config."""
 
     verbose: bool = False
     """Enable verbose output (sets log level to debug)."""
@@ -116,6 +119,29 @@ class CommonArgs:
         if isinstance(from_config, str | int):
             return parse_level(str(from_config)) or "INFO"
         return "INFO"
+
+    def effective_metrics_addr(self, config: Any | None = None) -> str:
+        """Resolve the metrics bind address: the flag or ``METRICS_ADDR``, then ``metrics.address``, then the default."""
+        if self.metrics_addr and self.metrics_addr.strip():
+            return self.metrics_addr.strip()
+        from_config = _config_section(config, "metrics").get("address")
+        if isinstance(from_config, str) and from_config.strip():
+            return from_config.strip()
+        return DEFAULT_METRICS_ADDR
+
+    def config_path(self, env_prefix: str) -> str | None:
+        """Return the config file a service with ``env_prefix`` reads.
+
+        ``--config``, else ``<PREFIX>_CONFIG``, else ``CLI_CONFIG``, each when set and not blank.
+        """
+        if self.config:
+            return self.config
+        names = [f"{env_prefix}_CONFIG"] if env_prefix else []
+        for name in [*names, "CLI_CONFIG"]:
+            value = os.environ.get(name, "").strip()
+            if value:
+                return value
+        return None
 
     def effective_log_format(self, config: Any | None = None) -> str:
         """Resolve the effective log format, same precedence as the level.
@@ -209,6 +235,7 @@ class CommonArgs:
             ConfigError: If configuration cannot be loaded, or ``--config``
                 names a file that is missing or unreadable.
         """
+        self.config = self.config_path(env_prefix)
         additional_files = [_named_config_file(self.config)] if self.config else None
         try:
             from scalo._env_compat import set_env_prefix
@@ -404,7 +431,7 @@ class ServiceApp(ABC):
 
         Loads ./.env (and ~/.env under ``DOTENV_CASCADE``) before parsing, so
         the env-backed flags -- ``LOG_LEVEL``, ``LOG_FORMAT``, ``METRICS_ADDR``,
-        ``CLI_CONFIG`` -- read it the same way they read the environment.
+        ``CLI_CONFIG`` and ``<PREFIX>_CONFIG`` -- read it the same way they read the environment.
 
         Args:
             args: CLI arguments (defaults to sys.argv). Pass explicitly for testing.
@@ -442,7 +469,9 @@ def _build_typer_app(service_app: ServiceApp) -> Any:
     # Standard subcommands
     @app.command()
     def run(
-        config: str | None = Option(None, "--config", "-c", help="Path to configuration file", envvar="CLI_CONFIG"),
+        config: str | None = Option(
+            None, "--config", "-c", help="Path to configuration file [env: <PREFIX>_CONFIG, else CLI_CONFIG]"
+        ),
         # No defaults here: Typer cannot tell a default apart from an explicit
         # flag, so one would outrank the config cascade permanently.
         log_level: str | None = Option(
@@ -458,8 +487,11 @@ def _build_typer_app(service_app: ServiceApp) -> Any:
             help="Log format: json, text, or auto (JSON unless stderr is a TTY) [default: config, else auto]",
             envvar="LOG_FORMAT",
         ),
-        metrics_addr: str = Option(
-            "0.0.0.0:9090", "--metrics-addr", help="Metrics server bind address", envvar="METRICS_ADDR"
+        metrics_addr: str | None = Option(
+            None,
+            "--metrics-addr",
+            help=f"Metrics server bind address [default: metrics.address, else {DEFAULT_METRICS_ADDR}]",
+            envvar="METRICS_ADDR",
         ),
         verbose: bool = Option(False, "--verbose", "-v", help="Enable debug logging"),
         quiet: bool = Option(False, "--quiet", "-q", help="Suppress non-error output"),
@@ -488,13 +520,18 @@ def _build_typer_app(service_app: ServiceApp) -> Any:
 
     @app.command(name="config-check")
     def config_check(
-        config: str | None = Option(None, "--config", "-c", help="Path to configuration file", envvar="CLI_CONFIG"),
+        config: str | None = Option(
+            None, "--config", "-c", help="Path to configuration file [env: <PREFIX>_CONFIG, else CLI_CONFIG]"
+        ),
         log_level: str | None = Option(None, "--log-level", "-l", help="Log level", envvar="LOG_LEVEL"),
         # Same option as `run` carries, because this command REPORTS the address.
         # Without it the summary printed the dataclass default whatever the
         # operator had set.
-        metrics_addr: str = Option(
-            "0.0.0.0:9090", "--metrics-addr", help="Metrics server bind address", envvar="METRICS_ADDR"
+        metrics_addr: str | None = Option(
+            None,
+            "--metrics-addr",
+            help=f"Metrics server bind address [default: metrics.address, else {DEFAULT_METRICS_ADDR}]",
+            envvar="METRICS_ADDR",
         ),
         verbose: bool = Option(False, "--verbose", "-v", help="Enable debug logging"),
         quiet: bool = Option(False, "--quiet", "-q", help="Suppress non-error output"),
@@ -609,11 +646,13 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
         if service_app.serve_observability:
             from scalo.health import serve_observability as _serve_observability
 
+            metrics_addr = args.effective_metrics_addr(config)
+
             try:
                 service_app._observability = _serve_observability(
                     health=service_app.health(),
                     metrics=service_app._metrics,
-                    addr=args.metrics_addr,
+                    addr=metrics_addr,
                 )
             except OSError as exc:
                 # Still fatal; only the message changes. The address and the knob
@@ -621,14 +660,14 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
                 # under the app's env prefix.
                 reason = exc.strerror or str(exc)
                 raise ServiceError(
-                    f"cannot serve observability on {args.metrics_addr}: {reason}. "
-                    f"Move it with --metrics-addr or METRICS_ADDR, or set "
+                    f"cannot serve observability on {metrics_addr}: {reason}. "
+                    f"Move it with --metrics-addr, METRICS_ADDR or metrics.address, or set "
                     f"serve_observability = False on the app."
                 ) from exc
             bound = service_app._observability.bound_address
             logger.info(
                 "observability listening",
-                addr=f"{bound[0]}:{bound[1]}" if bound else args.metrics_addr,
+                addr=f"{bound[0]}:{bound[1]}" if bound else metrics_addr,
                 paths="/metrics /livez /readyz",
             )
 
@@ -700,7 +739,7 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
             _print_kv("config", config_path)
             _print_kv("log_level", args.effective_log_level(config))
             _print_kv("log_format", args.effective_log_format(config))
-            _print_kv("metrics_addr", args.metrics_addr)
+            _print_kv("metrics_addr", args.effective_metrics_addr(config))
 
     except CliError as exc:
         print_error(_scrubbed(f"configuration invalid: {exc}"))

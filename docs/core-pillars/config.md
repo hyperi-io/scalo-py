@@ -46,7 +46,7 @@ A reload does not re-read `.env`, whose values went into `os.environ` when it lo
 
 ### When `.env` loads
 
-Importing scalo reads no `.env` and never writes `os.environ`. Layer 3 loads when the app asks: `get_config()` (default `load_dotenv=True`) or `ServiceApp.cli()`, which loads before parsing so `LOG_LEVEL`, `LOG_FORMAT`, `METRICS_ADDR` and `CLI_CONFIG` see it.
+Importing scalo reads no `.env` and never writes `os.environ`. Layer 3 loads when the app asks: `get_config()` (default `load_dotenv=True`) or `ServiceApp.cli()`, which loads before parsing so `LOG_LEVEL`, `LOG_FORMAT`, `METRICS_ADDR`, `<PREFIX>_CONFIG` and `CLI_CONFIG` see it.
 
 Loaded values go into `os.environ` beneath every variable exported before it, and `settings` reloads if something read it first. An app that reads `settings` alone calls `get_config()` once at startup. `get_config(load_dotenv=False)` skips the layer.
 
@@ -143,7 +143,7 @@ These bypass the cascade and change scalo-py's behaviour. Most are read as `<PRE
 | `METRIC_PREFIX` | Prefix on scalo's built-in metrics | bare (no prefix) |
 | `METRICS_BACKEND` | `opentelemetry` or `prometheus` | `opentelemetry` |
 
-The CLI's flag envs are read bare whatever the prefix, the same names scalo-rs reads: `LOG_LEVEL` (`--log-level`), `LOG_FORMAT` (`--log-format`), `METRICS_ADDR` (`--metrics-addr`) and `CLI_CONFIG` (`--config`). With `ENV_PREFIX=MYAPP`, `MYAPP_LOG_LEVEL` does nothing. Below the flag, the level comes from the cascade key `logging.level`.
+The CLI's flag envs are read bare whatever the prefix, the same names scalo-rs reads: `LOG_LEVEL` (`--log-level`), `LOG_FORMAT` (`--log-format`) and `METRICS_ADDR` (`--metrics-addr`). With `ENV_PREFIX=MYAPP`, `MYAPP_LOG_LEVEL` does nothing. Below the flag, the level comes from the cascade key `logging.level` and the address from `metrics.address`. The config file is `--config`, else `<PREFIX>_CONFIG` as scalo-rs reads it, else `CLI_CONFIG`.
 
 ## Container-aware paths
 
