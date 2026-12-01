@@ -23,7 +23,11 @@ import pytest
 from scalo.expression import ProfileConfig
 from scalo.rules import Clamp, CompileOptions, Outcome, RulesError, RuleSet
 
-CORPUS = json.loads((Path(__file__).resolve().parents[2] / "fixtures" / "rules_corpus.json").read_text("utf-8"))
+# serde_json reads -0 as the float -0.0, where Python's json would give the int 0.
+CORPUS = json.loads(
+    (Path(__file__).resolve().parents[2] / "fixtures" / "rules_corpus.json").read_text("utf-8"),
+    parse_int=lambda text: -0.0 if text == "-0" else int(text),
+)
 
 
 def _options(allow_regex: bool) -> CompileOptions:
