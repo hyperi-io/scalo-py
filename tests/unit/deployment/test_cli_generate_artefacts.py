@@ -18,12 +18,15 @@ try:
         DEPLOYMENT_AVAILABLE,
         DeploymentContract,
         HealthContract,
+        MemoryProfile,
     )
 
     deployment_importable = DEPLOYMENT_AVAILABLE
 except Exception:
     deployment_importable = False
 
+
+from .support import memory_profile_json
 
 pytestmark = pytest.mark.skipif(
     not deployment_importable,
@@ -181,3 +184,89 @@ class TestGenerateArtefactsCli:
         assert "deployment_contract()" in err
         assert "no-contract-app" in err
         assert "argocd" not in err.lower()
+
+
+class TestGenerateArtefactsMemoryProfile:
+    """``--memory-profile`` is the only way a ``memory`` block reaches the contract, as in scalo-rs."""
+
+    def _run(self, contract_factory, *args: str) -> int | str | None:
+        with pytest.raises(SystemExit) as exc_info:
+            _build_app_class(contract_factory)().cli(["generate-artefacts", *args])
+        return exc_info.value.code
+
+    @staticmethod
+    def _stderr(capsys) -> str:
+        """Return stderr with the console's line wrapping taken out."""
+        return capsys.readouterr().err.replace("\n", "")
+
+    def test_writes_the_profile_as_the_memory_block(self, tmp_path: Path):
+        profile = tmp_path / "memory-profile.json"
+        profile.write_text(json.dumps(memory_profile_json()), encoding="utf-8")
+        out = tmp_path / "out"
+
+        assert self._run(_sample_contract, "--output-dir", str(out), "--memory-profile", str(profile)) == 0
+
+        written = json.loads((out / "deployment-contract.json").read_text(encoding="utf-8"))
+        assert written["memory"] == memory_profile_json()
+        assert DeploymentContract.from_json(json.dumps(written)).memory == MemoryProfile.model_validate(
+            memory_profile_json()
+        )
+        assert sorted(p.name for p in out.iterdir()) == [
+            ".dockerignore",
+            "Dockerfile.runtime",
+            "container-manifest.json",
+            "deployment-contract.json",
+        ]
+
+    def test_without_the_flag_the_contract_has_no_memory_block(self, tmp_path: Path):
+        assert self._run(_sample_contract, "--output-dir", str(tmp_path)) == 0
+        assert "memory" not in json.loads((tmp_path / "deployment-contract.json").read_text(encoding="utf-8"))
+
+    @pytest.mark.parametrize("with_flag", [False, True], ids=["no-flag", "flag"])
+    def test_a_contract_that_sets_memory_in_code_writes_nothing(self, tmp_path: Path, capsys, with_flag: bool):
+        profile = tmp_path / "memory-profile.json"
+        profile.write_text(json.dumps(memory_profile_json()), encoding="utf-8")
+        out = tmp_path / "out"
+
+        def in_code() -> DeploymentContract:
+            return _sample_contract().model_copy(update={"memory": MemoryProfile.model_validate(memory_profile_json())})
+
+        flag = ["--memory-profile", str(profile)] if with_flag else []
+        assert self._run(in_code, "--output-dir", str(out), *flag) == 1
+        assert not out.exists()
+        assert "test-deploy-app: the contract sets `memory` in code, so no artefacts were written" in self._stderr(
+            capsys
+        )
+
+    def test_a_profile_with_no_contract_to_carry_it_writes_nothing(self, tmp_path: Path, capsys):
+        profile = tmp_path / "memory-profile.json"
+        profile.write_text(json.dumps(memory_profile_json()), encoding="utf-8")
+        out = tmp_path / "out"
+
+        assert self._run(lambda: None, "--output-dir", str(out), "--memory-profile", str(profile)) == 1
+        assert not out.exists()
+        assert f"--memory-profile {profile}: the app builds no deployment contract to carry it" in self._stderr(capsys)
+
+    @pytest.mark.parametrize(
+        ("content", "message"),
+        [
+            pytest.param(None, "No such file", id="missing"),
+            pytest.param("{not json", "not a bench-memory profile", id="not-json"),
+            pytest.param(json.dumps(memory_profile_json() | {"samples": 0}), "memory.samples: is 0", id="zero-figure"),
+            pytest.param(json.dumps(memory_profile_json() | {"peak": 1}), "not a bench-memory profile", id="extra-key"),
+            pytest.param(json.dumps({"min_bytes": 1}), "not a bench-memory profile", id="partial"),
+        ],
+    )
+    def test_a_file_that_is_not_a_profile_writes_nothing(
+        self, tmp_path: Path, capsys, content: str | None, message: str
+    ):
+        profile = tmp_path / "memory-profile.json"
+        if content is not None:
+            profile.write_text(content, encoding="utf-8")
+        out = tmp_path / "out"
+
+        assert self._run(_sample_contract, "--output-dir", str(out), "--memory-profile", str(profile)) == 1
+        assert not out.exists()
+        err = self._stderr(capsys)
+        assert f"--memory-profile {profile}: " in err
+        assert message in err

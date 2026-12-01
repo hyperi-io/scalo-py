@@ -42,6 +42,9 @@ from scalo.deployment.contract import (
 )
 from scalo.deployment.emit import DIAL_KEYWORD, config_schema_json, emit_config_artifacts
 from scalo.deployment.keda import KedaContract
+from scalo.deployment.memory_profile import MemoryProfile
+
+from .support import memory_profile_json
 
 ROOT = Path(__file__).parents[3]
 VENDORED = "src/scalo/deployment/data/contract.schema.json"
@@ -108,6 +111,7 @@ def _full_contract() -> DeploymentContract:
         ],
         termination_grace_seconds=90,
         resources=ResourcesContract(requests=ResourceList(cpu="250m"), limits=ResourceList(memory="1Gi")),
+        memory=MemoryProfile.model_validate(memory_profile_json()),
         security=SecurityContract(run_as_user=0, read_only_root_filesystem=False, capabilities_add=["NET_ADMIN"]),
         service_account=ServiceAccount.NONE,
         hot_paths=["rules", "routing.source_rules"],
@@ -139,6 +143,19 @@ def test_the_scalo_rs_fixture_passes() -> None:
     assert _errors(_fixture()) == []
 
 
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        pytest.param("native_deps.distro", "resolute", id="resolute"),
+        pytest.param("memory", memory_profile_json(), id="memory"),
+    ],
+)
+def test_scalo_py_re_emitting_what_scalo_rs_writes_beyond_the_fixture_passes(path: str, value: Any) -> None:
+    raw = _with(_fixture(), path, value)
+    assert _errors(raw) == []
+    assert _errors(_emitted(DeploymentContract.model_validate(raw))) == []
+
+
 def test_scalo_py_re_emitting_the_scalo_rs_fixture_passes() -> None:
     assert _errors(_emitted(DeploymentContract.model_validate(_fixture()))) == []
 
@@ -155,6 +172,7 @@ def test_a_contract_setting_every_v4_field_passes() -> None:
     assert _errors(emitted) == []
     assert emitted["service_account"] == "none"
     assert emitted["hot_paths"] == ["rules", "routing.source_rules"]
+    assert emitted["memory"] == memory_profile_json()
     properties = emitted["config_schema"]["properties"]
     assert properties["batch_size"][DIAL_KEYWORD] == "big"
     assert properties["batch_size"]["minimum"] == 1
@@ -209,6 +227,12 @@ DIAL = "config_schema.$defs.SourceSection.properties.batch_size.x-scalo-dial"
         pytest.param(_with(_fixture(), "service_account", "external"), id="service account unknown"),
         pytest.param(_with(_fixture(), "hot_paths.0", "routing..rules"), id="hot path with an empty segment"),
         pytest.param(_with(_fixture(), "hot_paths", "rules"), id="hot paths not a list"),
+        pytest.param(_with(_fixture(), "native_deps.distro", "plucky"), id="distro unknown"),
+        pytest.param(_with(_fixture(), "memory", memory_profile_json() | {"min_bytes": 0}), id="memory figure zero"),
+        pytest.param(
+            _with(_fixture(), "memory", memory_profile_json() | {"reading": "rss"}), id="memory reading unknown"
+        ),
+        pytest.param(_with(_fixture(), "memory", _without(memory_profile_json(), "load")), id="memory load missing"),
     ],
 )
 def test_the_schema_refuses_a_contract_breaking_one_rule(broken: dict[str, Any]) -> None:

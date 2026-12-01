@@ -31,6 +31,8 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scalo.deployment.memory_profile import MemoryProfile
+
 from .capability import Capability
 from .contract_identity import DEFAULT_LABEL_NAMESPACE
 from .emit import DIAL_KEYWORD, DIAL_TIERS
@@ -735,6 +737,13 @@ class DeploymentContract(BaseModel):
 
     Empty values leave the chart's defaults in place, and deployment values
     override both. Left out of the emitted contract when empty.
+    """
+
+    memory: MemoryProfile | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Memory the service held under the standard load, from a ``bench-memory`` profile.
+
+    Only ``generate-artefacts --memory-profile`` sets it, and ``generate-artefacts`` rejects a contract that sets it
+    in code. Left out of the emitted contract while None.
     """
 
     security: SecurityContract = Field(default_factory=SecurityContract)

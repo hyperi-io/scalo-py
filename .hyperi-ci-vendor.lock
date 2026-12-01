@@ -2,11 +2,11 @@
 files:
   src/scalo/deployment/data/contract.schema.json:
     path: charts/scalo-service/schema/deployment-contract.v4.schema.json
-    ref: 2473a41033ca84a5cef662220c193d7dbcd76a44
-    sha256: 65a2c577f0f3c569120de949352f14808ea7c00b96aa7c616a2249fd29e6fe54
+    ref: 40761bebf389bb6752489bf4cd57f381373aca42
+    sha256: a2416ee87f5cf544bd0d81badea3be7583a19d880f38927311f69430bdfbd4ab
     source: hyperi-io/scalo-rs
   tests/fixtures/rules_corpus.json:
     path: tests/fixtures/rules_corpus.json
-    ref: 2473a41033ca84a5cef662220c193d7dbcd76a44
+    ref: 40761bebf389bb6752489bf4cd57f381373aca42
     sha256: 57abd78a7573b45e4c9112b174d8b5a19f78725cc540649194de86782d5a173d
     source: hyperi-io/scalo-rs

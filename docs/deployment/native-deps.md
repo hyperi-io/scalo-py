@@ -25,7 +25,7 @@ the CA store both read.
 | `contradicted_base_image` | `str \| None` | `None`, left out when unset |
 | `distro_codename` | `str` | `trixie` |
 
-`distro`, `unresolved_base_image` and `contradicted_base_image` have what scalo-rs records: the release the package names were resolved for (`trixie`, `bookworm`, `noble`, `jammy` or `focal`), the base image whose release could not be derived, and the base image that names a different release from the one config stated. Both factories set `distro` from `distro_codename` when scalo knows that release. A contract that names `distro` but not `distro_codename` takes `distro_codename` from it.
+`distro`, `unresolved_base_image` and `contradicted_base_image` have what scalo-rs records: the release the package names were resolved for (`resolute`, `trixie`, `bookworm`, `noble`, `jammy` or `focal`), the base image whose release could not be derived, and the base image that names a different release from the one config stated. Both factories set `distro` from `distro_codename` when scalo knows that release. A contract that names `distro` but not `distro_codename` takes `distro_codename` from it.
 
 - `is_empty()` -- shortcut the Dockerfile generator uses to emit a
   smaller APT block when there's nothing extra.
@@ -37,7 +37,7 @@ the CA store both read.
 `distro_codename` names the base-image suite the package names were
 selected for, and is recorded in the emitted contract so CI can audit
 which suite an image targets. It defaults to `trixie` (Debian 13),
-which is what `python:{python_version}-slim` resolves to.
+which is what `python:{python_version}-slim` resolves to. scalo-rs defaults to `resolute` (Ubuntu 26.04), and scalo-py reads a contract that names it.
 
 State it explicitly -- never sniff it out of the base-image string.
 `debian:13-slim`, `debian:stable-slim` and any digest-pinned reference
@@ -71,7 +71,7 @@ For a service with a Rust core re-bound to Python, `for_scalo_features(features,
 
 | Cargo feature | APT packages |
 |---|---|
-| `directory-config-git` | `libgit2-1.9` on trixie, `libgit2-1.5` on bookworm, `libgit2-1.7` on noble, `libgit2-1.1` on jammy, `libgit2-28` on focal |
+| `directory-config-git` | `libgit2-1.9` on resolute and trixie, `libgit2-1.5` on bookworm, `libgit2-1.7` on noble, `libgit2-1.1` on jammy, `libgit2-28` on focal |
 | any other | none |
 
 The libgit2 name comes from `distro_codename` via `libgit2_runtime_package()`, which raises `ValueError` for a release outside `BaseDistro`. A soname-versioned package has no alias to fall back on, so the name must match the release.

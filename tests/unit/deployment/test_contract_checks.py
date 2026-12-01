@@ -30,6 +30,8 @@ from scalo.deployment.contract import (
 )
 from scalo.deployment.keda import KafkaLagTrigger, KedaContract
 
+from .support import memory_profile_json
+
 
 def _contract(app_name: str = "app", **changes: Any) -> DeploymentContract:
     return DeploymentContract(
@@ -272,6 +274,57 @@ def test_an_added_capability_must_be_a_capability_name() -> None:
         with pytest.raises(ValidationError) as caught:
             SecurityContract(capabilities_add=[bad])
         assert [error["type"] for error in caught.value.errors()] == ["string_pattern_mismatch"], bad
+
+
+# ---- Memory profile ---------------------------------------------------------------
+
+
+def _with_memory(**changes: Any) -> DeploymentContract:
+    profile = memory_profile_json() | changes
+    return _contract(memory=profile)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        pytest.param({}, id="bench-written"),
+        pytest.param({"min_bytes": 1, "avg_bytes": 1, "max_bytes": 1, "warmup_seconds": 0}, id="flat-no-warmup"),
+        pytest.param({"min_bytes": 2**64 - 1, "avg_bytes": 2**64 - 1, "max_bytes": 2**64 - 1}, id="u64-max"),
+    ],
+)
+def test_a_memory_profile_a_bench_writes_passes(changes: dict[str, Any]) -> None:
+    profile = _with_memory(**changes).memory
+    assert profile is not None
+    assert profile.model_dump(mode="json") == memory_profile_json() | changes
+
+
+LOAD = memory_profile_json()["load"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"min_bytes": 0}, "memory.min_bytes"),
+        ({"min_bytes": 10, "avg_bytes": 5, "max_bytes": 30}, "memory.avg_bytes"),
+        ({"min_bytes": 10, "avg_bytes": 20, "max_bytes": 15}, "memory.avg_bytes"),
+        ({"avg_bytes": 0}, "memory.avg_bytes"),
+        ({"window_seconds": 0}, "memory.window_seconds"),
+        ({"samples": 0}, "memory.samples"),
+        ({"load": LOAD | {"records_per_second": 0}}, "memory.load.records_per_second"),
+        ({"load": LOAD | {"record_bytes": 0}}, "memory.load.record_bytes"),
+        ({"load": LOAD | {"sources": 0}}, "memory.load.sources"),
+    ],
+)
+def test_a_memory_profile_no_bench_writes_is_refused(changes: dict[str, Any], field: str) -> None:
+    assert _refused_field(lambda: _with_memory(**changes)) == field
+
+
+def test_a_memory_refusal_reads_as_scalo_rs_writes_it() -> None:
+    assert _refusal(lambda: _with_memory(samples=0)) == "memory.samples: is 0, and a bench run never writes 0 there"
+    assert (
+        _refusal(lambda: _with_memory(min_bytes=10, avg_bytes=5, max_bytes=30))
+        == "memory.avg_bytes: min 10, avg 5 and max 30 must rise in that order"
+    )
 
 
 # ---- KEDA -------------------------------------------------------------------------

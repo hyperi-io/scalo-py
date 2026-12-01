@@ -61,6 +61,7 @@ ABSENT_FROM_SUITE = {
 }
 
 LIBGIT2_BY_SUITE = {
+    "resolute": "libgit2-1.9",
     "trixie": "libgit2-1.9",
     "bookworm": "libgit2-1.5",
     "noble": "libgit2-1.7",

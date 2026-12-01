@@ -86,7 +86,7 @@ class MyService(ServiceApp):
 | `run` | Load config, initialise the logger and metrics, then call `run_service` / `run_service_async`. |
 | `version` | Print the `VersionInfo` and exit. |
 | `config-check` | Load the cascade and run `check_config()`, print a key-value summary to stderr, exit. |
-| `generate-artefacts` | Write `deployment-contract.json`, `container-manifest.json`, `Dockerfile.runtime` and `.dockerignore` to the output dir (default `ci/`). Needs `ServiceApp.deployment_contract()` overridden. |
+| `generate-artefacts` | Write `deployment-contract.json`, `container-manifest.json`, `Dockerfile.runtime` and `.dockerignore` to the output dir (default `ci/`). Needs `ServiceApp.deployment_contract()` overridden. `--memory-profile <file>` puts a `bench-memory` profile in the contract as its `memory` block. |
 
 Standard flags on `run`. `config-check` takes the same set without `--log-format`:
 

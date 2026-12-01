@@ -30,6 +30,7 @@ from scalo.deployment import (
     KafkaLagTrigger,
     KedaConfig,
     KedaContract,
+    MemoryReading,
     NativeDepsContract,
     OneOfCondition,
     PortContract,
@@ -41,6 +42,8 @@ from scalo.deployment import (
     ServiceAccount,
     WritablePath,
 )
+
+from .support import memory_profile_json
 
 FIXTURE = Path(__file__).parents[2] / "fixtures" / "contract-parity" / "deployment-contract.json"
 
@@ -55,6 +58,11 @@ PYTHON_ONLY = {
 
 def _raw() -> dict[str, Any]:
     return json.loads(FIXTURE.read_text(encoding="utf-8"))
+
+
+def _raw_with_memory() -> dict[str, Any]:
+    """The fixture with the ``memory`` block ``generate-artefacts --memory-profile`` adds, which it leaves unset."""
+    return {**_raw(), "memory": memory_profile_json()}
 
 
 def _missing_or_changed(expected: Any, actual: Any, path: str = "") -> list[str]:
@@ -200,6 +208,54 @@ def test_emitting_keeps_every_key_and_value_scalo_rs_wrote() -> None:
     assert _added(raw, emitted) == PYTHON_ONLY
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        pytest.param(_set(_raw(), "native_deps.distro", "resolute"), id="resolute"),
+        pytest.param(_raw_with_memory(), id="memory"),
+    ],
+)
+def test_a_contract_scalo_rs_writes_beyond_the_fixture_round_trips(raw: dict[str, Any]) -> None:
+    contract = DeploymentContract.model_validate(raw)
+    emitted = json.loads(contract.to_json())
+    assert _missing_or_changed(raw, emitted) == []
+    assert _added(raw, emitted) == PYTHON_ONLY
+    assert DeploymentContract.from_json(contract.to_json()) == contract
+
+
+def test_a_contract_on_resolute_records_the_release() -> None:
+    native_deps = DeploymentContract.model_validate(_set(_raw(), "native_deps.distro", "resolute")).native_deps
+    assert native_deps.distro is BaseDistro.RESOLUTE
+    assert native_deps.distro_codename == "resolute"
+
+
+def test_the_memory_block_parses_into_its_figures() -> None:
+    memory = DeploymentContract.model_validate(_raw_with_memory()).memory
+    assert memory is not None
+    assert (memory.min_bytes, memory.avg_bytes, memory.max_bytes) == (40 << 20, 48 << 20, 64 << 20)
+    assert (memory.load.records_per_second, memory.load.record_bytes, memory.load.sources) == (5000, 1024, 1)
+    assert (memory.warmup_seconds, memory.window_seconds, memory.samples) == (30, 120, 120)
+    assert memory.reading is MemoryReading.CGROUP_V2
+
+
+@pytest.mark.parametrize("reading", ["cgroup-v2", "cgroup-v1", "proc-status", "working-set", "task-info"])
+def test_every_memory_reading_round_trips_in_kebab_case(reading: str) -> None:
+    raw = _set(_raw_with_memory(), "memory.reading", reading)
+    emitted = json.loads(DeploymentContract.model_validate(raw).to_json())
+    assert emitted["memory"]["reading"] == reading
+
+
+def test_a_null_memory_block_reads_as_unset_and_is_left_out() -> None:
+    contract = DeploymentContract.model_validate(_set(_raw(), "memory", None))
+    assert contract.memory is None
+    assert "memory" not in json.loads(contract.to_json())
+
+
+def test_a_memory_block_missing_a_figure_is_refused() -> None:
+    assert _error_locs(_delete(_raw_with_memory(), "memory.reading")) == [("missing", "memory.reading")]
+    assert _error_locs(_delete(_raw_with_memory(), "memory.load.sources")) == [("missing", "memory.load.sources")]
+
+
 def test_the_secret_field_carries_the_scalo_marker() -> None:
     schema = DeploymentContract.model_validate(_raw()).config_schema
     assert schema is not None
@@ -227,12 +283,14 @@ def test_the_secret_field_carries_the_scalo_marker() -> None:
         "writable_paths.0.when",
         "resources",
         "resources.requests",
+        "memory",
+        "memory.load",
         "security",
     ],
 )
 def test_an_unknown_key_is_refused(parent: str) -> None:
     path = f"{parent}.surprise" if parent else "surprise"
-    errors = _error_locs(_set(_raw(), path, 1))
+    errors = _error_locs(_set(_raw_with_memory(), path, 1))
     assert len(errors) == 1, errors
     kind, loc = errors[0]
     assert kind == "extra_forbidden"
@@ -272,10 +330,18 @@ def test_an_unknown_key_is_refused(parent: str) -> None:
         ("service_account", True, "enum"),
         ("hot_paths", "rules", "list_type"),
         ("hot_paths.0", 1, "string_type"),
+        ("memory", 5000, "model_type"),
+        ("memory.min_bytes", "lots", "int_parsing"),
+        ("memory.min_bytes", 2**64, "less_than_equal"),
+        ("memory.samples", -1, "greater_than_equal"),
+        ("memory.window_seconds", 2**32, "less_than_equal"),
+        ("memory.load", [5000, 1024, 1], "model_type"),
+        ("memory.reading", "rss", "enum"),
+        ("memory.reading", "cgroup_v2", "enum"),
     ],
 )
 def test_a_wrong_type_is_refused(path: str, value: Any, kind: str) -> None:
-    errors = _error_locs(_set(_raw(), path, value))
+    errors = _error_locs(_set(_raw_with_memory(), path, value))
     assert [error[0] for error in errors] == [kind], errors
 
 
@@ -428,6 +494,7 @@ def test_a_contract_without_the_v4_fields_emits_their_defaults_as_scalo_rs_does(
     assert "service_account" not in emitted
     assert "writable_paths" not in emitted
     assert "resources" not in emitted
+    assert "memory" not in emitted
     assert "optional" not in emitted["secrets"][0]
 
 
@@ -579,3 +646,7 @@ def test_native_deps_constructors_record_the_distro() -> None:
     )
     assert bookworm.distro is BaseDistro.BOOKWORM
     assert NativeDepsContract.for_scalo_extras([], "x", distro_codename="plucky").distro is None
+    resolute = NativeDepsContract.for_scalo_features(
+        ["directory-config-git"], "ubuntu:26.04", distro_codename="resolute"
+    )
+    assert (resolute.distro, resolute.apt_packages) == (BaseDistro.RESOLUTE, ["libgit2-1.9"])

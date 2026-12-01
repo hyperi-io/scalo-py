@@ -82,6 +82,9 @@ if not DEPLOYMENT_AVAILABLE and not TYPE_CHECKING:
     PortContract = _missing  # type: ignore[assignment]
     ResourceList = _missing  # type: ignore[assignment]
     ResourcesContract = _missing  # type: ignore[assignment]
+    BenchLoad = _missing  # type: ignore[assignment]
+    MemoryProfile = _missing  # type: ignore[assignment]
+    MemoryReading = _missing  # type: ignore[assignment]
     SecretEnvContract = _missing  # type: ignore[assignment]
     SecretGroupContract = _missing  # type: ignore[assignment]
     SecurityContract = _missing  # type: ignore[assignment]
@@ -127,6 +130,8 @@ if not DEPLOYMENT_AVAILABLE and not TYPE_CHECKING:
         default_builder_image,
     )
 else:
+    from scalo.deployment.memory_profile import BenchLoad, MemoryProfile, MemoryReading
+
     from .app_project import (
         AppProjectContract,
         AppProjectDestination,
@@ -225,6 +230,7 @@ __all__ = [
     "AppProjectDestination",
     "AptRepoContract",
     "BaseDistro",
+    "BenchLoad",
     "Capability",
     "ContractIdentity",
     "ContractMismatch",
@@ -240,6 +246,8 @@ __all__ = [
     "KafkaLagTrigger",
     "KedaConfig",
     "KedaContract",
+    "MemoryProfile",
+    "MemoryReading",
     "NativeDepsContract",
     "OciLabels",
     "OneOfCondition",
