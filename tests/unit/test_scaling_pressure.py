@@ -1,6 +1,6 @@
 #  Project:      scalo
 #  File:         test_scaling_pressure.py
-#  Purpose:      Tests for scaling pressure calculator matching scalo-rs
+#  Purpose:      Tests for the scaling pressure calculator
 #  Language:     Python
 #
 #  License:      Apache-2.0
@@ -28,10 +28,13 @@ class TestScalingPressureConfig:
         )
         assert abs(total - 1.0) < 1e-9
 
-    def test_default_memory_gate_threshold(self):
-        """Default memory gate threshold is 0.85."""
-        cfg = ScalingPressureConfig()
-        assert cfg.memory_gate_threshold == 0.85
+    @pytest.mark.parametrize(("memory", "gated"), [(0.79, False), (0.8, True), (0.85, True), (1.0, True)])
+    def test_default_memory_gate_is_scalo_rs_0_8(self, memory, gated):
+        """The default gate fires at 80% of the limit, as scalo-rs's ``ScalingPressureConfig`` does."""
+        assert ScalingPressureConfig().memory_gate_threshold == 0.8
+        sp = ScalingPressure()
+        sp.set_component("memory", memory)
+        assert (sp.calculate() == 100.0) is gated
 
     def test_custom_config(self):
         """Custom config values are stored correctly."""
@@ -56,14 +59,14 @@ class TestScalingPressureCalculation:
         assert sp.calculate() == 0.0
 
     def test_all_max_returns_hundred_via_gate(self):
-        """Memory at 1.0 triggers the memory gate (>= 0.85), returns 100.0."""
+        """Memory at 1.0 triggers the memory gate (>= 0.8), returns 100.0."""
         sp = ScalingPressure()
         sp.set_component("memory", 1.0)
         sp.set_component("queue", 1.0)
         sp.set_component("latency", 1.0)
         sp.set_component("error", 1.0)
         result = sp.calculate()
-        # Memory at 1.0 >= gate threshold 0.85, so gate fires -> 100.0
+        # Memory at 1.0 >= gate threshold 0.8, so gate fires -> 100.0
         assert result == 100.0
 
     def test_weighted_sum_without_memory_gate(self):
@@ -239,7 +242,7 @@ class TestSetMemoryConvenience:
         assert snap.memory == 1.0
 
     def test_set_memory_triggers_gate(self):
-        """set_memory at 90% with default 0.85 threshold triggers gate."""
+        """set_memory at 90% with default 0.8 threshold triggers gate."""
         sp = ScalingPressure()
         sp.set_memory(used_bytes=900, limit_bytes=1000)
         result = sp.calculate()
