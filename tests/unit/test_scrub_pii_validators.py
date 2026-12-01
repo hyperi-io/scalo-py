@@ -12,6 +12,7 @@
 - Context-required checks -- ABN, ACN, TFN, Medicare -- fire only with their keyword before them.
 """
 
+import pytest
 from common.scrubbers import pii_only
 
 # ---------------------------------------------------------------------------
@@ -99,6 +100,21 @@ class TestEmail:
     def test_fires_without_keyword(self):
         text = "alice@example.com"
         assert "[EMAIL_REDACTED]" in self.v.scrub(text)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "memory peak: 1.8 GiB (/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/x.scope)",
+            "Started getty@tty1.service and dbus@system.socket",
+        ],
+        ids=["cgroup-path", "unit-names"],
+    )
+    def test_a_systemd_unit_is_not_an_email(self, text):
+        """grippo 0.2.2 reads user@1001.service as a systemd unit, in the email check and the default scrub."""
+        from scalo.logger.scrub import LayeredScrubber
+
+        assert self.v.scrub(text) == text
+        assert LayeredScrubber().scrub(text) == text
 
 
 class TestPhone:
