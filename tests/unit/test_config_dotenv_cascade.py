@@ -461,6 +461,51 @@ class TestDotenvPicksTheAppEnv:
         assert get_config(env_prefix="APPENVPROBE").get("tier") == expected
 
 
+class TestNamedConfigTurnsDotenvOff:
+    """Once a named config file turns the .env layer off, a later get_config() loads ./.env no more."""
+
+    @pytest.mark.parametrize(
+        ("off", "kwargs", "expected"),
+        [
+            pytest.param(False, {}, "planted", id="on-loads-dotenv"),
+            pytest.param(True, {}, None, id="off-loads-no-dotenv"),
+            pytest.param(True, {"dotenv_cascade": True}, None, id="off-ignores-cascade"),
+            pytest.param(True, {"dotenv_files": [".env"]}, "planted", id="off-still-loads-named-dotenv-files"),
+        ],
+    )
+    def test_get_config_after_the_layer_is_off(self, tmp_path, monkeypatch, off, kwargs, expected):
+        (tmp_path / ".env").write_text("SCALO_DOTENV_OFF_PROBE=planted\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        _clear_env(monkeypatch, "SCALO_DOTENV_OFF_PROBE")
+
+        from scalo.config import get_config
+        from scalo.config.config import _turn_off_dotenv_layer
+
+        if off:
+            _turn_off_dotenv_layer()
+        get_config(merge_existing=False, **kwargs)
+
+        loaded = os.environ.get("SCALO_DOTENV_OFF_PROBE")
+        assert loaded == expected
+
+    def test_turning_off_takes_back_what_the_layer_added(self, tmp_path, monkeypatch):
+        (tmp_path / ".env").write_text("SCALO_TAKEN_BACK=dotenv\nSCALO_CHANGED_SINCE=dotenv\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("SCALO_EXPORTED", "real")
+        _clear_env(monkeypatch, "SCALO_TAKEN_BACK", "SCALO_CHANGED_SINCE")
+
+        from scalo.config.config import _load_dotenv_layer, _turn_off_dotenv_layer
+
+        _load_dotenv_layer()
+        os.environ["SCALO_CHANGED_SINCE"] = "app"
+        _turn_off_dotenv_layer()
+
+        remaining = {
+            name: os.environ.get(name) for name in ("SCALO_TAKEN_BACK", "SCALO_CHANGED_SINCE", "SCALO_EXPORTED")
+        }
+        assert remaining == {"SCALO_TAKEN_BACK": None, "SCALO_CHANGED_SINCE": "app", "SCALO_EXPORTED": "real"}
+
+
 class TestDefaultDotenvFiles:
     """The file list get_config and ServiceApp load from."""
 

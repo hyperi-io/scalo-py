@@ -14,7 +14,7 @@ Seven-layer configuration cascade backed by Dynaconf. Import `settings` and read
 | 6 | `defaults.yaml` | Safe fallback | Local dev |
 | 7 | Hard-coded | `settings.get("k", "default")` | Last resort |
 
-Nothing maps a CLI flag into `settings`. `ServiceApp` applies three: `--log-level` and `--log-format` outrank `logger.level` and `logger.format`, and `--config` adds a file to the cascade.
+Nothing maps a CLI flag into `settings`. `ServiceApp` applies three: `--log-level` and `--log-format` outrank `logger.level` and `logger.format`, and `--config` names the file that is the whole config (see [A named config file](#a-named-config-file)).
 
 A key resolves from the first layer that sets it, and a reload re-reads every layer but `.env`.
 
@@ -46,7 +46,7 @@ A reload does not re-read `.env`, whose values went into `os.environ` when it lo
 
 ### When `.env` loads
 
-Importing scalo reads no `.env` and never writes `os.environ`. Layer 3 loads when the app asks: `get_config()` (default `load_dotenv=True`) or `ServiceApp.cli()`, which loads before parsing so `LOG_LEVEL`, `LOG_FORMAT`, `METRICS_ADDR`, `<PREFIX>_CONFIG` and `CLI_CONFIG` see it.
+Importing scalo reads no `.env` and never writes `os.environ`. Layer 3 loads when the app asks: `get_config()` (default `load_dotenv=True`) or `ServiceApp.cli()`, which loads before parsing so `LOG_LEVEL`, `LOG_FORMAT` and `METRICS_ADDR` see it. A `ServiceApp` that names its config file does not load `.env`.
 
 Loaded values go into `os.environ` beneath every variable exported before it, and `settings` reloads if something read it first. An app that reads `settings` alone calls `get_config()` once at startup. `get_config(load_dotenv=False)` skips the layer.
 
@@ -94,17 +94,21 @@ For each YAML layer (`defaults`, `settings`, `settings.{env}`), scalo-py searche
 4. `$XDG_CONFIG_HOME/{app_name}/`, else `~/.config/{app_name}/` on every OS -- user config, only when the app name is not the `"app"` fallback. A relative `XDG_CONFIG_HOME` is ignored
 5. the `config_dir` that `get_mount_config()` resolves (see [Container-aware paths](#container-aware-paths)), when it is not in the list yet. Run from a source checkout it is `<repo>/src/config` instead
 
-scalo-rs searches the first four, with its user directory from `dirs::config_dir()` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows) and its app name from `APP_NAME` alone, and reads only `.yaml` where both exist.
-
-`get_config()` finds the files after it loads `.env`, so an `APP_ENV` set in `.env` picks its `settings.{env}.yaml`. The module-level `settings` found its files at import, before any `.env` loaded, and keeps them until a `ServiceApp` or `adopt_config()` replaces its content.
-
 Both `.yaml` and `.yml` are read, `.yaml` first, so a `.yml` in the same directory wins a tie. Every file found is loaded, later overriding earlier, and a `<name>.local.<ext>` beside any of them is read after all of them, as Dynaconf reads its own settings files.
 
 A `.toml` file reads as TOML and a `.json` file as JSON. Any other name reads as YAML, by YAML 1.2 rules: `yes` and `on` are text, a duplicate key or a second document fails the load. YAML values are read as written, except Dynaconf's `@` tokens (`@int 5` reads back as `5`). `${POSTGRES_HOST:-localhost}` arrives as that literal string, so override a file value from the environment with its env key (layer 2) instead.
 
 App name resolves from the bare `APP_NAME` env var (the K8s/Docker convention), then the prefix-aware `<PREFIX>_APP_NAME`, then the program name, then `"app"`. The program name is the top-level package for `python -m pkg[.mod]`, else the stem of the script or console entry point, with underscores turned into hyphens. `python -c`, `python -`, an empty `argv[0]`, `__main__`, `pytest` and `python` give no name. Nothing is imported to guess one, so set `APP_NAME` wherever the name matters.
 
-App environment resolves from `APP_ENV`, `ENVIRONMENT`, `ENV`, then `"development"` -- each candidate is trimmed, and a blank value is treated as unset.
+App environment resolves from `APP_ENV`, `ENVIRONMENT`, `ENV`, then `"development"` -- each candidate is trimmed, and a blank value is treated as unset. `get_config()` finds the files after it loads `.env`, so an `APP_ENV` set in `.env` picks its `settings.{env}.yaml`. The module-level `settings` found its files at import, before any `.env` loaded, and keeps them until a `ServiceApp` or `adopt_config()` replaces its content.
+
+scalo-rs searches the first four locations, with its user directory from `dirs::config_dir()` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows) and its app name from `APP_NAME` alone. It reads only the `.yaml` where both exist, and no `.local.` sibling.
+
+### A named config file
+
+A file a `ServiceApp` names with `--config`, else `<PREFIX>_CONFIG`, else `CLI_CONFIG`, is the whole config, as in scalo-rs. None of the five locations is searched, no `settings.{env}.yaml` or `.local.` sibling is read, and `.env` is off. `cli()` decides whether a file is named from the command line and the process environment, before it would load `.env`, so a `<PREFIX>_CONFIG` or `CLI_CONFIG` in `.env` names nothing. No later `get_config()` in the process loads `.env` unless it passes `dotenv_files`. Env vars and the managed store still apply above the file. `get_config(additional_files=[path], merge_existing=False)` reads the file the same way, and leaves `.env` to its `load_dotenv`.
+
+A `LOG_LEVEL`, `LOG_FORMAT` or `METRICS_ADDR` in `.env` does not count either. The `--log-level`, `--log-format` and `--metrics-addr` flags, and those variables in the process environment, still outrank the file.
 
 ## How layers merge
 

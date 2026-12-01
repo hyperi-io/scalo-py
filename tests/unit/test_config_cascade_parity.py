@@ -503,6 +503,28 @@ class TestCascadeMerge:
 
         assert config.get(key) == expected
 
+    @pytest.mark.parametrize(
+        ("merge_existing", "expected"),
+        [
+            pytest.param(True, "local", id="discovery-reads-local-siblings"),
+            pytest.param(False, "named", id="named-alone"),
+        ],
+    )
+    def test_local_siblings_follow_merge_existing(self, tmp_path, monkeypatch, merge_existing, expected):
+        named = tmp_path / "named"
+        named.mkdir()
+        (named / "app.yaml").write_text("tier: named\n", encoding="utf-8")
+        (named / "app.local.yaml").write_text("tier: local\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+
+        from scalo.config import get_config
+
+        config = get_config(
+            additional_files=[str(named / "app.yaml")], load_dotenv=False, merge_existing=merge_existing
+        )
+
+        assert config.get("tier") == expected
+
     def test_a_reload_merges_the_same_way(self, tmp_path, monkeypatch):
         monkeypatch.setenv("CASC_LST", "[9]")
 

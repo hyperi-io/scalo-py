@@ -40,7 +40,7 @@ import functools
 import os
 import sys
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -133,13 +133,17 @@ class CommonArgs:
         """Return the config file a service with ``env_prefix`` reads.
 
         ``--config``, else ``<PREFIX>_CONFIG``, else ``CLI_CONFIG``, each when set and not blank.
+        A variable that ``.env`` set names no file, as scalo-rs reads ``.env`` only once it
+        knows none is named.
         """
         if self.config:
             return self.config
+        from scalo.config.config import _set_by_dotenv
+
         names = [f"{env_prefix}_CONFIG"] if env_prefix else []
         for name in [*names, "CLI_CONFIG"]:
             value = os.environ.get(name, "").strip()
-            if value:
+            if value and not _set_by_dotenv(name):
                 return value
         return None
 
@@ -219,10 +223,14 @@ class CommonArgs:
     def load_config(self, env_prefix: str, managed: ManagedSource | None = None) -> Any:
         """Load configuration via the scalo config cascade.
 
-        Uses ``get_config()`` with the app's env prefix and optional
-        config file path from ``--config``, then adopts the result as the
-        module-level ``scalo.config.settings`` so the code that reads that
-        object sees the same prefix and file.
+        Uses ``get_config()`` with the app's env prefix, then adopts the result
+        as the module-level ``scalo.config.settings`` so the code that reads
+        that object sees the same prefix and file.
+
+        A file named by :meth:`config_path` is the whole config: the standard
+        locations, ``settings.{env}.yaml`` and ``.env`` are not read, and any
+        variables an earlier load put in ``os.environ`` from ``.env`` leave it.
+        Env vars and the managed store still apply.
 
         Args:
             env_prefix: Environment variable prefix (e.g. "MYAPP").
@@ -236,7 +244,7 @@ class CommonArgs:
                 names a file that is missing or unreadable.
         """
         self.config = self.config_path(env_prefix)
-        additional_files = [_named_config_file(self.config)] if self.config else None
+        named = _named_config_file(self.config) if self.config else None
         try:
             from scalo._env_compat import set_env_prefix
 
@@ -244,10 +252,18 @@ class CommonArgs:
 
             from scalo.config import adopt_config, get_config
 
+            if named is None:
+                return adopt_config(get_config(env_prefix=env_prefix, managed=managed))
+
+            from scalo.config.config import _turn_off_dotenv_layer
+
+            _turn_off_dotenv_layer()
             return adopt_config(
                 get_config(
-                    additional_files=additional_files,
+                    additional_files=[named],
                     env_prefix=env_prefix,
+                    load_dotenv=False,
+                    merge_existing=False,
                     managed=managed,
                 )
             )
@@ -441,15 +457,22 @@ class ServiceApp(ABC):
         This is the main entrypoint. Call from ``if __name__ == "__main__"``.
 
         Loads ./.env (and ~/.env under ``DOTENV_CASCADE``) before parsing, so
-        the env-backed flags -- ``LOG_LEVEL``, ``LOG_FORMAT``, ``METRICS_ADDR``,
-        ``CLI_CONFIG`` and ``<PREFIX>_CONFIG`` -- read it the same way they read the environment.
+        the env-backed flags -- ``LOG_LEVEL``, ``LOG_FORMAT`` and ``METRICS_ADDR``
+        -- read it the same way they read the environment. A config file named by
+        ``--config``, or by ``<PREFIX>_CONFIG`` or ``CLI_CONFIG`` in the process
+        environment, is the whole config, so ``.env`` is not loaded at all, as in
+        scalo-rs.
 
         Args:
             args: CLI arguments (defaults to sys.argv). Pass explicitly for testing.
         """
-        from scalo.config.config import _load_dotenv_layer
+        from scalo.config.config import _load_dotenv_layer, _turn_off_dotenv_layer
 
-        _load_dotenv_layer()
+        argv = sys.argv[1:] if args is None else args
+        if _config_flag(self, argv) or CommonArgs().config_path(self.env_prefix):
+            _turn_off_dotenv_layer()
+        else:
+            _load_dotenv_layer()
         typer_app = _build_typer_app(self)
         typer_app(args, standalone_mode=True)
 
@@ -466,8 +489,27 @@ def run_app(app: ServiceApp, args: list[str] | None = None) -> None:
     app.cli(args)
 
 
-def _build_typer_app(service_app: ServiceApp) -> Any:
-    """Construct the Typer app with standard subcommands and callback."""
+def _config_flag(service_app: ServiceApp, args: Sequence[str]) -> str | None:
+    """Return the ``--config`` value ``args`` give ``run`` or ``config-check``, or None.
+
+    The subcommand's own options parse ``args``, so every spelling Typer accepts
+    counts. Resilient parsing reports no errors, which Typer reports when it parses
+    for real. The app's own commands are not registered for this parse, because
+    registering and parsing can run its code before ``.env`` is loaded.
+    """
+    import typer
+
+    if not args or args[0] not in ("run", "config-check"):
+        return None
+    group = typer.main.get_command(_build_typer_app(service_app, app_commands=False))
+    command = getattr(group, "commands", {})[args[0]]
+    ctx = command.make_context(args[0], list(args[1:]), resilient_parsing=True)
+    value = ctx.params.get("config")
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _build_typer_app(service_app: ServiceApp, app_commands: bool = True) -> Any:
+    """Construct the Typer app with standard subcommands and callback, and the app's own when ``app_commands``."""
     from typer import Exit, Option, Typer
 
     app = Typer(
@@ -579,7 +621,8 @@ def _build_typer_app(service_app: ServiceApp) -> Any:
         _handle_config_schema(service_app, directory)
 
     # Let app register custom subcommands
-    service_app.register_commands(app)
+    if app_commands:
+        service_app.register_commands(app)
 
     return app
 

@@ -43,6 +43,18 @@ def _restore_module_settings():
     settings._wrapped = wrapped
 
 
+@pytest.fixture(autouse=True)
+def _fresh_dotenv_layer(monkeypatch):
+    """Give each test a .env layer that is on and has loaded nothing.
+
+    A ServiceApp that names its config file turns the layer off for the process,
+    which would stop a later test's ``get_config()`` reading ``./.env``.
+    """
+    from scalo.config import config as config_module
+
+    monkeypatch.setattr(config_module, "_DOTENV", config_module._DotenvLayer())
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _drop_logger_sinks_at_session_end():
     """Remove every loguru sink once the session ends.

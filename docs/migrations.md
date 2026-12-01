@@ -8,7 +8,9 @@ A list in a later layer replaces the list beneath it, where it was appended. Acr
 
 `get_config()` finds its settings files after it loads `.env`, so an `APP_ENV` set in `.env` picks `settings.{APP_ENV}.yaml` where it picked `settings.development.yaml`. The user config directory is `$XDG_CONFIG_HOME/<app>` when that variable holds an absolute path, where it was always `~/.config/<app>`. See [core-pillars/config.md](core-pillars/config.md#multi-file-discovery).
 
-**Consumer adjustment** -- a list built up across layers now needs its whole value in the top layer that sets it, or `@merge` in front of the env value to append. Move a user config file under `$XDG_CONFIG_HOME` where that is set.
+A file a `ServiceApp` names with `--config`, `<PREFIX>_CONFIG` or `CLI_CONFIG` is the whole config. Where it was laid over every discovered file, no `defaults.yaml`, `settings.yaml`, `settings.{env}.yaml` or `.local.` sibling is read, and `.env` is not loaded in the process. Only the command line and the process environment name the file, so `<PREFIX>_CONFIG` or `CLI_CONFIG` in `.env` names none. Env vars and the managed store still apply. `get_config(merge_existing=False)` no longer reads the `.local.` sibling of an `additional_files` entry. See [core-pillars/config.md](core-pillars/config.md#a-named-config-file).
+
+**Consumer adjustment** -- a list built up across layers now needs its whole value in the top layer that sets it, or `@merge` in front of the env value to append. Move a user config file under `$XDG_CONFIG_HOME` where that is set. A service that passes `--config` beside a `settings.yaml` loses the `settings.yaml`, so fold it into the named file. Export as real env vars anything such a service took from `.env`, its `LOG_LEVEL`, `LOG_FORMAT`, `METRICS_ADDR` and config file name included.
 
 ## Next release -- Config names follow scalo-rs (RENAME)
 
