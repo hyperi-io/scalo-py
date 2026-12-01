@@ -23,7 +23,10 @@ classifiers = [
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Operating System :: OS Independent",
+    # grippo, a required dependency, ships wheels for these three only.
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
     "Topic :: System :: Monitoring",
     "Topic :: System :: Logging",

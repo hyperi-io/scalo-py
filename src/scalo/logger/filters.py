@@ -21,6 +21,8 @@ from typing import Any, ClassVar
 
 import grippo
 
+from scalo._grippo import panics_as_errors
+
 # A name whose last words spell one of these is a credential.
 SENSITIVE_FIELDS: frozenset[str] = grippo.SENSITIVE_FIELDS
 
@@ -119,9 +121,11 @@ class SensitiveDataFilter(logging.Filter):
     def _mask(self, value: Any) -> Any:
         """Return ``value`` masked when it is a string, dict, list or tuple, else as it is."""
         if isinstance(value, str):
-            return self._scrubber().scrub_text(value)[0]
+            with panics_as_errors():
+                return self._scrubber().scrub_text(value)[0]
         if isinstance(value, (dict, list, tuple)):
-            masked = self._scrubber().scrub_value(value, max_strings=None)[0]
+            with panics_as_errors():
+                masked = self._scrubber().scrub_value(value, max_strings=None)[0]
             return tuple(masked) if isinstance(value, tuple) and isinstance(masked, list) else masked
         return value
 
@@ -132,13 +136,23 @@ class SensitiveDataFilter(logging.Filter):
             record: The log record to filter.
 
         Returns:
-            True, so the record is always logged.
+            True, so the record is always logged. A record that cannot be
+            masked is logged as a placeholder, because a filter that raises
+            fails the caller's log call.
         """
-        record.msg = self._mask(record.msg)
-        if isinstance(record.args, dict):
-            record.args = self._mask(record.args)
-        elif isinstance(record.args, (tuple, list)):
-            record.args = tuple(self._mask(arg) for arg in record.args)
+        try:
+            msg = self._mask(record.msg)
+            args = record.args
+            if isinstance(args, dict):
+                args = self._mask(args)
+            elif isinstance(args, (tuple, list)):
+                args = tuple(self._mask(arg) for arg in args)
+        except Exception as exc:
+            record.msg = f"<message not logged: {type(exc).__name__} while scrubbing it>"
+            record.args = ()
+            return True
+        record.msg = msg
+        record.args = args
         return True
 
 
