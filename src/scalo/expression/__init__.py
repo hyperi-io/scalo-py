@@ -44,6 +44,7 @@ See: docs/api/expression.md for the full profile specification.
 
 from .cel import (
     ExpressionError,
+    Program,
     compile_expression,
     diagnose,
     evaluate,
@@ -73,6 +74,7 @@ __all__ = [
     "Diagnostic",
     "ExpressionError",
     "ProfileConfig",
+    "Program",
     "Span",
     "TranspileError",
     "cascade_profile",

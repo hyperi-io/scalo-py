@@ -30,7 +30,7 @@ assert result is True
 | `diagnose(expr, profile=None)` | `list[Diagnostic]` (empty if valid) | an editor that underlines the call or token at fault |
 | `evaluate(expr, ctx)` | the typed result | one-shot evaluation |
 | `evaluate_condition(expr, ctx)` | `bool` | scoring conditions, alert triggers (missing fields -> `False`) |
-| `compile_expression(expr, profile=None)` | `cel.Program` | hot-path reuse: compile once, execute many |
+| `compile_expression(expr, profile=None)` | `Program` | hot-path reuse: compile once, execute many |
 | `transpile_to_clickhouse(expr, profile=None, *, json_columns=(), columns=None, json_fallback=None)` | `str` (SQL) | push CEL filters down into ClickHouse queries |
 
 `profile=None` enforces the profile the config cascade sets, and `evaluate` and `evaluate_condition` always do. `compile_expression`, `evaluate` and `transpile_to_clickhouse` raise `ExpressionError` on profile violations or syntax errors, with an `errors: list[str]` attribute carrying every diagnostic. [rules.md](rules.md) builds ordered first-match rule sets on top.
@@ -103,6 +103,8 @@ for record in stream:
 ```
 
 `compile_expression` validates against the profile and compiles once. `program.execute(ctx)` is the per-record hot path, with no parsing and no profile checks.
+
+`bool()` evaluates on every path, as the CEL spec defines it: a bool passes through, and a string converts from `1`, `t`, `true`, `TRUE` or `True` and their `0`, `f`, `false`, `FALSE`, `False` counterparts. Any other value is an evaluation error. The cel runtime has no `bool()`, so the returned `Program` registers it when the expression calls it. `program.execute` takes a mapping or a `cel.Context`, and a context that defines its own `bool` keeps it. The ClickHouse transpiler emits `toBool`, which agrees on those ten spellings and also accepts others, `yes` and mixed case among them.
 
 `evaluate_condition` suits routing rules, alert triggers, and `when:` clauses. Missing fields return `False` instead of raising:
 

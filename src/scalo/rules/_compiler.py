@@ -16,11 +16,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-import cel as _cel
 import grippo
 
 from scalo._grippo import panics_as_errors
-from scalo.expression.cel import compile_diagnosed
+from scalo.expression.cel import Program, compile_diagnosed
 from scalo.expression.profile import ProfileConfig, cascade_profile
 
 from ._errors import RuleDiagnostic, error, quoted, warning
@@ -106,7 +105,7 @@ class AllOf:
 class CelCondition:
     """A compiled CEL Fast condition and the top-level names it reads."""
 
-    program: _cel.Program
+    program: Program
     names: tuple[str, ...]
 
 

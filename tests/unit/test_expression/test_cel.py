@@ -8,6 +8,8 @@
 
 """Tests for the CEL expression evaluation module."""
 
+import logging
+
 import pytest
 
 from scalo.expression import (
@@ -20,6 +22,7 @@ from scalo.expression import (
     evaluate_condition,
     validate,
 )
+from scalo.expression.cel import EVALUATION_ERRORS
 
 # ── validate() ────────────────────────────────────────────────
 
@@ -470,3 +473,67 @@ class TestExpressionError:
     def test_single_error(self):
         err = ExpressionError(["bad syntax"])
         assert str(err) == "bad syntax"
+
+
+# ── bool() ────────────────────────────────────────────────────
+
+# (expression, variables, the result, or None when evaluation raises). The CEL spec gives bool(bool)
+# as identity and bool(string) as a conversion over these ten spellings, and anything else errors.
+BOOL_CASES = [
+    pytest.param("bool(x)", {"x": True}, True, id="bool-identity-true"),
+    pytest.param("bool(x)", {"x": False}, False, id="bool-identity-false"),
+    *(pytest.param("bool(x)", {"x": s}, True, id=f"string-{s}") for s in ("1", "t", "true", "TRUE", "True")),
+    *(pytest.param("bool(x)", {"x": s}, False, id=f"string-{s}") for s in ("0", "f", "false", "FALSE", "False")),
+    pytest.param('bool("true") && x > 1', {"x": 2}, True, id="literal-in-a-conjunction"),
+    pytest.param("bool(x)", {"x": "yes"}, None, id="unknown-spelling-errors"),
+    pytest.param("bool(x)", {"x": "tRuE"}, None, id="mixed-case-errors"),
+    pytest.param("bool(x)", {"x": ""}, None, id="empty-string-errors"),
+    pytest.param("bool(x)", {"x": 1}, None, id="int-has-no-overload"),
+    pytest.param("bool(x)", {}, None, id="missing-field-errors"),
+]
+
+
+def _execute_compiled(expr: str, data: dict):
+    return compile_expression(expr).execute(data)
+
+
+class TestBool:
+    """bool() validates, so every evaluation path runs it."""
+
+    @pytest.mark.parametrize("evaluator", [evaluate, _execute_compiled], ids=["evaluate", "compiled"])
+    @pytest.mark.parametrize(("expr", "data", "expected"), BOOL_CASES)
+    def test_evaluates(self, evaluator, expr, data, expected):
+        assert validate(expr) == []
+        if expected is None:
+            with pytest.raises(EVALUATION_ERRORS):
+                evaluator(expr, data)
+        else:
+            assert evaluator(expr, data) is expected
+
+    @pytest.mark.parametrize(("expr", "data", "expected"), BOOL_CASES)
+    def test_condition_is_false_on_an_error(self, expr, data, expected):
+        assert evaluate_condition(expr, data) is bool(expected)
+
+    @pytest.mark.parametrize(
+        ("functions", "expected"),
+        [({}, True), ({"bool": lambda _value: False}, False)],
+        ids=["gets-bool", "keeps-its-own-bool"],
+    )
+    def test_a_cel_context(self, functions, expected):
+        import cel
+
+        context = cel.Context(variables={"x": "t"}, functions=functions)
+        assert compile_expression("bool(x)").execute(context) is expected
+
+    def test_a_failed_conversion_logs_nothing(self, caplog):
+        caplog.set_level(logging.DEBUG, logger="cel")
+
+        assert evaluate_condition("bool(x)", {"x": "yes"}) is False
+        assert [r for r in caplog.records if r.name == "cel"] == []
+
+    def test_the_program_keeps_the_cel_programs_attributes(self):
+        program = compile_expression("bool(x) && y")
+
+        assert program.source == "bool(x) && y"
+        assert sorted(program.variables()) == ["x", "y"]
+        assert "bool" in program.functions()
