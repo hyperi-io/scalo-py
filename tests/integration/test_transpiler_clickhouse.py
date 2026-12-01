@@ -96,3 +96,21 @@ def test_a_division_with_no_fixed_type_is_left_to_evaluate(expr):
     with pytest.raises(TranspileError, match="no fixed type"):
         transpile_to_clickhouse(expr)
     assert evaluate(expr, ROW) is not None
+
+
+# CEL's ten bool() spellings, which ClickHouse's toBool reads the same way. ClickHouse takes more
+# (``yes``, any mixed case) where CEL errors, so those are outside "where both apply".
+_BOOL_SPELLINGS = ("1", "t", "true", "TRUE", "True", "0", "f", "false", "FALSE", "False")
+
+
+@pytest.mark.parametrize("text", _BOOL_SPELLINGS)
+@pytest.mark.parametrize("expr", ["bool(s)", "!bool(s)", "bool(s) == t"], ids=["bool", "not-bool", "compared"])
+def test_bool_agrees_with_to_bool(client, expr, text):
+    sql = transpile_to_clickhouse(expr)
+    pushed_down = client.query(
+        f"SELECT {sql} FROM (SELECT {{s:String}} AS s, true AS t)", parameters={"s": text}
+    ).result_rows[0][0]
+    in_process = evaluate(expr, {"s": text, "t": True})
+
+    assert isinstance(in_process, bool)
+    assert bool(pushed_down) is in_process, f"{expr!r} became {sql!r} for {text!r}"

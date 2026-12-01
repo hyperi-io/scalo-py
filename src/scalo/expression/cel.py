@@ -46,11 +46,14 @@ Usage::
 """
 
 import functools
+import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 try:
     import cel as _cel
+    from cel.stdlib import bool_ as _bool
 except ImportError as e:
     raise ImportError(
         "CEL expression support requires the 'expression' extra. Install with: pip install scalo[expression]"
@@ -62,6 +65,7 @@ from .profile import ProfileConfig, cascade_profile, check_profile, scan_profile
 __all__ = [
     "EVALUATION_ERRORS",
     "ExpressionError",
+    "Program",
     "compile_expression",
     "diagnose",
     "evaluate",
@@ -79,6 +83,21 @@ _CONDITION_CACHE_SIZE = 1024
 _PARSE_ERROR = re.compile(r"^ERROR: <input>:(\d+):(\d+): (.*)$", re.MULTILINE)
 
 
+# CEL standard functions the profile allows and the cel runtime lacks, registered per evaluation.
+_FUNCTIONS: dict[str, Callable[..., Any]] = {"bool": _bool}
+
+
+class _QuietFunctionFailures(logging.Filter):
+    """Drop the cel runtime's warning for a failed function of ours: the CEL error it becomes is the report."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        return not any(message.startswith(f"Python function '{name}' failed") for name in _FUNCTIONS)
+
+
+logging.getLogger("cel").addFilter(_QuietFunctionFailures())
+
+
 class ExpressionError(Exception):
     """Raised when an expression fails compilation or profile validation."""
 
@@ -87,11 +106,42 @@ class ExpressionError(Exception):
         super().__init__("; ".join(errors))
 
 
+class Program:
+    """A compiled CEL program that evaluates every standard function the profile allows, ``bool()`` included.
+
+    ``source``, ``variables()``, ``functions()`` and ``references()`` are the cel program's own.
+    """
+
+    __slots__ = ("_functions", "_program")
+
+    def __init__(self, program: _cel.Program) -> None:
+        self._program = program
+        called = set(program.functions())
+        self._functions = {name: fn for name, fn in _FUNCTIONS.items() if name in called}
+
+    def execute(self, context: dict[str, Any] | _cel.Context | None = None) -> Any:
+        """Evaluate the program against ``context``, a mapping of names to values or a ``cel.Context``.
+
+        A ``cel.Context`` that does not define one of the functions above has it added.
+        """
+        if not self._functions:
+            return self._program.execute(context)
+        if isinstance(context, _cel.Context):
+            for name, fn in self._functions.items():
+                if name not in context.functions:
+                    context.add_function(name, fn)
+            return self._program.execute(context)
+        return self._program.execute(_cel.Context(variables=context or {}, functions=self._functions))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._program, name)
+
+
 def _resolve(profile: ProfileConfig | None) -> ProfileConfig:
     return profile if profile is not None else cascade_profile()
 
 
-def _validated(expr: str, profile: ProfileConfig) -> tuple[_cel.Program | None, list[str]]:
+def _validated(expr: str, profile: ProfileConfig) -> tuple[Program | None, list[str]]:
     """Compile ``expr`` under ``profile``, or return every error that stops it."""
     if not expr or not expr.strip():
         return None, ["Expression is empty"]
@@ -99,7 +149,7 @@ def _validated(expr: str, profile: ProfileConfig) -> tuple[_cel.Program | None, 
     if profile_errors:
         return None, profile_errors
     try:
-        return _cel.compile(expr), []
+        return Program(_cel.compile(expr)), []
     except (ValueError, TypeError) as e:
         message = str(e)
         if "Failed to parse expression" in message:
@@ -119,7 +169,7 @@ def _parse_diagnostics(expr: str, message: str) -> list[Diagnostic]:
     return found or [Diagnostic(message)]
 
 
-def compile_diagnosed(expr: str, profile: ProfileConfig | None = None) -> tuple[_cel.Program | None, list[Diagnostic]]:
+def compile_diagnosed(expr: str, profile: ProfileConfig | None = None) -> tuple[Program | None, list[Diagnostic]]:
     """Compile ``expr``, or return every located problem that stops it.
 
     Args:
@@ -135,7 +185,7 @@ def compile_diagnosed(expr: str, profile: ProfileConfig | None = None) -> tuple[
     if found:
         return None, found
     try:
-        return _cel.compile(expr), []
+        return Program(_cel.compile(expr)), []
     except (ValueError, TypeError) as e:
         return None, _parse_diagnostics(expr, str(e))
 
@@ -172,7 +222,7 @@ def diagnose(expr: str, profile: ProfileConfig | None = None) -> list[Diagnostic
     return compile_diagnosed(expr, profile)[1]
 
 
-def compile_expression(expr: str, profile: ProfileConfig | None = None) -> _cel.Program:
+def compile_expression(expr: str, profile: ProfileConfig | None = None) -> Program:
     """Compile a CEL expression, enforcing the expression profile.
 
     Use this for hot paths where the same expression is evaluated
@@ -217,7 +267,7 @@ def evaluate(expr: str, data: dict[str, Any] | None = None) -> Any:
 
 
 @functools.lru_cache(maxsize=_CONDITION_CACHE_SIZE)
-def _condition_program(expr: str, profile: ProfileConfig) -> _cel.Program | None:
+def _condition_program(expr: str, profile: ProfileConfig) -> Program | None:
     return _validated(expr, profile)[0]
 
 
