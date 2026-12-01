@@ -12,6 +12,12 @@ A file a `ServiceApp` names with `--config`, `<PREFIX>_CONFIG` or `CLI_CONFIG` i
 
 **Consumer adjustment** -- a list built up across layers now needs its whole value in the top layer that sets it, or `@merge` in front of the env value to append. Move a user config file under `$XDG_CONFIG_HOME` where that is set. A service that passes `--config` beside a `settings.yaml` loses the `settings.yaml`, so fold it into the named file. Export as real env vars anything such a service took from `.env`, its `LOG_LEVEL`, `LOG_FORMAT`, `METRICS_ADDR` and config file name included.
 
+## Next release -- Env values are typed as scalo-rs types them (BEHAVIOUR CHANGE)
+
+An env value was parsed as TOML. It is typed by scalo-rs's rule, so `True`, `1e3`, `0x1F`, `1_000`, `inf`, `nan`, `2024-01-01` and `'abc'` (quotes included) stay text, `0123` reads as `123`, and `[a, b]` and `{a=b}` become a list and a table. `true`, `false`, `-5`, `1.50` and `"quoted"` read as before. `secrets.openbao.skip_verify`, `secrets.cache.enabled` and `metrics.otel.enabled` take `True` and `off` in any case and refuse other text. See [core-pillars/config.md](core-pillars/config.md#read-it-like-a-dict).
+
+**Consumer adjustment** -- read a flag through a typed model field, or set it lower-case `true`/`false`. A plain `settings.get()` of `True` is now the string `"True"`, and of `False` the truthy string `"False"`.
+
 ## Next release -- Config names follow scalo-rs (RENAME)
 
 | Old | New |

@@ -55,6 +55,7 @@ from typing import Any
 import httpx
 import stamina
 
+from scalo._bools import read_bool
 from scalo.crypto import CryptoProfile, _warn_verify_off_once, ssl_context
 from scalo.logger import logger
 
@@ -194,22 +195,6 @@ def _apply_request_headers(
     kwargs["headers"] = headers
 
 
-def _strict_bool(value: object, key: str) -> bool:
-    """Read ``value`` as true/false, 1/0, yes/no or on/off in any case.
-
-    Raises:
-        ValueError: ``value`` is none of those.
-    """
-    if isinstance(value, bool):
-        return value
-    word = str(value).strip().lower()
-    if word in ("true", "1", "yes", "on"):
-        return True
-    if word in ("false", "0", "no", "off"):
-        return False
-    raise ValueError(f"{key}: {value!r} is not a boolean")
-
-
 def _cascade_kwargs() -> dict[str, Any]:
     """Return client arguments from the cascade's ``http_client`` section, under scalo-rs's key names."""
     from scalo.config import settings
@@ -227,9 +212,7 @@ def _cascade_kwargs() -> dict[str, Any]:
     if section.get("max_retries") is not None:
         kwargs["retries"] = int(section["max_retries"])
     if section.get("retry_non_idempotent") is not None:
-        kwargs["retry_non_idempotent"] = _strict_bool(
-            section["retry_non_idempotent"], "http_client.retry_non_idempotent"
-        )
+        kwargs["retry_non_idempotent"] = read_bool(section["retry_non_idempotent"], "http_client.retry_non_idempotent")
     if section.get("user_agent"):
         kwargs["headers"] = {"User-Agent": str(section["user_agent"])}
     return kwargs

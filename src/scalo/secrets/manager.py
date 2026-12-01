@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from .._bools import read_bool
 from .._env_compat import control_var
 from .cache import DiskCache
 from .exceptions import (
@@ -132,6 +133,8 @@ def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
     skip_verify = cfg.get("skip_verify")
     if skip_verify is None:
         skip_verify = os.environ.get("VAULT_SKIP_VERIFY", "").lower() in _VAULT_TRUE
+    else:
+        skip_verify = read_bool(skip_verify, "secrets.openbao.skip_verify")
     timeout_secs = cfg.get("timeout_secs")
     return OpenBaoConfig(
         address=cfg.get("address") or os.environ.get("VAULT_ADDR", ""),
@@ -356,7 +359,7 @@ class SecretsManager:
         cache_cfg = config.get("cache", {})
         encryption_key = cls._get_encryption_key(cache_cfg)
         cache_config = CacheConfig(
-            enabled=cache_cfg.get("enabled", True),
+            enabled=read_bool(cache_cfg.get("enabled"), "secrets.cache.enabled", default=True),
             directory=cache_cfg.get("directory") or control_var("SECRETS_CACHE_DIR"),
             ttl_secs=cache_cfg.get("ttl_secs", int(control_var("SECRETS_CACHE_TTL") or "3600")),
             stale_grace_secs=cache_cfg.get("stale_grace_secs", 86400),

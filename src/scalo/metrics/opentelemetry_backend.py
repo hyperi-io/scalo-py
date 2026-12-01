@@ -37,6 +37,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .._bools import read_bool
 from ..logger import logger
 from ..otel_backoff import DEFAULT_ENDPOINTS, append_signal_path, normalise_protocol, signal_env
 from .base import MetricsBackend, NoOpMetric
@@ -310,7 +311,7 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
     from ..config import get_app_env
 
     return ResolvedOtelConfig(
-        enabled=bool(otel_config.get("enabled", True)),
+        enabled=read_bool(otel_config.get("enabled"), "metrics.otel.enabled", default=True),
         endpoint=endpoint,
         endpoint_verbatim=verbatim,
         protocol=protocol,
