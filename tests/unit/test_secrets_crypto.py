@@ -14,9 +14,8 @@ rejection, malformed envelope, nonce uniqueness, and envelope sniffing.
 Uses the real ``cryptography`` primitives -- no mocks.
 """
 
-from __future__ import annotations
-
 import json
+from pathlib import Path
 
 import pytest
 
@@ -25,6 +24,26 @@ from scalo.secrets.exceptions import CacheError
 
 KEY = b"operator-provided-passphrase"
 AAD = crypto.aad_for("db_password")
+# An envelope scalo-rs sealed, so a cache entry either library writes the other can read.
+SCALO_RS_ENVELOPE = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "secrets_cache_envelope.json").read_text("utf-8")
+)
+
+
+def test_opens_the_envelope_scalo_rs_sealed() -> None:
+    case = SCALO_RS_ENVELOPE
+    opened = crypto.open_envelope(case["key"].encode(), case["envelope"].encode(), crypto.aad_for(case["cache_key"]))
+    assert opened == case["plaintext"].encode()
+
+
+@pytest.mark.parametrize(
+    ("key", "cache_key"),
+    [("wrong-key", SCALO_RS_ENVELOPE["cache_key"]), (SCALO_RS_ENVELOPE["key"], "other_slot")],
+    ids=["wrong-key", "wrong-slot"],
+)
+def test_the_scalo_rs_envelope_refuses_another_key_or_slot(key: str, cache_key: str) -> None:
+    with pytest.raises(CacheError):
+        crypto.open_envelope(key.encode(), SCALO_RS_ENVELOPE["envelope"].encode(), crypto.aad_for(cache_key))
 
 
 def test_round_trip_recovers_plaintext() -> None:
