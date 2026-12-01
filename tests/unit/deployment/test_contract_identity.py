@@ -14,13 +14,14 @@ byte-equivalent output that the cross-language parity test will verify
 against the shared golden fixture once scalo-rs lands its implementation.
 """
 
-import os
+import logging
 import subprocess
+import threading
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
+from scalo.deployment import contract_identity
 from scalo.deployment.contract_identity import (
     DEFAULT_LABEL_NAMESPACE,
     KEY_SEGMENT,
@@ -99,9 +100,9 @@ def test_image_ref_rejects_whitespace_only() -> None:
         ContractIdentity(source_commit=VALID_SHA, image_ref="   ")
 
 
-def test_image_ref_rejects_leading_trailing_whitespace() -> None:
-    with pytest.raises(IdentityError, match="image_ref"):
-        ContractIdentity(source_commit=VALID_SHA, image_ref=f" {VALID_REF}")
+@pytest.mark.parametrize("ref", [f" {VALID_REF}", f"{VALID_REF} ", f"\t{VALID_REF}\n"])
+def test_image_ref_accepts_edge_whitespace_as_scalo_rs_does(ref: str) -> None:
+    assert ContractIdentity(source_commit=VALID_SHA, image_ref=ref).image_ref == ref
 
 
 def test_image_ref_rejects_bare_path_no_slash() -> None:
@@ -241,65 +242,77 @@ def test_as_yaml_annotations_values_double_quoted() -> None:
 # ---- detect classmethod ---------------------------------------------------
 
 
-def test_detect_uses_github_sha_env_first() -> None:
-    env = {"GITHUB_SHA": VALID_SHA, "CI_COMMIT_SHA": "f" * 40}
-    with patch.dict(os.environ, env, clear=False):
-        ident = ContractIdentity.detect(image_ref=VALID_REF)
-    assert ident.source_commit == VALID_SHA
+OTHER_SHA = "f" * 40
 
 
-def test_detect_falls_back_to_ci_commit_sha() -> None:
-    env = {"CI_COMMIT_SHA": VALID_SHA}
-    with patch.dict(os.environ, env, clear=False):
-        # Make sure GITHUB_SHA is absent
-        os.environ.pop("GITHUB_SHA", None)
-        ident = ContractIdentity.detect(image_ref=VALID_REF)
-    assert ident.source_commit == VALID_SHA
+@pytest.fixture
+def git_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make the working directory a fresh one-commit repo and return its HEAD SHA."""
+    git = ["git", "-c", "user.email=t@e.t", "-c", "user.name=t"]
+    for args in (["init", "--quiet"], ["commit", "--allow-empty", "-m", "init", "--quiet"]):
+        subprocess.run([*git, *args], cwd=tmp_path, check=True, encoding="utf-8", errors="replace")
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True, capture_output=True, encoding="utf-8", errors="replace"
+    ).stdout.strip()
+    monkeypatch.chdir(tmp_path)
+    return head
 
 
-def test_detect_falls_back_to_git_rev_parse(tmp_path: Path) -> None:
-    # Run inside a tempdir that's a fresh git repo with one commit
-    subprocess.run(
-        ["git", "init", "--quiet"],
-        cwd=str(tmp_path),
-        check=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    subprocess.run(
-        ["git", "-c", "user.email=t@e.t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init", "--quiet"],
-        cwd=str(tmp_path),
-        check=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    env_no_sha = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SHA", "CI_COMMIT_SHA")}
-    with patch.dict(os.environ, env_no_sha, clear=True):
-        prev_cwd = Path.cwd()
-        try:
-            os.chdir(str(tmp_path))
-            ident = ContractIdentity.detect(image_ref=VALID_REF)
-        finally:
-            os.chdir(str(prev_cwd))
-    # 40-char lowercase hex SHA
-    assert len(ident.source_commit) == 40
-    assert all(c in "0123456789abcdef" for c in ident.source_commit)
+@pytest.mark.parametrize(
+    ("github_sha", "ci_commit_sha", "expected"),
+    [
+        (VALID_SHA, OTHER_SHA, VALID_SHA),
+        (f"  {VALID_SHA.upper()}\n", None, VALID_SHA),
+        (None, f" {VALID_SHA.upper()} ", VALID_SHA),
+        ("not-a-sha", OTHER_SHA, OTHER_SHA),
+        ("not-a-sha", None, "git"),
+        (VALID_SHA[:-1], "also-not-a-sha", "git"),
+        ("", "", "git"),
+        (None, None, "git"),
+    ],
+)
+def test_detect_resolves_as_scalo_rs_does(
+    github_sha: str | None,
+    ci_commit_sha: str | None,
+    expected: str,
+    git_head: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GITHUB_SHA is trimmed and lowercased, and an invalid one falls through rather than failing."""
+    for name, value in (("GITHUB_SHA", github_sha), ("CI_COMMIT_SHA", ci_commit_sha)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    ident = ContractIdentity.detect(image_ref=VALID_REF)
+    assert ident.source_commit == (git_head if expected == "git" else expected)
 
 
-def test_detect_raises_when_no_sha_available(tmp_path: Path) -> None:
-    env_no_sha = {k: v for k, v in os.environ.items() if k not in ("GITHUB_SHA", "CI_COMMIT_SHA")}
-    # Use a tempdir that's NOT a git repo so rev-parse fails
-    with patch.dict(os.environ, env_no_sha, clear=True):
-        prev_cwd = Path.cwd()
-        try:
-            os.chdir(str(tmp_path))
-            with pytest.raises(IdentityError, match="source_commit"):
-                ContractIdentity.detect(image_ref=VALID_REF)
-        finally:
-            os.chdir(str(prev_cwd))
+def test_ci_commit_sha_logs_one_deprecation_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(contract_identity, "_legacy_sha_warned", threading.Event())
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    monkeypatch.setenv("CI_COMMIT_SHA", VALID_SHA)
+    with caplog.at_level(logging.WARNING, logger=contract_identity.__name__):
+        for _ in range(3):
+            assert ContractIdentity.detect(image_ref=VALID_REF).source_commit == VALID_SHA
+    warnings = [r.getMessage() for r in caplog.records if r.name == contract_identity.__name__]
+    assert len(warnings) == 1
+    assert "CI_COMMIT_SHA is deprecated" in warnings[0]
 
 
-def test_detect_rejects_invalid_image_ref() -> None:
-    env = {"GITHUB_SHA": VALID_SHA}
-    with patch.dict(os.environ, env, clear=False), pytest.raises(IdentityError, match="image_ref"):
+def test_detect_raises_when_no_sha_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_SHA", "not-a-sha")
+    monkeypatch.delenv("CI_COMMIT_SHA", raising=False)
+    # Not a git repo, so rev-parse fails too.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(IdentityError, match="source_commit"):
+        ContractIdentity.detect(image_ref=VALID_REF)
+
+
+def test_detect_rejects_invalid_image_ref(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GITHUB_SHA", VALID_SHA)
+    with pytest.raises(IdentityError, match="image_ref"):
         ContractIdentity.detect(image_ref="nginx:1.25")

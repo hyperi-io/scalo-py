@@ -24,7 +24,7 @@ The keys sit under `<namespace>.contract`, where `<namespace>` is the contract's
 |---|---|---|
 | `io.scalo.contract.version` | literal `v1` | constant -- the scheme version |
 | `io.scalo.contract.source-commit` | 40-char lowercase hex SHA | matches `^[0-9a-f]{40}$` exactly. No `sha256:` prefix, no whitespace |
-| `io.scalo.contract.image-ref` | `<registry>/<repo>:<tag>` OR `<registry>/<repo>@sha256:<digest>` | non-empty, includes `/`, and the registry host contains `.` or a port `:`, or is the literal `localhost` |
+| `io.scalo.contract.image-ref` | `<registry>/<repo>:<tag>` OR `<registry>/<repo>@sha256:<digest>` | non-empty, includes `/`, and the registry host contains `.` or a port `:`, or is the literal `localhost`. Edge whitespace is kept as given, as scalo-rs keeps it |
 
 The registry validation forbids an implicit `docker.io`, because an ambiguous registry breaks image provenance. Use the explicit form `docker.io/library/...` if you need Docker Hub.
 
@@ -44,11 +44,11 @@ class ContractIdentity:
 
 ### `detect(image_ref)` classmethod
 
-Auto-resolve `source_commit` from the environment:
+Auto-resolve `source_commit` from the environment, in scalo-rs's order:
 
-1. `GITHUB_SHA` env var (GitHub Actions).
-2. `CI_COMMIT_SHA` env var (GitLab).
-3. `git rev-parse HEAD` in the current working directory, with a 10 s timeout. A missing `git` or a timeout falls through.
+1. `GITHUB_SHA` env var (GitHub Actions), trimmed and lowercased. A value that is still not a 40-char hex SHA falls through to the next step.
+2. `CI_COMMIT_SHA` env var (GitLab), read the same way. Deprecated: scalo-rs does not read it, so it logs one warning per process and goes in the next release.
+3. `git rev-parse HEAD` in the current working directory, trimmed and lowercased, with a 10 s timeout. A missing `git` or a timeout falls through.
 
 If none yield a 40-char lowercase hex SHA, raises `IdentityError`.
 
