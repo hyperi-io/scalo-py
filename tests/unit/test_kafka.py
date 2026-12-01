@@ -27,14 +27,29 @@ class TestDefaults:
 
         assert PRODUCER_DEFAULTS["acks"] == "all"
 
-    def test_producer_defaults_no_idempotence(self):
-        """Producer defaults should use at-least-once (no idempotence)."""
+    def test_producer_defaults_are_idempotent(self):
+        """Producer defaults turn idempotence on with acks=all, as scalo-rs does."""
         from scalo.kafka.config import PRODUCER_DEFAULTS
 
-        # At-least-once: acks=all + retries, but no idempotence
-        assert "enable.idempotence" not in PRODUCER_DEFAULTS
+        assert PRODUCER_DEFAULTS["enable.idempotence"] is True
         assert PRODUCER_DEFAULTS["acks"] == "all"
         assert PRODUCER_DEFAULTS["retries"] >= 1
+
+    def test_consumer_defaults_use_cooperative_sticky(self):
+        """A group mixing scalo-py and scalo-rs members agrees on one assignor."""
+        from scalo.kafka.config import CONSUMER_DEFAULTS
+
+        assert CONSUMER_DEFAULTS["partition.assignment.strategy"] == "cooperative-sticky"
+
+    @pytest.mark.parametrize("user_key", ["message.timeout.ms", "delivery.timeout.ms"])
+    def test_a_user_delivery_timeout_replaces_the_default_under_either_name(self, user_key):
+        """librdkafka takes whichever of the pair it applies last, so only the user's may survive."""
+        from scalo.kafka.config import PRODUCER_DEFAULTS, merge_config
+
+        merged = merge_config({user_key: 5000}, PRODUCER_DEFAULTS)
+        assert merged[user_key] == 5000
+        other = "delivery.timeout.ms" if user_key == "message.timeout.ms" else "message.timeout.ms"
+        assert other not in merged
 
     def test_producer_defaults_has_zstd_compression(self):
         """Producer defaults should use zstd compression at level 3."""
@@ -3327,3 +3342,28 @@ class TestKafkaHealthExports:
         assert KafkaConsumerHealth is not None
         assert HealthCheckResult is not None
         assert HealthIssue is not None
+
+
+@pytest.mark.parametrize(
+    ("user", "idempotent"),
+    [
+        pytest.param({}, True, id="defaults"),
+        pytest.param({"acks": "1"}, False, id="acks-1"),
+        pytest.param({"request.required.acks": 0}, False, id="acks-0-alias"),
+        pytest.param({"acks": -1}, True, id="acks-minus-1"),
+        pytest.param({"retries": 0}, False, id="no-retries"),
+        pytest.param({"max.in.flight": 6}, False, id="six-in-flight"),
+        pytest.param({"max.in.flight.requests.per.connection": 5}, True, id="five-in-flight"),
+        pytest.param({"acks": "1", "enable.idempotence": True}, True, id="explicit-user-choice-kept"),
+    ],
+)
+def test_default_idempotence_yields_to_settings_librdkafka_refuses_beside_it(user, idempotent):
+    from confluent_kafka import Producer
+
+    from scalo.kafka.config import PRODUCER_DEFAULTS, merge_config
+
+    merged = merge_config({"bootstrap.servers": "localhost:1", **user}, PRODUCER_DEFAULTS)
+    assert merged.get("enable.idempotence", False) is idempotent
+    if "enable.idempotence" in user:
+        return
+    Producer(merged).flush(0)

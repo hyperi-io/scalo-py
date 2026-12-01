@@ -301,3 +301,79 @@ class TestAsyncHttpClient:
         async with AsyncHttpClient() as client:
             response = await client.delete("https://api.example.com/users/1")
             assert response.status_code == 204
+
+
+class TestFromCascade:
+    """``from_cascade`` reads the ``http_client`` section under scalo-rs's key names."""
+
+    def test_reads_the_section_and_kwargs_win(self):
+        from scalo.config import settings
+        from scalo.http.client import HttpClient
+
+        settings.set(
+            "http_client",
+            {
+                "timeout_secs": 12,
+                "connect_timeout_secs": 3,
+                "max_retries": 1,
+                "min_retry_interval_ms": 50,
+                "max_retry_interval_ms": 2000,
+                "retry_non_idempotent": True,
+                "user_agent": "probe/1",
+            },
+        )
+        try:
+            client = HttpClient.from_cascade("https://example.com", retries=5, crypto_profile=None)
+            timeout = client._client.timeout
+            assert (timeout.read, timeout.connect) == (12.0, 3.0)
+            assert client._retries == 5
+            assert (client._min_retry_interval, client._max_retry_interval) == (0.05, 2.0)
+            assert client._retry_non_idempotent is True
+            assert client._client.headers["User-Agent"] == "probe/1"
+            client.close()
+        finally:
+            settings.unset("http_client", force=True)
+
+    def test_without_a_section_takes_the_defaults(self):
+        from scalo.http.client import HttpClient
+
+        client = HttpClient.from_cascade(crypto_profile=None)
+        timeout = client._client.timeout
+        assert (timeout.read, timeout.connect, client._retries) == (30.0, 10.0, 3)
+        client.close()
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        pytest.param("false", False, id="quoted-false"),
+        pytest.param("off", False, id="off"),
+        pytest.param("0", False, id="zero-text"),
+        pytest.param(0, False, id="zero"),
+        pytest.param("true", True, id="quoted-true"),
+        pytest.param(True, True, id="bool"),
+    ],
+)
+def test_retry_non_idempotent_reads_a_bool_strictly(configured, expected):
+    from scalo.config import settings
+    from scalo.http.client import HttpClient
+
+    settings.set("http_client", {"retry_non_idempotent": configured})
+    try:
+        client = HttpClient.from_cascade(crypto_profile=None)
+        assert client._retry_non_idempotent is expected
+        client.close()
+    finally:
+        settings.unset("http_client", force=True)
+
+
+def test_an_unreadable_retry_non_idempotent_is_refused():
+    from scalo.config import settings
+    from scalo.http.client import HttpClient
+
+    settings.set("http_client", {"retry_non_idempotent": "maybe"})
+    try:
+        with pytest.raises(ValueError, match="is not a boolean"):
+            HttpClient.from_cascade(crypto_profile=None)
+    finally:
+        settings.unset("http_client", force=True)

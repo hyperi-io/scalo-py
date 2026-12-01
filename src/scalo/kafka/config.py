@@ -57,6 +57,7 @@ def mask_credentials(config: dict[str, Any]) -> dict[str, Any]:
 PRODUCER_DEFAULTS: dict[str, Any] = {
     # Delivery guarantees (at-least-once)
     "acks": "all",  # Wait for all replicas (ensures durability)
+    "enable.idempotence": True,  # No duplicate or reordered writes on a retry
     "retries": 5,  # Retry on transient failures
     "retry.backoff.ms": 100,  # Backoff between retries
     # Timeouts
@@ -80,6 +81,8 @@ CONSUMER_DEFAULTS: dict[str, Any] = {
     # Fetch settings
     "fetch.min.bytes": 1,  # Return immediately with any data
     "fetch.wait.max.ms": 500,  # Max wait for fetch.min.bytes (librdkafka naming)
+    # Incremental rebalances. librdkafka refuses a group whose members mix this with range or roundrobin.
+    "partition.assignment.strategy": "cooperative-sticky",
 }
 
 ADMIN_DEFAULTS: dict[str, Any] = {
@@ -99,12 +102,28 @@ _LIBRDKAFKA_ALIASES: tuple[tuple[str, str], ...] = (
     ("retries", "message.send.max.retries"),
     ("compression.type", "compression.codec"),
     ("acks", "request.required.acks"),
+    ("delivery.timeout.ms", "message.timeout.ms"),
 )
 
 
 # =============================================================================
 # Configuration Utilities
 # =============================================================================
+
+
+def _idempotence_refused(config: dict[str, Any]) -> bool:
+    """Return True when ``config`` sets acks, retries or in-flight requests librdkafka refuses with idempotence."""
+    acks = str(config.get("acks", config.get("request.required.acks", "all"))).lower()
+    retries = config.get("retries", config.get("message.send.max.retries"))
+    in_flight = config.get("max.in.flight", config.get("max.in.flight.requests.per.connection"))
+    try:
+        return (
+            acks not in ("all", "-1")
+            or (retries is not None and int(retries) == 0)
+            or (in_flight is not None and int(in_flight) > 5)
+        )
+    except TypeError, ValueError:
+        return False
 
 
 def merge_config(
@@ -140,6 +159,10 @@ def merge_config(
     codec = merged.get("compression.type", merged.get("compression.codec"))
     if "compression.level" in defaults and "compression.level" not in user_config and str(codec).lower() != "zstd":
         del merged["compression.level"]
+
+    # librdkafka refuses idempotence beside these, so a user's explicit choice outranks our default.
+    if "enable.idempotence" in defaults and "enable.idempotence" not in user_config and _idempotence_refused(merged):
+        del merged["enable.idempotence"]
 
     # Handle SSL verification
     if not verify_ssl:

@@ -112,7 +112,7 @@ async def test_async_client_traceparent_rides_every_retry():
 
 
 class _ApplyThenFail(http.server.BaseHTTPRequestHandler):
-    """Apply the request, then answer 503 (path /503) or drop the connection (path /drop)."""
+    """Apply the request, then answer the status its path names (/503) or drop the connection (path /drop)."""
 
     hits: list[str]
 
@@ -123,7 +123,8 @@ class _ApplyThenFail(http.server.BaseHTTPRequestHandler):
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             return
-        self.send_response(503)
+        status = int(self.path.lstrip("/")) if self.path.lstrip("/").isdigit() else 503
+        self.send_response(status)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -135,6 +136,15 @@ class _ApplyThenFail(http.server.BaseHTTPRequestHandler):
         self._handle()
 
     def do_POST(self) -> None:
+        self._handle()
+
+    def do_DELETE(self) -> None:
+        self._handle()
+
+    def do_OPTIONS(self) -> None:
+        self._handle()
+
+    def do_PURGE(self) -> None:
         self._handle()
 
     def do_PATCH(self) -> None:
@@ -172,6 +182,17 @@ _MUTATION_CASES = [
     pytest.param("POST", "/503", {"retry_non_idempotent": True}, {}, 3, id="post-opted-in-retried"),
     pytest.param("PUT", "/503", {}, {}, 3, id="put-replayable-retried"),
     pytest.param("GET", "/drop", {}, {}, 3, id="get-replayable-retried"),
+    pytest.param("DELETE", "/503", {}, {}, 3, id="delete-replayable-retried"),
+    pytest.param("OPTIONS", "/503", {}, {}, 3, id="options-replayable-retried"),
+    pytest.param("PURGE", "/503", {}, {}, 1, id="purge-not-idempotent-not-retried"),
+    pytest.param("GET", "/408", {}, {}, 3, id="408-retried"),
+    pytest.param("GET", "/429", {}, {}, 3, id="429-retried"),
+    pytest.param("GET", "/500", {}, {}, 3, id="500-retried"),
+    pytest.param("GET", "/502", {}, {}, 3, id="502-retried"),
+    pytest.param("GET", "/504", {}, {}, 3, id="504-retried"),
+    pytest.param("GET", "/501", {}, {}, 1, id="501-not-retried"),
+    pytest.param("GET", "/505", {}, {}, 1, id="505-not-retried"),
+    pytest.param("GET", "/404", {}, {}, 1, id="404-not-retried"),
 ]
 
 
@@ -204,3 +225,80 @@ def test_new_idempotency_key_is_unique():
     assert len(keys) == 20  # all unique
     for k in keys:
         uuid.UUID(k)  # parses as a valid UUID
+
+
+def _status_transport(status: int, calls: list[int], headers: dict[str, str] | None = None) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        return httpx.Response(status, headers=headers or {})
+
+    return httpx.MockTransport(handler)
+
+
+def test_retries_count_after_the_first_attempt():
+    calls: list[int] = []
+    client = HttpClient(transport=_status_transport(503, calls), min_retry_interval=0.001, crypto_profile=None)
+    with client, pytest.raises(httpx.HTTPStatusError):
+        client.get("https://example.com/")
+    assert len(calls) == 4
+
+
+def test_zero_retries_sends_once():
+    calls: list[int] = []
+    client = HttpClient(transport=_status_transport(503, calls), retries=0, crypto_profile=None)
+    with client, pytest.raises(httpx.HTTPStatusError):
+        client.get("https://example.com/")
+    assert len(calls) == 1
+
+
+def _status_error(status: int, retry_after: str | None = None) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", "https://example.com/")
+    headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    response = httpx.Response(status, headers=headers, request=request)
+    return httpx.HTTPStatusError("x", request=request, response=response)
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "expected"),
+    [
+        pytest.param("2", 2.0, id="seconds"),
+        pytest.param("90", 30.0, id="capped-at-the-ceiling"),
+        pytest.param("0", 0.0, id="zero"),
+        pytest.param("Thu, 01 Jan 1970 00:00:00 GMT", 0.0, id="date-in-the-past"),
+        pytest.param("Thu, 01 Jan 1970 00:00:00 -0000", 0.0, id="date-with-no-zone"),
+        pytest.param("Thu, 01 Jan 2099 00:00:00", 30.0, id="naive-future-date-capped"),
+        pytest.param("soon", 0.1, id="unreadable-falls-back"),
+    ],
+)
+def test_backoff_takes_retry_after_capped(retry_after, expected):
+    from scalo.http.client import _backoff
+
+    wait = _backoff(True, 0.1, 30.0)(_status_error(429, retry_after))
+    if retry_after == "soon":
+        assert 0.08 <= wait <= 0.12
+    else:
+        assert wait == expected
+
+
+def test_backoff_doubles_with_jitter_and_caps():
+    from scalo.http.client import _backoff
+
+    hook = _backoff(True, 0.1, 0.5)
+    waits = [hook(_status_error(503)) for _ in range(5)]
+    for wait, base in zip(waits, [0.1, 0.2, 0.4, 0.8, 1.6], strict=True):
+        assert isinstance(wait, float)
+        assert min(0.5, base * 0.8) <= wait <= min(0.5, base * 1.2)
+
+
+@pytest.mark.parametrize(
+    ("replayable", "error", "expected"),
+    [
+        pytest.param(False, _status_error(503), False, id="not-replayable"),
+        pytest.param(True, _status_error(404), False, id="404"),
+        pytest.param(True, _status_error(501), False, id="501"),
+    ],
+)
+def test_backoff_refuses(replayable, error, expected):
+    from scalo.http.client import _backoff
+
+    assert _backoff(replayable, 0.1, 30.0)(error) is expected

@@ -29,17 +29,27 @@ to inject a W3C trace-context header on a single request, or wire it
 globally via httpx event hooks at construction time (see
 ``HttpClient.__init__`` extras).
 
-**Idempotent retries** -- POST and PATCH are never retried by default,
-because a retried request may already have landed. A request opts in with
-``idempotency_key="<uuid>"`` (sent as the ``Idempotency-Key`` header, which
-services such as Stripe and AWS deduplicate on) or its own
-``Idempotency-Key`` header. A client whose endpoint dedupes, or whose POST
-is a read, opts in for every request with ``retry_non_idempotent=True``.
+**Retry policy** -- the one scalo-rs's client uses: 408, 429, 500, 502, 503 and
+504 retry, ``Retry-After`` is honoured up to the ceiling, and the wait doubles
+from 100 ms to 30 s with 20% jitter either side. ``retries`` counts the
+retries after the first attempt. On a status that is still failing when the
+retries run out, scalo-py raises ``httpx.HTTPStatusError`` where scalo-rs
+returns the response.
+
+**Idempotent retries** -- only GET, HEAD, PUT, DELETE and OPTIONS are
+replayed by default, because any other request may already have landed. A
+request opts in with ``idempotency_key="<uuid>"`` (sent as the
+``Idempotency-Key`` header, which services such as Stripe and AWS deduplicate
+on) or its own ``Idempotency-Key`` header. A client whose endpoint dedupes,
+or whose POST is a read, opts in for every request with
+``retry_non_idempotent=True``.
 """
 
-from __future__ import annotations
-
+import email.utils
+import random
 import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -50,7 +60,15 @@ from scalo.logger import logger
 
 # Default configuration
 DEFAULT_TIMEOUT = 30.0  # Solves B113 bandit warnings
+DEFAULT_CONNECT_TIMEOUT = 10.0
 DEFAULT_RETRIES = 3
+MIN_RETRY_INTERVAL = 0.1
+MAX_RETRY_INTERVAL = 30.0
+
+_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
+_JITTER = 0.2
+_MAX_DOUBLINGS = 16
 
 
 def _apply_crypto_posture(
@@ -105,7 +123,7 @@ class _RetriedHTTPError(Exception):
 
 
 def _is_retryable(exc: BaseException) -> bool:
-    """Retry on transport errors and 5xx server errors, never on 4xx or a request httpx refused to send."""
+    """Retry on transport errors and a 408, 429, 500, 502, 503 or 504, never on a request httpx refused to send."""
     if isinstance(exc, _RetriedHTTPError):
         exc = exc.error
     # httpx refused to send the request, for a header value holding a line break or a URL with no http scheme, so every attempt fails the same way.
@@ -114,21 +132,47 @@ def _is_retryable(exc: BaseException) -> bool:
     if isinstance(exc, httpx.TransportError):
         return True
     if isinstance(exc, httpx.HTTPStatusError):
-        return 500 <= exc.response.status_code < 600
+        return exc.response.status_code in _RETRY_STATUSES
     return False
 
 
-_NON_IDEMPOTENT_METHODS = frozenset({"POST", "PATCH"})
+def _retry_after(response: httpx.Response) -> float | None:
+    """Return the wait a ``Retry-After`` header asks for, in seconds, or None without a readable one."""
+    value = response.headers.get("retry-after", "").strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except TypeError, ValueError:
+        return None
+    # RFC 9110 dates are GMT, and a date with no zone, or "-0000", parses naive.
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
-def _never_retry(_exc: BaseException) -> bool:
-    """Refuse every retry, for a request that may already have landed."""
-    return False
+def _backoff(replayable: bool, min_wait: float, max_wait: float) -> Callable[[Exception], bool | float]:
+    """Return a stamina hook giving each retry's wait: the server's ``Retry-After``, else a jittered doubling."""
+    failures = 0
+
+    def hook(exc: Exception) -> bool | float:
+        nonlocal failures
+        if not replayable or not _is_retryable(exc):
+            return False
+        failures += 1
+        error = exc.error if isinstance(exc, _RetriedHTTPError) else exc
+        hint = _retry_after(error.response) if isinstance(error, httpx.HTTPStatusError) else None
+        if hint is not None:
+            return min(hint, max_wait)
+        doubled = min_wait * 2 ** min(failures - 1, _MAX_DOUBLINGS)
+        return min(max_wait, doubled * random.uniform(1 - _JITTER, 1 + _JITTER))
+
+    return hook
 
 
 def _replayable(method: str, kwargs: dict[str, Any], retry_non_idempotent: bool, client_headers: httpx.Headers) -> bool:
     """Return True when resending the request cannot apply it twice."""
-    if retry_non_idempotent or method.upper() not in _NON_IDEMPOTENT_METHODS:
+    if retry_non_idempotent or method.upper() in _IDEMPOTENT_METHODS:
         return True
     # A key set on the client is sent with every request, so it counts as much as a per-request one.
     return "idempotency-key" in client_headers or "idempotency-key" in httpx.Headers(kwargs.get("headers"))
@@ -148,6 +192,47 @@ def _apply_request_headers(
     if idempotency_key is not None:
         headers["Idempotency-Key"] = idempotency_key
     kwargs["headers"] = headers
+
+
+def _strict_bool(value: object, key: str) -> bool:
+    """Read ``value`` as true/false, 1/0, yes/no or on/off in any case.
+
+    Raises:
+        ValueError: ``value`` is none of those.
+    """
+    if isinstance(value, bool):
+        return value
+    word = str(value).strip().lower()
+    if word in ("true", "1", "yes", "on"):
+        return True
+    if word in ("false", "0", "no", "off"):
+        return False
+    raise ValueError(f"{key}: {value!r} is not a boolean")
+
+
+def _cascade_kwargs() -> dict[str, Any]:
+    """Return client arguments from the cascade's ``http_client`` section, under scalo-rs's key names."""
+    from scalo.config import settings
+
+    section = settings.get("http_client") or {}
+    kwargs: dict[str, Any] = {}
+    seconds = {"timeout_secs": "timeout", "connect_timeout_secs": "connect_timeout"}
+    millis = {"min_retry_interval_ms": "min_retry_interval", "max_retry_interval_ms": "max_retry_interval"}
+    for key, name in seconds.items():
+        if section.get(key) is not None:
+            kwargs[name] = float(section[key])
+    for key, name in millis.items():
+        if section.get(key) is not None:
+            kwargs[name] = float(section[key]) / 1000
+    if section.get("max_retries") is not None:
+        kwargs["retries"] = int(section["max_retries"])
+    if section.get("retry_non_idempotent") is not None:
+        kwargs["retry_non_idempotent"] = _strict_bool(
+            section["retry_non_idempotent"], "http_client.retry_non_idempotent"
+        )
+    if section.get("user_agent"):
+        kwargs["headers"] = {"User-Agent": str(section["user_agent"])}
+    return kwargs
 
 
 def new_idempotency_key() -> str:
@@ -188,6 +273,9 @@ class HttpClient:
         cafile: str | None = None,
         capath: str | None = None,
         retry_non_idempotent: bool = False,
+        connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
+        min_retry_interval: float = MIN_RETRY_INTERVAL,
+        max_retry_interval: float = MAX_RETRY_INTERVAL,
         **client_kwargs: Any,
     ) -> None:
         """Initialise HTTP client.
@@ -195,7 +283,7 @@ class HttpClient:
         Args:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
-            retries: Number of retry attempts (default: 3)
+            retries: Retries after the first attempt (default: 3, so 4 attempts)
             crypto_profile: TLS posture to bake in (default PROD = commercial
                 floor). ``None`` opts out (plain httpx defaults). See
                 :func:`scalo.crypto.ssl_context`.
@@ -203,6 +291,9 @@ class HttpClient:
             capath: OpenSSL CA directory (optional).
             retry_non_idempotent: Retry POST and PATCH without an idempotency key. Only for
                 endpoints that dedupe, or a POST that only reads.
+            connect_timeout: Seconds to wait for a connection (default: 10.0).
+            min_retry_interval: First retry's wait in seconds, doubled each retry (default: 0.1).
+            max_retry_interval: Longest wait between retries in seconds, ``Retry-After`` included (default: 30.0).
             **client_kwargs: Additional arguments passed to httpx.Client. Pass
                 ``verify=False`` (or a custom context) to fully override the
                 posture - e.g. a dev/test server with a self-signed cert.
@@ -210,10 +301,12 @@ class HttpClient:
         self._timeout = timeout
         self._retries = retries
         self._retry_non_idempotent = retry_non_idempotent
+        self._min_retry_interval = min_retry_interval
+        self._max_retry_interval = max_retry_interval
         _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath)
         self._client = httpx.Client(
             base_url=base_url or "",
-            timeout=httpx.Timeout(timeout),
+            timeout=httpx.Timeout(timeout, connect=connect_timeout),
             **client_kwargs,
         )
         logger.debug(
@@ -222,6 +315,16 @@ class HttpClient:
             timeout=timeout,
             retries=retries,
         )
+
+    @classmethod
+    def from_cascade(cls, base_url: str | None = None, **kwargs: Any) -> HttpClient:
+        """Build a client from the cascade's ``http_client`` section, ``kwargs`` winning over it.
+
+        Keys, as scalo-rs reads them: ``timeout_secs`` (30), ``connect_timeout_secs`` (10),
+        ``max_retries`` (3), ``min_retry_interval_ms`` (100), ``max_retry_interval_ms`` (30000),
+        ``retry_non_idempotent`` (false) and ``user_agent``.
+        """
+        return cls(base_url, **(_cascade_kwargs() | kwargs))
 
     def __enter__(self) -> HttpClient:
         """Context manager entry."""
@@ -246,10 +349,11 @@ class HttpClient:
     ) -> httpx.Response:
         """Execute HTTP request with stamina-driven retries.
 
-        Retries on transport errors and 5xx responses with exponential backoff
-        and jitter. 4xx responses surface immediately. POST and PATCH are sent
-        once unless the request carries an idempotency key or the client was
-        built with ``retry_non_idempotent=True``.
+        Retries on transport errors and a 408, 429, 500, 502, 503 or 504, as the
+        module docstring sets out. Any other status surfaces at once. A method
+        other than GET, HEAD, PUT, DELETE or OPTIONS is sent once unless the
+        request carries an idempotency key or the client was built with
+        ``retry_non_idempotent=True``.
 
         Args:
             method: HTTP method (GET, POST, etc.)
@@ -270,18 +374,16 @@ class HttpClient:
             httpx.HTTPError: On non-retryable errors or after retries exhausted
         """
         _apply_request_headers(kwargs, traceparent, idempotency_key)
-        retry_on = (
-            _is_retryable
-            if _replayable(method, kwargs, self._retry_non_idempotent, self._client.headers)
-            else _never_retry
+        retry_on = _backoff(
+            _replayable(method, kwargs, self._retry_non_idempotent, self._client.headers),
+            self._min_retry_interval,
+            self._max_retry_interval,
         )
         try:
             for attempt in stamina.retry_context(
                 on=retry_on,
-                attempts=self._retries,
-                wait_initial=0.5,
-                wait_max=10.0,
-                wait_jitter=1.0,
+                attempts=self._retries + 1,
+                timeout=None,
             ):
                 with attempt:
                     try:
@@ -417,6 +519,9 @@ class AsyncHttpClient:
         cafile: str | None = None,
         capath: str | None = None,
         retry_non_idempotent: bool = False,
+        connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
+        min_retry_interval: float = MIN_RETRY_INTERVAL,
+        max_retry_interval: float = MAX_RETRY_INTERVAL,
         **client_kwargs: Any,
     ) -> None:
         """Initialise async HTTP client.
@@ -424,7 +529,7 @@ class AsyncHttpClient:
         Args:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
-            retries: Number of retry attempts (default: 3)
+            retries: Retries after the first attempt (default: 3, so 4 attempts)
             crypto_profile: TLS posture to bake in (default PROD = commercial
                 floor). ``None`` opts out (plain httpx defaults). See
                 :func:`scalo.crypto.ssl_context`.
@@ -432,6 +537,9 @@ class AsyncHttpClient:
             capath: OpenSSL CA directory (optional).
             retry_non_idempotent: Retry POST and PATCH without an idempotency key. Only for
                 endpoints that dedupe, or a POST that only reads.
+            connect_timeout: Seconds to wait for a connection (default: 10.0).
+            min_retry_interval: First retry's wait in seconds, doubled each retry (default: 0.1).
+            max_retry_interval: Longest wait between retries in seconds, ``Retry-After`` included (default: 30.0).
             **client_kwargs: Additional arguments passed to httpx.AsyncClient.
                 Pass ``verify=False`` (or a custom context) to fully override the
                 posture - e.g. a dev/test server with a self-signed cert.
@@ -439,10 +547,12 @@ class AsyncHttpClient:
         self._timeout = timeout
         self._retries = retries
         self._retry_non_idempotent = retry_non_idempotent
+        self._min_retry_interval = min_retry_interval
+        self._max_retry_interval = max_retry_interval
         _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath)
         self._client = httpx.AsyncClient(
             base_url=base_url or "",
-            timeout=httpx.Timeout(timeout),
+            timeout=httpx.Timeout(timeout, connect=connect_timeout),
             **client_kwargs,
         )
         logger.debug(
@@ -451,6 +561,14 @@ class AsyncHttpClient:
             timeout=timeout,
             retries=retries,
         )
+
+    @classmethod
+    def from_cascade(cls, base_url: str | None = None, **kwargs: Any) -> AsyncHttpClient:
+        """Build a client from the cascade's ``http_client`` section, ``kwargs`` winning over it.
+
+        See :meth:`HttpClient.from_cascade` for the keys.
+        """
+        return cls(base_url, **(_cascade_kwargs() | kwargs))
 
     async def __aenter__(self) -> AsyncHttpClient:
         """Async context manager entry."""
@@ -479,18 +597,16 @@ class AsyncHttpClient:
         idempotency_key semantics.
         """
         _apply_request_headers(kwargs, traceparent, idempotency_key)
-        retry_on = (
-            _is_retryable
-            if _replayable(method, kwargs, self._retry_non_idempotent, self._client.headers)
-            else _never_retry
+        retry_on = _backoff(
+            _replayable(method, kwargs, self._retry_non_idempotent, self._client.headers),
+            self._min_retry_interval,
+            self._max_retry_interval,
         )
         try:
             async for attempt in stamina.retry_context(
                 on=retry_on,
-                attempts=self._retries,
-                wait_initial=0.5,
-                wait_max=10.0,
-                wait_jitter=1.0,
+                attempts=self._retries + 1,
+                timeout=None,
             ):
                 with attempt:
                     try:
