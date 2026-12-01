@@ -127,13 +127,13 @@ POST body:
 {
   "product": "orders-api",
   "current_version": "1.2.0",
-  "os": "Linux",
+  "os": "linux",
   "arch": "x86_64",
   "instance_id": "4f9f9577-e391-5835-8236-3e88e902b11b"
 }
 ```
 
-scalo-rs sends the same fields. `os` here is Python's platform name (`Linux`), where scalo-rs sends Rust's lowercase `linux`. `deployment` is never sent, because operators embed sensitive names in free-form deployment strings, and the field stays local. `instance_id` is included unless `version_check.send_instance_id: false`, which yields a payload with no identifier at all.
+scalo-rs sends the same fields with the same values. `os` is `linux`, `macos` or `windows`, and `arch` is `x86_64` or `aarch64`, Rust's names for the platform. `deployment` is never sent, because operators embed sensitive names in free-form deployment strings, and the field stays local. `instance_id` is included unless `version_check.send_instance_id: false`, which yields a payload with no identifier at all.
 
 Response:
 

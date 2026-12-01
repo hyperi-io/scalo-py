@@ -21,6 +21,10 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
+## Next release -- The version check sends scalo-rs's `os` and `arch` (BEHAVIOUR CHANGE)
+
+The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` or `aarch64`, the values scalo-rs sends, where it sent Python's `Linux`, `Darwin`, `AMD64` and `arm64`. See [api/version-check.md](api/version-check.md#payload). **Consumer adjustment** -- none in a service. A version-check server that grouped by the old values reads the new ones.
+
 ## Next release -- The log scrubber is grippo (BEHAVIOUR CHANGE)
 
 Secrets, credential names and pairs, PII and the rules `regex` test run on grippo, and `regex`, `phonenumbers` and `python-stdnum` leave the base install. A value masked by its name logs as `[CREDENTIAL_FIELD_REDACTED]` where it logged `***REDACTED***`, in record fields, message text and `SensitiveDataFilter` alike. An int past 64 bits in a field logs as its decimal text.

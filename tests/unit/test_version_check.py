@@ -199,6 +199,38 @@ class TestPayloadShape:
         payload = self._capture_payload(send_instance_id=False)
         assert set(payload) == {"product", "current_version", "os", "arch"}
 
+    def test_payload_sends_the_host_platform_as_scalo_rs_names_it(self):
+        import platform
+
+        from scalo.version_check.checker import _payload_arch, _payload_os
+
+        payload = self._capture_payload()
+        assert payload["os"] == _payload_os(platform.system())
+        assert payload["arch"] == _payload_arch(platform.machine())
+        assert payload["os"] == payload["os"].lower()
+
+    @pytest.mark.parametrize(
+        ("system", "machine", "os_name", "arch"),
+        [
+            ("Linux", "x86_64", "linux", "x86_64"),
+            ("Linux", "aarch64", "linux", "aarch64"),
+            ("Darwin", "arm64", "macos", "aarch64"),
+            ("Darwin", "x86_64", "macos", "x86_64"),
+            ("Windows", "AMD64", "windows", "x86_64"),
+            ("Windows", "ARM64", "windows", "aarch64"),
+            ("Linux", "i686", "linux", "x86"),
+            ("Linux", "ppc64le", "linux", "powerpc64"),
+            ("FreeBSD", "riscv64", "freebsd", "riscv64"),
+            (" Linux\n", " x86_64 ", "linux", "x86_64"),
+            ("", "", "", ""),
+        ],
+    )
+    def test_os_and_arch_take_scalo_rs_names(self, system, machine, os_name, arch):
+        from scalo.version_check.checker import _payload_arch, _payload_os
+
+        assert _payload_os(system) == os_name
+        assert _payload_arch(machine) == arch
+
     def test_explicit_instance_id_wins(self):
         payload = self._capture_payload(instance_id="operator-chosen")
         assert payload["instance_id"] == "operator-chosen"
