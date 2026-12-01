@@ -1,5 +1,5 @@
 """
-Unit tests for scalo.config.merge module.
+Unit tests for scalo.config.merge, and for the cascade's merge and file reader in scalo.config.file_layer.
 
 Tests config file merging with:
 - Valid data for all supported file types
@@ -8,13 +8,16 @@ Tests config file merging with:
 - Multiple merge strategies
 """
 
+import copy
 import json
 import tempfile
 from pathlib import Path
 
 import pytest
 import yaml
+from dynaconf.utils.parse_conf import parse_conf_data
 
+from scalo.config.file_layer import overlay, read_file
 from scalo.config.merge import (
     detect_file_type,
     merge_files,
@@ -552,3 +555,73 @@ class TestMergeStrategies:
 
         lines = target.read_text().splitlines()
         assert len([l for l in lines if l.strip()]) == 2
+
+
+def _token(text):
+    """Parse a Dynaconf ``@`` token the way the env layer does."""
+    return parse_conf_data(text, tomlfy=True, box_settings={})
+
+
+@pytest.mark.parametrize(
+    ("base", "top", "expected"),
+    [
+        pytest.param([1, 2], [3], [3], id="list-replaces-list"),
+        pytest.param([1, 2], [], [], id="empty-list-replaces"),
+        pytest.param({"a": [1], "b": 1}, {"a": [2]}, {"a": [2], "b": 1}, id="nested-list-replaces"),
+        pytest.param({"a": {"x": 1, "y": 2}}, {"a": {"y": 3}}, {"a": {"x": 1, "y": 3}}, id="mapping-merges"),
+        pytest.param({"Host": "a", "port": 1}, {"HOST": "b"}, {"Host": "b", "port": 1}, id="names-match-any-case"),
+        pytest.param({"a": 1}, {"a": {"b": 2}}, {"a": {"b": 2}}, id="mapping-replaces-scalar"),
+        pytest.param({"a": {"b": 2}}, {"a": 1}, {"a": 1}, id="scalar-replaces-mapping"),
+        pytest.param({"a": {"b": 2}}, {"a": None}, {"a": None}, id="none-replaces"),
+        pytest.param(None, {"a": 1}, {"a": 1}, id="nothing-beneath"),
+        pytest.param({1: "x"}, {1: "y", 2: "z"}, {1: "y", 2: "z"}, id="non-text-names"),
+        pytest.param({"a": [1, 2]}, {"a": _token("@merge [3]")}, {"a": [1, 2, 3]}, id="merge-token-appends"),
+        pytest.param({"a": 1, "b": 2}, {"a": _token("@del")}, {"b": 2}, id="del-token-removes"),
+        pytest.param({"a": [1, 3]}, {"a": _token("@insert 1 2")}, {"a": [1, 2, 3]}, id="insert-token"),
+        pytest.param({"a": {"b": 1}}, {"c": {"d": _token("@del")}}, {"a": {"b": 1}, "c": {}}, id="del-beneath-nothing"),
+    ],
+)
+def test_overlay(base, top, expected):
+    """A mapping merges, anything else replaces, and neither input changes."""
+    base_before = copy.deepcopy(base)
+
+    assert overlay(base, top) == expected
+    assert base == base_before
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "expected"),
+    [
+        pytest.param(
+            "a.yaml", "flag: yes\nn: 0123\nlst: [1, 2]\n", {"flag": "yes", "n": 123, "lst": [1, 2]}, id="yaml"
+        ),
+        pytest.param("a.yml", "", {}, id="empty-yaml"),
+        pytest.param("a.toml", 'lst = [1]\n[db]\nhost = "h"\n', {"lst": [1], "db": {"host": "h"}}, id="toml"),
+        pytest.param("a.json", '{"lst": [1]}', {"lst": [1]}, id="json"),
+        pytest.param("a.conf", "a: 1\n", {"a": 1}, id="other-name-is-yaml"),
+    ],
+)
+def test_read_file(tmp_path, name, text, expected):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+
+    assert read_file(str(path)) == expected
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "error"),
+    [
+        pytest.param("a.yaml", "- 1\n- 2\n", "holds a list, not a mapping", id="yaml-list"),
+        pytest.param("a.yaml", "a: 1\na: 2\n", "does not parse", id="yaml-duplicate-key"),
+        pytest.param("a.yaml", "a: 1\n---\nb: 2\n", "does not parse", id="yaml-two-documents"),
+        pytest.param("a.toml", "a = \n", "does not parse", id="bad-toml"),
+        pytest.param("a.json", "[1]", "holds a list, not a mapping", id="json-list"),
+        pytest.param("a.json", "{", "does not parse", id="bad-json"),
+    ],
+)
+def test_read_file_refuses(tmp_path, name, text, error):
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=error):
+        read_file(str(path))

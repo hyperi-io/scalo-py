@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- The config cascade merges as scalo-rs does (BEHAVIOUR CHANGE)
+
+A list in a later layer replaces the list beneath it, where it was appended. Across files and env vars, `defaults.yaml` `[1, 2]`, `settings.yaml` `[3]` and `MYAPP_LST='[9]'` give `[9]`, where they gave `[1, 2, 3, 9]`. The module-level `settings` merges a mapping key by key, as `get_config()` does, where a later file replaced the whole mapping. It also reads `<PREFIX>__A__B` as `a.b`. `env_raw=True` keeps an `@` token as text, so `@int 5` reads back as `"@int 5"`. See [core-pillars/config.md](core-pillars/config.md#how-layers-merge).
+
+**Consumer adjustment** -- a list built up across layers now needs its whole value in the top layer that sets it, or `@merge` in front of the env value to append.
+
 ## Next release -- Config names follow scalo-rs (RENAME)
 
 | Old | New |

@@ -74,12 +74,12 @@ An env key names a nested path with a double underscore between levels. A single
 
 The prefix is fixed when the settings object is built. The module-level `settings`, and `get_config()` called without `env_prefix`, take it from the `ENV_PREFIX` env var as it stood at import, else no prefix at all, so the key above is just `DATABASE__HOST`. `get_config(env_prefix="MYAPP")` takes it per call. `ServiceApp` does that with its `env_prefix` class attribute, then adopts the result as the module-level `settings` with `adopt_config()`. The `config` it hands `run_service` is therefore `settings`, prefixed and carrying the `--config` file, and so is everything that reads `settings` directly: the version check, span export, the expression profile and the Kafka health thresholds. Env keys exported bare, or under another prefix, stop reaching them. scalo hard-codes no brand.
 
-`get_config()` also reads a double underscore after the prefix, so `MYAPP__DATABASE__HOST` sets `database.host`, as scalo-rs reads it and as the contract's secret env vars are spelt. Three options cover an app whose env names were chosen before it moved onto the cascade:
+A double underscore after the prefix reads the same, so `MYAPP__DATABASE__HOST` sets `database.host`, as scalo-rs reads it and as the contract's secret env vars are spelt. Three `get_config()` options cover an app whose env names were chosen before it moved onto the cascade:
 
 | Option | Does |
 |--------|------|
 | `env_map={"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}` | Reads each named var into its dotted key, whatever the prefix. The prefix rule skips a mapped name |
-| `env_raw=True` | Keeps every env value as text, so `2.2` stays `"2.2"` for the app's model to convert. By default values parse as TOML |
+| `env_raw=True` | Keeps every env value as the text the env holds, so `2.2` stays `"2.2"` and `@int 5` stays `"@int 5"` for the app's model to convert. By default values parse as TOML |
 | `env_empty_as_unset=True` | Skips a var set to `""`, so the layers beneath decide the key. By default an empty var sets the key to `""` |
 
 The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result.
@@ -94,13 +94,25 @@ For each YAML layer (`defaults`, `settings`, `settings.{env}`), scalo-py searche
 4. `~/.config/{app_name}/` -- XDG user config, only when the app name is not the `"app"` fallback
 5. the mount config directory `get_mount_config()` resolves, when it is not in the list yet
 
-Both `.yaml` and `.yml` are read, `.yaml` first, so a `.yml` in the same directory wins a tie. Every file found is loaded, later overriding earlier. `get_config()` deep-merges them, and so does the `settings` a `ServiceApp` adopts. A module-level `settings` that nothing adopted into does not: a later file that sets `database` replaces the whole `database` mapping an earlier file set.
+Both `.yaml` and `.yml` are read, `.yaml` first, so a `.yml` in the same directory wins a tie. Every file found is loaded, later overriding earlier, and a `<name>.local.<ext>` beside any of them is read after all of them, as Dynaconf reads its own settings files.
 
-YAML values are read as written, except Dynaconf's `@` tokens (`@int 5` reads back as `5`). `${POSTGRES_HOST:-localhost}` arrives as that literal string, so override a file value from the environment with its env key (layer 2) instead.
+A `.toml` file reads as TOML and a `.json` file as JSON. Any other name reads as YAML, by YAML 1.2 rules: `yes` and `on` are text, a duplicate key or a second document fails the load. YAML values are read as written, except Dynaconf's `@` tokens (`@int 5` reads back as `5`). `${POSTGRES_HOST:-localhost}` arrives as that literal string, so override a file value from the environment with its env key (layer 2) instead.
 
 App name resolves from the bare `APP_NAME` env var (the K8s/Docker convention), then the prefix-aware `<PREFIX>_APP_NAME`, then the program name, then `"app"`. The program name is the top-level package for `python -m pkg[.mod]`, else the stem of the script or console entry point, with underscores turned into hyphens. `python -c`, `python -`, an empty `argv[0]`, `__main__`, `pytest` and `python` give no name. Nothing is imported to guess one, so set `APP_NAME` wherever the name matters.
 
 App environment resolves from `APP_ENV`, `ENVIRONMENT`, `ENV`, then `"development"` -- each candidate is trimmed, and a blank value is treated as unset.
+
+## How layers merge
+
+Every layer merges into the ones beneath it the same way, in `get_config()` and the module-level `settings` alike. A mapping merges into the mapping beneath it key by key, names matching in any case. Any other value replaces the one beneath it, a list included, as scalo-rs merges:
+
+| `defaults.yaml` | `settings.yaml` | Env (prefix `MYAPP`) | Result |
+|-----------------|-----------------|----------------------|--------|
+| `brokers: [a, b]` | `brokers: [c]` | `MYAPP_BROKERS='["d"]'` | `["d"]` |
+| `db: {host: h, port: 1}` | `db: {port: 2}` | | `{host: h, port: 2}` |
+| `db: {host: h, port: 1}` | | `MYAPP_DB='{port=3}'` | `{host: h, port: 3}` |
+
+An env value can still append with Dynaconf's `@merge` token, so `MYAPP_BROKERS='@merge ["d"]'` over the first row's files gives `["c", "d"]`. A name with a dot or a double underscore at the top of a file nests, so `db.port: 2` and `db__port: 2` both set `db.port`.
 
 ## Hot-reload
 

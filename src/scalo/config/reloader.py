@@ -241,11 +241,9 @@ class ConfigReloader:
 def _watch_paths(configured: Sequence[str | Path] | None) -> list[Path]:
     """Return the files to watch: ``configured``, else the files the live settings name."""
     if configured is None:
-        from scalo.config import settings
+        from scalo.config.config import config_files
 
-        configured = settings.settings_module or []
-        if isinstance(configured, str):
-            configured = [configured]
+        configured = config_files()
     return [Path(path) for path in configured]
 
 

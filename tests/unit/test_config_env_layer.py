@@ -119,6 +119,46 @@ def test_env_options(monkeypatch, settings_file, kwargs, env, key, expected):
     assert _config(settings_file, env_prefix="P", **kwargs).get(key) == expected
 
 
+@pytest.mark.parametrize("name", ["P_STACK", "P_DATABASE__HOST"], ids=["top-level", "nested"])
+@pytest.mark.parametrize(
+    "text",
+    ["@int 5", "@json [1]", "@format {this}", "@bool true", "@none", "@", "@@", "@del", "@json [", "@str x"],
+)
+def test_raw_keeps_the_text_dynaconf_would_parse(monkeypatch, settings_file, name, text):
+    monkeypatch.setenv(name, text)
+    config = _config(settings_file, env_prefix="P", env_raw=True)
+    key = name.removeprefix("P_").lower().replace("__", ".")
+
+    assert config.get(key) == text
+    assert config.get("database.port") == 5432
+
+
+def test_raw_keeps_the_text_across_a_reload(monkeypatch, settings_file):
+    monkeypatch.setenv("P_DATABASE__HOST", "@int 5")
+    config = _config(settings_file, env_prefix="P", env_raw=True)
+    config.get("stack")
+    config.reload()
+
+    assert config.get("database.host") == "@int 5"
+
+
+@pytest.mark.parametrize(
+    ("env", "key", "expected"),
+    [
+        pytest.param({"P_STACKS": '["a"]'}, "stacks", ["a"], id="list-replaces-file-list"),
+        pytest.param({"P_DATABASE__REPLICAS": '["b"]'}, "database.replicas", ["b"], id="nested-list-replaces"),
+        pytest.param({"P_DATABASE__REPLICAS": '["b"]'}, "database.port", 5432, id="nested-list-keeps-siblings"),
+    ],
+)
+def test_an_env_list_replaces_the_file_list(monkeypatch, tmp_path, env, key, expected):
+    path = tmp_path / "settings.yaml"
+    path.write_text("stacks: [x, y]\ndatabase:\n  port: 5432\n  replicas: [r1, r2]\n", encoding="utf-8")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert _config(str(path), env_prefix="P").get(key) == expected
+
+
 def test_a_mapped_key_merges_with_its_section(monkeypatch, settings_file):
     monkeypatch.setenv("MYAPP_DB_HOST", "env-host")
     config = _config(settings_file, env_prefix="P", env_map={"MYAPP_DB_HOST": "database.host"})

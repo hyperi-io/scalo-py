@@ -12,7 +12,8 @@
 ``section.key``. An env map names any other variable and the dotted key it
 sets, so an app with established env names reaches the cascade without renaming
 them. Values parse as TOML unless the layer is raw, and an empty value can count
-as unset.
+as unset. A value merges into the layers beneath as a settings file does: into a
+mapping key by key, and over anything else, a list included, by replacing it.
 """
 
 import functools
@@ -26,8 +27,10 @@ from typing import Any
 
 from dynaconf.loaders import env_loader
 from dynaconf.loaders.base import SourceMetadata
-from dynaconf.utils import missing
+from dynaconf.utils import missing, upperfy
 from dynaconf.utils.parse_conf import boolean_fix, parse_conf_data
+
+from scalo.config.file_layer import overlay
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,6 +77,41 @@ class EnvLayer:
         return data
 
 
+@dataclass(frozen=True, slots=True)
+class _Literal:
+    """A raw env value, held where Dynaconf's parser would turn ``@int 5`` into 5."""
+
+    text: str
+
+
+def _nest(flat: Mapping[str, Any]) -> dict[str, Any]:
+    """Turn ``{"A__B": value}`` into ``{"A": {"B": value}}``, keeping each value as it is.
+
+    A deeper name goes in after a shallower one, so ``A__B`` lands inside the mapping ``A`` sets.
+    """
+    tree: dict[str, Any] = {}
+    for name, value in sorted(flat.items(), key=lambda item: item[0].count("__")):
+        *sections, leaf = name.split("__")
+        node = tree
+        for part in sections:
+            child = node.get(part)
+            if not isinstance(child, dict):
+                child = node[part] = {}
+            node = child
+        node[leaf] = value
+    return tree
+
+
+def _restore(node: Any) -> Any:
+    """Return ``node`` with each ``_Literal`` in it, at any mapping depth, swapped for its text."""
+    if isinstance(node, _Literal):
+        return node.text
+    if isinstance(node, dict):
+        for name, value in list(dict.items(node)):
+            dict.__setitem__(node, name, _restore(value))
+    return node
+
+
 def _load(
     layer: EnvLayer,
     obj: Any,
@@ -97,13 +135,28 @@ def _load(
     for name, value in data.items():
         if ignore_unknown and obj.get(name, default=missing) is missing:
             continue
-        parsed[name] = value if layer.raw else parse_conf_data(boolean_fix(value), tomlfy=True, box_settings=obj)
+        parsed[name] = (
+            _Literal(value) if layer.raw else parse_conf_data(boolean_fix(value), tomlfy=True, box_settings=obj)
+        )
     if not parsed:
         return
     if obj.filter_strategy:
         parsed = obj.filter_strategy(parsed)
     metadata = SourceMetadata(f"{env_loader.IDENTIFIER_PREFIX}_{identifier}", layer.prefix, "global")
-    obj.update(parsed, loader_identifier=metadata, validate=validate)
+    for name, value in _nest(parsed).items():
+        # Dynaconf's set unsets a key for a top-level @del, which an overlay can't express.
+        if not getattr(value, "_dynaconf_del", False):
+            value = overlay(dict.get(obj.store, upperfy(name)), value)
+        obj.set(name, value, loader_identifier=metadata, merge=False, dotted_lookup=False, validate=False)
+        if layer.raw:
+            stored = upperfy(name)
+            dict.__setitem__(obj.store, stored, _restore(dict.__getitem__(obj.store, stored)))
+    if layer.raw:
+        _restore(obj.loaded_by_loaders.get(metadata))
+    if validate is True:
+        obj.validators.validate()
+    elif validate == "all":
+        obj.validators.validate_all()
 
 
 def loader_module(layer: EnvLayer) -> str:
