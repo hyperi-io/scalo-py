@@ -1,0 +1,151 @@
+#  Project:   scalo
+#  File:      tests/unit/test_config_env_layer.py
+#  Purpose:   get_config's env layer: prefix rule, env map, raw values, empty as unset
+#  Language:  Python
+#
+#  License:   Apache-2.0
+#  Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""Tests for the env var layer of ``get_config``."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from scalo.config import get_config
+from scalo.config.env_layer import EnvLayer
+
+_FIXTURE = Path(__file__).parents[1] / "fixtures" / "contract-parity" / "deployment-contract.json"
+
+
+@pytest.fixture
+def settings_file(tmp_path):
+    path = tmp_path / "settings.yaml"
+    path.write_text("stack: from-file\nhunts:\n  hunt_dir: /file\ndatabase:\n  host: file-host\n  port: 5432\n")
+    return str(path)
+
+
+def _config(settings_file, **kwargs):
+    return get_config(additional_files=[settings_file], load_dotenv=False, merge_existing=False, **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("env", "key", "expected"),
+    [
+        pytest.param({"P_DATABASE__HOST": "db"}, "database.host", "db", id="single-underscore-after-prefix"),
+        pytest.param({"P__DATABASE__HOST": "db"}, "database.host", "db", id="double-underscore-after-prefix"),
+        pytest.param({"P_DATABASE__PORT": "6543"}, "database.port", 6543, id="parsed-number"),
+        pytest.param({"P_STACK": "2.2"}, "stack", 2.2, id="numeric-looking-parses-by-default"),
+        pytest.param({"P_STACK": ""}, "stack", "", id="empty-overrides-by-default"),
+        pytest.param({"Q_STACK": "x"}, "stack", "from-file", id="other-prefix-ignored"),
+    ],
+)
+def test_prefix_rule(monkeypatch, settings_file, env, key, expected):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert _config(settings_file, env_prefix="P").get(key) == expected
+
+
+def test_double_underscore_never_lands_under_an_underscore_key(monkeypatch, settings_file):
+    monkeypatch.setenv("P__SOURCE__PASSWORD", "s")
+    config = _config(settings_file, env_prefix="P")
+    assert config.get("source.password") == "s"
+    assert config.get("_source") is None
+
+
+def test_the_contract_fixture_secret_env_var_lands_at_its_key(monkeypatch, settings_file):
+    contract = json.loads(_FIXTURE.read_text())
+    env_vars = [
+        entry["env_var"]
+        for group in contract["secrets"]
+        for entry in group["env_vars"]
+        if entry["env_var"].startswith("PARITY_APP__")
+    ]
+    assert env_vars, "the parity fixture names a PARITY_APP__ secret env var"
+    name = env_vars[0]
+    monkeypatch.setenv(name, "s3cret")
+    dotted = name.removeprefix("PARITY_APP__").lower().replace("__", ".")
+    assert _config(settings_file, env_prefix="PARITY_APP").get(dotted) == "s3cret"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "env", "key", "expected"),
+    [
+        pytest.param(
+            {"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}},
+            {"MYAPP_HUNTS_DIR": "/env"},
+            "hunts.hunt_dir",
+            "/env",
+            id="mapped-nested-key",
+        ),
+        pytest.param(
+            {"env_map": {"P_HUNTS_DIR": "hunts.hunt_dir"}},
+            {"P_HUNTS_DIR": "/env"},
+            "hunts_dir",
+            None,
+            id="mapped-name-not-also-read-by-prefix",
+        ),
+        pytest.param(
+            {"env_map": {"STACK_VERSION": "stack"}, "env_raw": True},
+            {"STACK_VERSION": "2.2"},
+            "stack",
+            "2.2",
+            id="raw-keeps-numeric-text",
+        ),
+        pytest.param({"env_raw": True}, {"P_DATABASE__PORT": "6543"}, "database.port", "6543", id="raw-prefixed"),
+        pytest.param({"env_raw": True}, {"P_STACK": "true"}, "stack", "true", id="raw-keeps-bool-text"),
+        pytest.param({"env_empty_as_unset": True}, {"P_STACK": ""}, "stack", "from-file", id="empty-as-unset"),
+        pytest.param(
+            {"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}, "env_empty_as_unset": True},
+            {"MYAPP_HUNTS_DIR": ""},
+            "hunts.hunt_dir",
+            "/file",
+            id="empty-mapped-as-unset",
+        ),
+        pytest.param({"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}}, {}, "hunts.hunt_dir", "/file", id="map-unset"),
+        pytest.param(
+            {"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}},
+            {"MYAPP_HUNTS_DIR": "/env"},
+            "hunts.extra",
+            None,
+            id="map-keeps-sibling-file-keys-absent",
+        ),
+    ],
+)
+def test_env_options(monkeypatch, settings_file, kwargs, env, key, expected):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert _config(settings_file, env_prefix="P", **kwargs).get(key) == expected
+
+
+def test_a_mapped_key_merges_with_its_section(monkeypatch, settings_file):
+    monkeypatch.setenv("MYAPP_DB_HOST", "env-host")
+    config = _config(settings_file, env_prefix="P", env_map={"MYAPP_DB_HOST": "database.host"})
+    assert config.get("database.host") == "env-host"
+    assert config.get("database.port") == 5432
+
+
+@pytest.mark.parametrize("key", ["", ".a", "a.", "a..b"])
+def test_refuses_a_bad_map_key(key):
+    with pytest.raises(ValueError, match="not a dotted config key"):
+        EnvLayer(env_map={"X": key})
+
+
+def test_refuses_an_empty_map_name():
+    with pytest.raises(ValueError, match="not a dotted config key"):
+        EnvLayer(env_map={"": "a.b"})
+
+
+@pytest.mark.parametrize(
+    ("layer", "environ", "expected"),
+    [
+        pytest.param(EnvLayer(prefix="P"), {"P_": "x"}, {}, id="prefix-alone-is-no-key"),
+        pytest.param(EnvLayer(prefix="P"), {"P__": "x"}, {}, id="prefix-and-separator-alone"),
+        pytest.param(EnvLayer(prefix="P"), {"PX_A": "x"}, {}, id="prefix-must-end-at-underscore"),
+        pytest.param(EnvLayer(), {"A__B": "x"}, {"A__B": "x"}, id="bare-reads-everything"),
+        pytest.param(EnvLayer(env_map={"A": "x.y"}), {"A": "1", "B": "2"}, {"X__Y": "1", "B": "2"}, id="bare-with-map"),
+    ],
+)
+def test_items(layer, environ, expected):
+    assert layer.items(environ) == expected

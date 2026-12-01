@@ -57,13 +57,13 @@ ALL configuration automatically follows this priority (highest to lowest):
 
     Config Path              Auto-Generated ENV Key
     -----------              ----------------------
-    database.host         -> MYAPP_DATABASE_HOST
-    api.timeout           -> MYAPP_API_TIMEOUT
-    cache.disk.enabled    -> MYAPP_CACHE_DISK_ENABLED
+    database.host         -> MYAPP_DATABASE__HOST
+    api.timeout           -> MYAPP_API__TIMEOUT
+    cache.disk.enabled    -> MYAPP_CACHE__DISK__ENABLED
 
     Prefix customizable via: ENV_PREFIX=MYAPP
 
-**Multi-File Discovery (matches scalo-rs):**
+**Multi-File Discovery:**
 
     For each config layer (defaults, settings, settings.{env}), files are
     searched across these locations (all merged, later overrides earlier):
@@ -110,6 +110,7 @@ import re
 import sys
 import tempfile
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -119,6 +120,8 @@ from dynaconf import Dynaconf
 from loguru import logger as _loguru_logger
 
 from scalo._env_compat import control_flag, control_var, env_prefix
+from scalo.config.env_layer import EnvLayer
+from scalo.config.env_layer import loader_module as env_loader_module
 from scalo.config.managed import ManagedSource, loader_module
 
 
@@ -556,7 +559,7 @@ APP_NAME = get_app_name()
 def get_app_env() -> str:
     """Get application environment with proper priority.
 
-    Priority order (matches scalo-rs):
+    Priority order:
     1. APP_ENV environment variable
     2. ENVIRONMENT environment variable
     3. ENV environment variable
@@ -611,7 +614,6 @@ def _find_config_files(base_name: str) -> list[str]:
     5. Mount config dir (from environment detection)
 
     Both .yaml and .yml extensions are checked (.yaml first).
-    Matches scalo-rs's find_config_files() search order.
     """
     found = []
     search_dirs = [
@@ -647,8 +649,8 @@ def _find_config_files(base_name: str) -> list[str]:
 
 
 # Build settings file list using multi-layer discovery
-# Matches scalo-rs cascade: defaults.yaml (layer 7), settings.yaml (layer 6),
-# settings.{env}.yaml (layer 5) -- all merged, later layers override earlier
+# defaults.yaml (layer 6), settings.yaml (layer 5) and settings.{env}.yaml
+# (layer 4), all merged, later layers override earlier
 settings_files = []
 
 # Layer 7: defaults.yaml (lowest priority file layer)
@@ -767,6 +769,9 @@ def get_config(
     dotenv_cascade: bool = False,
     dotenv_files: list[str] | None = None,
     managed: ManagedSource | None = None,
+    env_map: Mapping[str, str] | None = None,
+    env_raw: bool = False,
+    env_empty_as_unset: bool = False,
 ):
     """Get configuration with optional additional file sources.
 
@@ -836,13 +841,22 @@ def get_config(
                  Policy or MDM writes. Read on every load and reload, above
                  the settings files and below env vars. None reads nothing.
                  See docs/core-pillars/managed-config.md.
+        env_map: Env var name to dotted config key, such as
+                 ``{"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}``. Read whatever the
+                 prefix, and a mapped name is not also read by the prefix rule.
+        env_raw: Keep env values as the strings the env holds, for the app's
+                 model to convert. By default a value parses as TOML, so
+                 ``2.2`` reads as a float.
+        env_empty_as_unset: Skip an env var set to the empty string, so the
+                 layers beneath it decide the key.
 
     Returns:
         Dynaconf settings object with cascade built-in
 
     Raises:
         ValueError: On first access, when the managed store sets a key
-            holding a secret.
+            holding a secret. At once, when an ``env_map`` key is not a dotted
+            config key.
 
     Examples:
         # Add monitoring config
@@ -898,8 +912,11 @@ def get_config(
             else:
                 _debug_log(f"[WARN] Config file not found: {path}")
 
+    env = EnvLayer(prefix or "", dict(env_map or {}), env_raw, env_empty_as_unset)
     # Dynaconf runs its loaders after the settings files, so the managed layer sits between them and env vars.
-    managed_layer = {"loaders": [loader_module(managed), "dynaconf.loaders.env_loader"]} if managed else {}
+    loaders = [env_loader_module(env)]
+    if managed:
+        loaders.insert(0, loader_module(managed))
 
     # Create new Dynaconf instance (bare env vars when no prefix supplied)
     return Dynaconf(
@@ -908,7 +925,7 @@ def get_config(
         load_dotenv=False,
         environments=False,
         merge_enabled=True,
-        **managed_layer,
+        loaders=loaders,
     )
 
 
