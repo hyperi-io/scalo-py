@@ -154,7 +154,7 @@ class TestCancelledWhileMasking:
 
     async def test_the_next_check_logs_the_fault(self, caplog, monkeypatch):
         held = _HeldScrubber()
-        monkeypatch.setattr("scalo.secrets.providers.base._fault_scrubber", lambda: held)
+        monkeypatch.setattr("scalo.health.transitions._fault_scrubber", lambda: held)
         provider = _Unhealthy()
         provider.fault = ConnectionRefusedError("refused")
         manager = _manager(provider)
@@ -177,7 +177,7 @@ class TestUnmaskableMessageIsWithheld:
         def _broken():
             raise RuntimeError("scrubber rules failed to load")
 
-        monkeypatch.setattr("scalo.secrets.providers.base._fault_scrubber", _broken)
+        monkeypatch.setattr("scalo.health.transitions._fault_scrubber", _broken)
         provider = _Unhealthy()
         provider.fault = OSError(f"token={_TOKEN}")
 
