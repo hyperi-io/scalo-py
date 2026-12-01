@@ -68,12 +68,13 @@ class TestAppMetrics:
         assert app is not None
 
     def test_info_gauge_set(self, mgr: MetricsManager):
-        """Info gauge is set to 1 with version/commit/app labels."""
+        """Info gauge is 1 with scalo-rs's labels, version and commit, and no app label."""
+        from prometheus_client.parser import text_string_to_metric_families
+
         AppMetrics(mgr, version="1.2.3", commit="abc123")
-        output = mgr.metrics_text
-        assert "info" in output
-        assert "1.2.3" in output
-        assert "abc123" in output
+        families = {family.name: family for family in text_string_to_metric_families(mgr.metrics_text)}
+        samples = [(sample.labels, sample.value) for sample in families["info"].samples]
+        assert samples == [({"version": "1.2.3", "commit": "abc123"}, 1.0)]
 
     def test_record_received(self, mgr: MetricsManager):
         """record_received increments records_received_total counter."""
@@ -175,26 +176,40 @@ class TestConsumerMetrics:
         consumer = ConsumerMetrics(mgr)
         assert consumer is not None
 
-    def test_set_lag(self, mgr: MetricsManager):
-        """set_lag sets consumer_lag gauge with topic and partition labels."""
-        consumer = ConsumerMetrics(mgr)
-        consumer.set_lag(topic="events", partition=0, lag=1500)
-        output = mgr.metrics_text
-        assert "consumer_lag" in output
+    @pytest.mark.parametrize(
+        ("record", "family", "labels", "value"),
+        [
+            (
+                lambda c: c.set_lag(topic="events", partition=0, lag=1500, group_id="loaders"),
+                "consumer_lag",
+                {"group_id": "loaders", "topic": "events", "partition": "0"},
+                1500.0,
+            ),
+            (
+                lambda c: c.set_lag(topic="events", partition=3, lag=7),
+                "consumer_lag",
+                {"group_id": "", "topic": "events", "partition": "3"},
+                7.0,
+            ),
+            (
+                lambda c: c.set_partitions_assigned(6, group_id="loaders"),
+                "consumer_partitions_assigned",
+                {"group_id": "loaders"},
+                6.0,
+            ),
+            (lambda c: c.set_partitions_assigned(2), "consumer_partitions_assigned", {"group_id": ""}, 2.0),
+            (lambda c: c.record_rebalance(group_id="loaders"), "consumer_rebalance", {"group_id": "loaders"}, 1.0),
+            (lambda c: c.record_rebalance(), "consumer_rebalance", {"group_id": ""}, 1.0),
+        ],
+    )
+    def test_group_series_carry_group_id(self, mgr: MetricsManager, record, family, labels, value):
+        """Lag, assignment and rebalances carry scalo-rs's ``group_id`` label, empty when no group is named."""
+        from prometheus_client.parser import text_string_to_metric_families
 
-    def test_set_partitions_assigned(self, mgr: MetricsManager):
-        """set_partitions_assigned sets consumer_partitions_assigned gauge."""
-        consumer = ConsumerMetrics(mgr)
-        consumer.set_partitions_assigned(6)
-        output = mgr.metrics_text
-        assert "consumer_partitions_assigned" in output
-
-    def test_record_rebalance(self, mgr: MetricsManager):
-        """record_rebalance increments consumer_rebalance_total counter."""
-        consumer = ConsumerMetrics(mgr)
-        consumer.record_rebalance()
-        output = mgr.metrics_text
-        assert "consumer_rebalance_total" in output
+        record(ConsumerMetrics(mgr))
+        families = {f.name: f for f in text_string_to_metric_families(mgr.metrics_text)}
+        samples = [(s.labels, s.value) for s in families[family].samples if not s.name.endswith("_created")]
+        assert samples == [(labels, value)]
 
     def test_record_poll_duration(self, mgr: MetricsManager):
         """record_poll_duration observes consumer_poll_duration_seconds histogram."""

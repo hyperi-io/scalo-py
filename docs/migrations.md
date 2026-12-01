@@ -21,6 +21,14 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
+## Next release -- The `info` gauge drops its `app` label (BEHAVIOUR CHANGE)
+
+`AppMetrics` writes `info{version, commit}`, the labels scalo-rs writes, where it wrote `info{version, commit, app}`. See [core-pillars/metrics.md](core-pillars/metrics.md). **Consumer adjustment** -- a query that selects or groups `info` by `app` uses the scrape labels (`job`, `pod`) instead.
+
+## Next release -- Consumer group series carry `group_id` (BEHAVIOUR CHANGE)
+
+`consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` gain `group_id`, as scalo-rs labels them. `set_lag`, `set_partitions_assigned` and `record_rebalance` take an optional `group_id`, and leave it empty when none is passed. **Consumer adjustment** -- pass the consumer group to those setters. A query that sums the series is unchanged.
+
 ## Next release -- The scaling memory gate defaults to 0.8 (BEHAVIOUR CHANGE)
 
 `ScalingPressureConfig.memory_gate_threshold` defaults to `0.8`, scalo-rs's default, where it was `0.85`. Memory at 80% of its limit pegs the score at 100. See [api/scaling.md](api/scaling.md). **Consumer adjustment** -- a service that wants the old gate sets `memory_gate_threshold=0.85`.

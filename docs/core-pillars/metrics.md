@@ -97,6 +97,8 @@ Composable metric structs that mirror scalo-rs's `groups`. Wire the groups your 
 | `BackpressureMetrics` | `backpressure_events_total`, `backpressure_duration_seconds_total` | Pipelines that pause |
 | `CircuitBreakerMetrics` | `circuit_breaker_state` (gauge: 0=closed, 1=open, 2=half_open), `circuit_breaker_transitions_total` | Apps with circuit-protected downstreams |
 
+`consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` are labelled `group_id`. Pass the group to `set_lag`, `set_partitions_assigned` and `record_rebalance`: without one the label is empty, which Prometheus reads as no label. scalo-py's Kafka consumers don't fill these series yet, so a consumer app records them itself.
+
 ```python
 from scalo.metrics import create_metrics
 from scalo.metrics.groups import (
@@ -129,7 +131,7 @@ If you want the names themselves namespaced, set it explicitly:
 create_metrics("ingest-loader", metric_prefix="ingest_loader")
 ```
 
-`app_name` names the meter, supplies the `app` label on the `AppMetrics` info metric, and is the OTel resource's `service.name` unless `OTEL_SERVICE_NAME` is set.
+`app_name` names the meter and is the OTel resource's `service.name` unless `OTEL_SERVICE_NAME` is set. The `AppMetrics` `info` gauge carries `version` and `commit` only, as scalo-rs's does, so tell apps apart by their scrape labels (`job`, `pod`).
 
 ## Cardinality cap
 
