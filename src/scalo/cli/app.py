@@ -414,7 +414,8 @@ class ServiceApp(ABC):
         Override to return a ``scalo.deployment.DeploymentContract``
         instance; ``generate-artefacts`` will then emit
         deployment-contract.json, container-manifest.json,
-        Dockerfile.runtime and .dockerignore into the output directory.
+        Dockerfile.runtime, .dockerignore and the contract's config
+        artefacts into the output directory.
 
         Default returns ``None`` -- the subcommand then prints a warning and
         emits nothing. Apps that don't ship as containers can leave it as
@@ -549,7 +550,7 @@ def _build_typer_app(service_app: ServiceApp) -> Any:
 
     @app.command(name="generate-artefacts")
     def generate_artefacts(
-        output_dir: str = Option("ci", "--output-dir", "-o", help="Output directory for generated artefacts"),
+        output_dir: str = Option("docs", "--output-dir", "-o", help="Output directory for generated artefacts"),
         memory_profile: str | None = Option(
             None,
             "--memory-profile",
@@ -557,8 +558,15 @@ def _build_typer_app(service_app: ServiceApp) -> Any:
             "has none",
         ),
     ) -> None:
-        """Generate deployment artefacts (contract JSON, container manifest, runtime Dockerfile) from contract."""
+        """Generate deployment artefacts (contract JSON, container manifest, runtime Dockerfile, config schema)."""
         _handle_generate_artefacts(service_app, output_dir, memory_profile)
+
+    @app.command(name="config-schema")
+    def config_schema(
+        directory: str = Option("docs", "--dir", help="Output directory for config-schema.* and capability-catalog.*"),
+    ) -> None:
+        """Emit the config schema and capability catalogue from the contract and exit."""
+        _handle_config_schema(service_app, directory)
 
     # Let app register custom subcommands
     service_app.register_commands(app)
@@ -792,10 +800,12 @@ def _handle_generate_artefacts(service_app: ServiceApp, output_dir: str, memory_
 
     Mirrors scalo-rs's ``generate_artefacts`` CLI command: writes
     ``deployment-contract.json``, ``container-manifest.json``,
-    ``Dockerfile.runtime`` and ``.dockerignore`` into ``output_dir`` based on
-    the app's ``deployment_contract()`` return value. The profile at
+    ``Dockerfile.runtime``, ``.dockerignore`` and, when the contract carries
+    them, ``config-schema.*`` and ``capability-catalog.*`` into ``output_dir``
+    based on the app's ``deployment_contract()`` return value. The profile at
     ``memory_profile`` becomes the contract's ``memory`` block, and one with
     no contract to carry it is rejected before anything is written.
+    scalo-rs's ``metrics-manifest.json`` has no scalo-py counterpart.
     """
     from typer import Exit
 
@@ -833,11 +843,57 @@ def _handle_generate_artefacts(service_app: ServiceApp, output_dir: str, memory_
     (out / ".dockerignore").write_text(generate_dockerignore(contract), encoding="utf-8", newline="\n")
 
     written = ["deployment-contract.json", "container-manifest.json", "Dockerfile.runtime", ".dockerignore"]
+    written += [path.name for path in _emit_config_artifacts(contract, out)]
 
     print_success(f"deployment artefacts written to {out}/")
     if not service_app._common_args.quiet:
         for filename in written:
             print(f"  {filename}", file=sys.stderr)
+
+
+def _emit_config_artifacts(contract: Any, directory: str | Path) -> list[Path]:
+    """Write the contract's config artefacts, turning a write failure into the CLI's exit 1.
+
+    Raises:
+        typer.Exit: With code 1, after printing why, when an artefact cannot be written.
+    """
+    from typer import Exit
+
+    from scalo.deployment.emit import emit_config_artifacts
+    from scalo.deployment.errors import DeploymentError
+
+    try:
+        return emit_config_artifacts(contract, directory)
+    except DeploymentError as exc:
+        print_error(f"config artefacts failed: {exc}")
+        raise Exit(1) from exc
+
+
+def _handle_config_schema(service_app: ServiceApp, directory: str) -> None:
+    """Handle the 'config-schema' subcommand: emit only the reflectable config artefacts.
+
+    Mirrors scalo-rs's ``config-schema`` command, and writes the same
+    ``config-schema.*`` and ``capability-catalog.*`` files ``generate-artefacts``
+    does, so a committed copy drift-checks the same whichever wrote it.
+    """
+    contract = service_app.deployment_contract()
+    if contract is None:
+        print_error(
+            f"[warn] {type(service_app).__name__}.deployment_contract() returned None for "
+            f"`{service_app.name}` -- no config artefacts"
+        )
+        return
+
+    written = _emit_config_artifacts(contract, directory)
+    if not written:
+        print_error(
+            f"[warn] `{service_app.name}`'s contract carries no config_schema or capabilities -- no config artefacts"
+        )
+        return
+    print_success(f"config artefacts written to {directory}/")
+    if not service_app._common_args.quiet:
+        for path in written:
+            print(f"  {path.name}", file=sys.stderr)
 
 
 def _is_async_overridden(service_app: ServiceApp) -> bool:

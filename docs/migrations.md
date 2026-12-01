@@ -21,6 +21,10 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
+## Next release -- `generate-artefacts` writes into `docs/` and adds the config artefacts (BEHAVIOUR CHANGE)
+
+`generate-artefacts` defaults to `docs/`, scalo-rs's default, where it defaulted to `ci/`, and writes `config-schema.*` and `capability-catalog.*` when the contract carries a schema or capabilities. A new `config-schema --dir <dir>` writes only those. See [api/cli.md](api/cli.md). **Consumer adjustment** -- a pipeline that relied on `ci/` passes `-o ci`.
+
 ## Next release -- The secrets disk cache moves to `<user cache dir>/scalo/secrets` (BEHAVIOUR CHANGE)
 
 With no `directory` and no `SECRETS_CACHE_DIR`, the disk tier writes under `<user cache dir>/scalo/secrets`, scalo-rs's directory, where it wrote `$XDG_CACHE_HOME/hs-secrets` or `scalo/secrets-cache`. On macOS that is `~/Library/Caches`. For one release it also reads and deletes entries at the old default and takes its `.salt`, so a warm cache keeps serving. See [api/secrets.md](api/secrets.md#caching). **Consumer adjustment** -- a volume or cleanup job that names the old path names the new one, or sets `SECRETS_CACHE_DIR`.
