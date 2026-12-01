@@ -56,21 +56,31 @@ After the filter has run, `record["extra"]` holds the scrubbed fields as plain J
 
 ## JSON records
 
+scalo-py prints scalo-rs's JSON line, key for key and in the same order. Both are tested against `tests/fixtures/json_log_line_parity.json`.
+
 ```json
-{"timestamp": "2026-10-01T10:47:34.727003Z", "level": "WARNING", "target": "app.tls", "function": "load", "line_number": 7, "message": "key rejected", "fields": {"stderr": "openssl: bad key", "sigma_id": "abc123"}}
+{"timestamp":"2026-10-01T10:47:34.727003Z","level":"WARN","fields":{"message":"key rejected","stderr":"openssl: bad key"},"target":"app.tls","filename":"/app/tls.py","line_number":7,"span":{"batch_id":"b-7","name":"batch"},"spans":[{"batch_id":"b-7","name":"batch"}],"service":"tls-loader","version":"1.2.3","pod_name":"tls-loader-0"}
 ```
 
 | Key | Content |
 |-----|---------|
 | `timestamp` | RFC 3339 in UTC, microseconds |
-| `level` | loguru level name: `TRACE`, `DEBUG`, `INFO`, `SUCCESS`, `WARNING`, `ERROR`, `CRITICAL` |
+| `level` | tracing's names: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`. `SUCCESS` prints as `INFO`, `CRITICAL` as `ERROR` |
+| `fields` | The scrubbed message (emojis as ASCII tokens), then the record's fields, then `exception`: the traceback as the stdlib formats it, scrubbed, when one was logged |
 | `target` | Logger name: the calling module |
-| `function`, `line_number` | Call site |
-| `message` | The scrubbed message, emojis as ASCII tokens |
-| `fields` | The record's fields as an object, `{}` when there are none |
-| `exception` | The traceback as the stdlib formats it, scrubbed, present when one was logged |
+| `filename`, `line_number` | Call site |
+| `span`, `spans` | Inside `span()`: the innermost span's fields and name, then every open span, outermost first. Absent outside one |
+| `service`, `version` | `setup(service_name=, service_version=)`, absent when unset. `ServiceApp` sets both |
+| `pod_name`, `namespace`, `node_name` | `POD_NAME` (`HOSTNAME` in a container), `POD_NAMESPACE` (the service account's namespace file), `NODE_NAME`, each absent when unset |
 
-Fields sit under one key so a field called `level` or `message` cannot overwrite the record's keys. `timestamp`, `level`, `target`, `line_number` and `fields` are keys scalo-rs writes as well. In scalo-rs `message` sits inside `fields`, there is no `function`, a warning is `WARN`, and a record has `filename` and, when the service sets them, `service` and `version`.
+`scalo.logger.span(name, **fields)` is scalo-py's tracing span. Every line logged inside the block has its fields, scrubbed as record fields are, and with the tracing extra installed it opens an OpenTelemetry span of the same name with the fields as attributes, credential names masked:
+
+```python
+from scalo.logger import logger, span
+
+with span("batch", batch_id="b-7"):
+    logger.warning("key rejected", stderr="openssl: bad key")
+```
 
 Text is coloured when stderr is a TTY and not otherwise. `LOG_COLOR` (`true`/`false`) wins, then `NO_COLOR` (set to anything turns colour off), then `logger.color`, then the TTY check. JSON and CI output are never coloured.
 

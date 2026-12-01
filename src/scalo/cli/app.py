@@ -167,6 +167,7 @@ class CommonArgs:
         metrics: Any | None = None,
         service_name: str | None = None,
         otel_tracing: bool = True,
+        service_version: str | None = None,
     ) -> None:
         """Initialise the scalo logger with settings resolved from the cascade.
 
@@ -185,8 +186,10 @@ class CommonArgs:
                 so they emit the metrics the parity manifest publishes.
                 Called a second time with this once metrics exist -- see
                 :func:`_handle_run`.
-            service_name: ``service.name`` for exported spans. The app's name,
-                so the fleet does not report itself as one service.
+            service_name: ``service.name`` for exported spans and ``service`` on
+                JSON lines. The app's name, so the fleet does not report itself
+                as one service.
+            service_version: ``version`` on JSON lines.
             otel_tracing: Compose span export in. False for the one-shot
                 subcommands, which have no business dialling a collector to
                 print a config summary or a manifest.
@@ -216,6 +219,7 @@ class CommonArgs:
                 metrics=metrics,
                 service_name=service_name,
                 otel_tracing=otel_tracing,
+                service_version=service_version,
             )
         except Exception as exc:
             raise LoggerError(str(exc)) from exc
@@ -643,11 +647,12 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
         # below regardless.
         config = args.load_config(service_app.env_prefix, service_app.managed_source)
 
-        args.init_logger(config=config, service_name=service_app.name)
+        info = service_app.version_info()
+        service_version = os.environ.get("SERVICE_VERSION") or info.version
+        args.init_logger(config=config, service_name=service_app.name, service_version=service_version)
 
         from scalo.logger import logger
 
-        info = service_app.version_info()
         logger.info("starting service", service=service_app.name, version=info.version)
         logger.debug("configuration loaded", config=args.config or "(defaults)")
 
@@ -666,7 +671,7 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
             otel_section = {str(k).lower(): v for k, v in (metrics_section.get("otel") or {}).items()}
             legacy = metrics_section.get("opentelemetry") or {}
             if not otel_section.get("service_version") and not legacy.get("service_version"):
-                otel_section["service_version"] = os.environ.get("SERVICE_VERSION") or info.version
+                otel_section["service_version"] = service_version
             metrics_section["otel"] = otel_section
             # Backend knob, then the cascade, then opentelemetry. The OTel
             # backend is DUAL -- it pushes over OTLP and keeps serving /metrics
@@ -681,10 +686,15 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
             # setup() swaps the sinks, so a failure part-way leaves none: it is reported on
             # stderr and the logger is rebuilt without metrics.
             try:
-                args.init_logger(config=config, metrics=metrics_manager, service_name=service_app.name)
+                args.init_logger(
+                    config=config,
+                    metrics=metrics_manager,
+                    service_name=service_app.name,
+                    service_version=service_version,
+                )
             except Exception as exc:
                 print_error(_scrubbed(f"scrub-metrics logger re-init failed: {exc}"))
-                args.init_logger(config=config, service_name=service_app.name)
+                args.init_logger(config=config, service_name=service_app.name, service_version=service_version)
             app_metrics = AppMetrics(metrics_manager, info.version, info.commit or "unknown")
             ResourceMetrics(mgr=metrics_manager)
             service_app._metrics = metrics_manager

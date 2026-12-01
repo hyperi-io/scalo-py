@@ -50,10 +50,10 @@ def test_a_stdlib_record_is_scalo_formatted_and_scrubbed_in_json(monkeypatch):
 
     (record,) = _json_lines(stream)
     assert secret not in stream.getvalue()
-    assert record["level"] == "WARNING"
-    assert "REDACTED" in record["message"]
+    assert record["level"] == "WARN"
+    assert "REDACTED" in record["fields"]["message"]
     assert record["target"] == __name__
-    assert record["function"] == "test_a_stdlib_record_is_scalo_formatted_and_scrubbed_in_json"
+    assert record["filename"] == __file__
 
 
 def test_a_stdlib_record_is_scalo_formatted_and_scrubbed_in_text(monkeypatch):
@@ -91,7 +91,7 @@ def test_stdlib_exception_carries_the_traceback(monkeypatch):
 
     (record,) = _json_lines(stream)
     assert record["level"] == "ERROR"
-    assert "ValueError: boom" in record["exception"]
+    assert "ValueError: boom" in record["fields"]["exception"]
 
 
 def test_an_existing_root_handler_is_replaced_so_nothing_is_written_twice(monkeypatch):
@@ -102,7 +102,7 @@ def test_an_existing_root_handler_is_replaced_so_nothing_is_written_twice(monkey
     logging.getLogger("x").warning("once")
 
     assert elsewhere.getvalue() == ""
-    assert [record["message"] for record in _json_lines(stream)] == ["once"]
+    assert [record["fields"]["message"] for record in _json_lines(stream)] == ["once"]
     assert [type(handler) for handler in logging.getLogger().handlers] == [_InterceptHandler]
 
 
@@ -112,7 +112,7 @@ def test_calling_setup_twice_leaves_one_intercept_handler(monkeypatch):
 
     logging.getLogger("x").warning("once")
 
-    assert [record["message"] for record in _json_lines(stream)] == ["once"]
+    assert [record["fields"]["message"] for record in _json_lines(stream)] == ["once"]
 
 
 def test_uvicorn_loggers_lose_their_own_handlers_and_propagate(monkeypatch):
@@ -127,7 +127,7 @@ def test_uvicorn_loggers_lose_their_own_handlers_and_propagate(monkeypatch):
     logging.getLogger("uvicorn.access").warning("GET / 200")
 
     assert elsewhere.getvalue() == ""
-    assert [record["message"] for record in _json_lines(stream)] == ["Started server process", "GET / 200"]
+    assert [record["fields"]["message"] for record in _json_lines(stream)] == ["Started server process", "GET / 200"]
     for name in SELF_HANDLING_LOGGERS:
         assert logging.getLogger(name).handlers == []
         assert logging.getLogger(name).propagate is True
@@ -140,7 +140,7 @@ def test_the_root_level_follows_the_scalo_level(monkeypatch):
     logging.getLogger("x").warning("kept")
 
     assert logging.getLogger().level == logging.WARNING
-    assert [record["message"] for record in _json_lines(stream)] == ["kept"]
+    assert [record["fields"]["message"] for record in _json_lines(stream)] == ["kept"]
 
 
 def test_opting_out_leaves_stdlib_logging_alone_and_removes_a_previous_handler(monkeypatch):

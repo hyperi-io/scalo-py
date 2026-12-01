@@ -34,8 +34,10 @@ import logging
 import os
 import sys
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextvars import ContextVar
 from datetime import UTC
+from pathlib import Path
 from typing import Any
 
 from scalo._env_compat import control_flag, control_var
@@ -278,14 +280,17 @@ class _Fields(dict):
     Attributes:
         exception_text: The record's traceback, formatted and scrubbed; empty when none was logged.
         scrubbed_by: Identity of the scrubber that produced it, so a second sink skips the work.
+        spans: The :func:`span` blocks open where the record was logged, outermost first, as
+            (name, scrubbed fields) pairs.
     """
 
-    __slots__ = ("exception_text", "scrubbed_by")
+    __slots__ = ("exception_text", "scrubbed_by", "spans")
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.exception_text = ""
         self.scrubbed_by = 0
+        self.spans: tuple[tuple[str, Any], ...] = ()
 
     def __format__(self, spec: str) -> str:
         if spec == "fields":
@@ -342,27 +347,103 @@ def _utc_rfc3339(moment) -> str:
     return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _json_line(record) -> str:
-    """Render one record as a flat JSON object followed by a newline.
+def _tracing_level(number: int) -> str:
+    """Return tracing's level name for a loguru level number: SUCCESS reads INFO, CRITICAL reads ERROR."""
+    for ceiling, name in ((10, "TRACE"), (20, "DEBUG"), (30, "INFO"), (40, "WARN")):
+        if number < ceiling:
+            return name
+    return "ERROR"
 
-    Keys: ``timestamp``, ``level``, ``target`` (the logger name), ``function``,
-    ``line_number``, ``message`` and ``fields`` (an object, empty when the
-    record has none), plus ``exception`` when a traceback was logged.
+
+def _json_line(record, root: Mapping[str, str]) -> str:
+    """Render one record as scalo-rs's JSON log line, followed by a newline.
+
+    Keys, in order: ``timestamp``, ``level`` (tracing's names), ``fields`` (the
+    message, the record's fields, then ``exception`` when a traceback was
+    logged), ``target``, ``filename``, ``line_number``, ``span`` and ``spans``
+    inside a :func:`span`, then ``root``: ``service``, ``version`` and the pod keys.
+    tests/fixtures/json_log_line_parity.json pins it against scalo-rs.
     """
     extra = record["extra"]
-    entry = {
-        "timestamp": _utc_rfc3339(record["time"]),
-        "level": record["level"].name,
-        "target": record["name"],
-        "function": record["function"],
-        "line_number": record["line"],
-        "message": record["message"],
-        "fields": extra,
-    }
+    fields = {"message": record["message"]}
+    fields.update((key, value) for key, value in extra.items() if key != "message")
     exception_text = getattr(extra, "exception_text", "")
     if exception_text:
-        entry["exception"] = exception_text
-    return json.dumps(entry, default=str, ensure_ascii=False).translate(_LINE_BREAK_ESCAPES) + "\n"
+        fields["exception"] = exception_text
+    entry: dict[str, Any] = {
+        "timestamp": _utc_rfc3339(record["time"]),
+        "level": _tracing_level(record["level"].no),
+        "fields": fields,
+        "target": record["name"],
+        "filename": record["file"].path,
+        "line_number": record["line"],
+    }
+    spans = [{**span_fields, "name": name} for name, span_fields in getattr(extra, "spans", ())]
+    if spans:
+        entry["span"] = spans[-1]
+        entry["spans"] = spans
+    entry.update(root)
+    text = json.dumps(entry, default=str, ensure_ascii=False, separators=(",", ":"))
+    return text.translate(_LINE_BREAK_ESCAPES) + "\n"
+
+
+_SERVICE_ACCOUNT_NAMESPACE = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+
+def _pod_fields() -> dict[str, str]:
+    """Return the pod keys scalo-rs's runtime context adds to a JSON line, those with a value, in its order."""
+    from ..config.config import detect_environment
+
+    pod_name = os.environ.get("POD_NAME")
+    if pod_name is None and detect_environment() != "bare_metal":
+        pod_name = os.environ.get("HOSTNAME")
+    namespace = os.environ.get("POD_NAMESPACE")
+    if namespace is None:
+        with contextlib.suppress(OSError):
+            namespace = Path(_SERVICE_ACCOUNT_NAMESPACE).read_text("utf-8").strip()
+    found = (("pod_name", pod_name), ("namespace", namespace), ("node_name", os.environ.get("NODE_NAME")))
+    return {key: value for key, value in found if value is not None}
+
+
+_LOG_SPANS: ContextVar[tuple[tuple[str, dict[str, Any]], ...]] = ContextVar("scalo_log_spans", default=())
+
+
+@contextlib.contextmanager
+def span(name: str, **fields: Any) -> Generator[None]:
+    """Run the block inside a named span, as scalo-rs's tracing spans do.
+
+    A JSON line logged inside it carries ``span`` (the innermost span's fields
+    and name) and ``spans`` (every open span, outermost first), scrubbed as
+    record fields are. With the tracing extra installed it also opens an
+    OpenTelemetry span of that name, the fields as attributes, credential
+    names masked.
+
+    Args:
+        name: The span's name.
+        **fields: Fields every line inside the span carries.
+    """
+    token = _LOG_SPANS.set((*_LOG_SPANS.get(), (name, dict(fields))))
+    try:
+        with _otel_span(name, fields):
+            yield
+    finally:
+        _LOG_SPANS.reset(token)
+
+
+def _otel_span(name: str, fields: Mapping[str, Any]) -> contextlib.AbstractContextManager[Any]:
+    """Return the OpenTelemetry span for :func:`span`, or a no-op when the tracing extra is missing."""
+    try:
+        from opentelemetry import trace
+    except ImportError:
+        return contextlib.nullcontext()
+    masked, _report = credential_scrubber(credential_terms(), ("field",)).scrub_value(
+        dict(fields), default=str, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
+    )
+    attributes = {
+        key: value if isinstance(value, str | bool | int | float) else json.dumps(value, default=str)
+        for key, value in (masked if isinstance(masked, dict) else {}).items()
+    }
+    return trace.get_tracer("scalo").start_as_current_span(name, attributes=attributes)
 
 
 def _fixed_format(template: str) -> Callable[[Mapping[str, object]], str]:
@@ -386,12 +467,13 @@ class _JsonSink:
     record's fields, so the handler's own format text is empty and unused.
     """
 
-    def __init__(self, stream) -> None:
+    def __init__(self, stream, root: Mapping[str, str]) -> None:
         self._stream = stream
+        self._root = dict(root)
 
     def write(self, message) -> None:
         """Write the record carried by ``message`` as one JSON line."""
-        self._stream.write(_json_line(message.record))
+        self._stream.write(_json_line(message.record, self._root))
 
     def flush(self) -> None:
         """Flush the underlying stream."""
@@ -501,6 +583,13 @@ def _add_emoji_to_record(
         except Exception as exc:
             fields.clear()
             fields["<fields not logged>"] = type(exc).__name__
+        # The span stack is the caller's context, gone by the time an enqueued sink writes.
+        try:
+            fields.spans = tuple(
+                (name, _scrub_fields(span_fields, level_name)) for name, span_fields in _LOG_SPANS.get()
+            )
+        except Exception as exc:
+            fields.spans = (("<spans not logged>", {"error": type(exc).__name__}),)
         fields.scrubbed_by = scrubbed_by
         record["extra"] = fields
 
@@ -820,6 +909,7 @@ def setup(
     service_name=None,
     intercept_stdlib=None,
     throttle=None,
+    service_version=None,
 ):
     """Set up standard logging with RFC 3339 compliance and CHARS-POLICY.md enforcement.
 
@@ -890,9 +980,11 @@ def setup(
             that must not start an exporter thread. Switching it off in config
             (``otel_tracing.enabled: false`` or a blank endpoint) is the normal
             way to opt out; this argument is for callers that cannot reach it.
-        service_name: ``service.name`` for the span resource. Without it the
-            attribute is left unset rather than defaulted, because a package-name
-            default would report every service in the fleet as "scalo".
+        service_name: ``service.name`` for the span resource, and ``service`` on
+            each JSON line. Without it both are left unset rather than defaulted,
+            because a package-name default would report every service in the
+            fleet as "scalo".
+        service_version: ``version`` on each JSON line, unset when None.
         intercept_stdlib: Route stdlib ``logging`` records through these sinks.
             - None (default): Read from config (``logging.intercept_stdlib``,
               default True)
@@ -1014,9 +1106,11 @@ def setup(
     # Add console handler
     if config.get("console", True):
         if resolved_format == "json":
-            # One flat JSON object per line; emojis become ASCII tokens for the aggregator.
+            # One JSON object per line, scalo-rs's layout; emojis become ASCII tokens for the aggregator.
+            root = {"service": service_name, "version": service_version}
+            root = {key: value for key, value in root.items() if value is not None} | _pod_fields()
             logger.add(
-                _JsonSink(sys.stderr),
+                _JsonSink(sys.stderr, root),
                 level=resolved_level,
                 format=_fixed_format(""),
                 colorize=False,

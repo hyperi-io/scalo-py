@@ -305,7 +305,7 @@ def test_a_stdlib_traceback_is_scrubbed(monkeypatch):
 
     record = _only_json(stream)
     assert secret not in stream.getvalue()
-    assert "_AuthError" in record["exception"]
+    assert "_AuthError" in record["fields"]["exception"]
 
 
 def test_an_enqueued_record_keeps_its_scrubbed_traceback(monkeypatch):
@@ -321,7 +321,7 @@ def test_an_enqueued_record_keeps_its_scrubbed_traceback(monkeypatch):
 
     record = _only_json(stream)
     assert secret not in stream.getvalue()
-    assert "_AuthError" in record["exception"]
+    assert "_AuthError" in record["fields"]["exception"]
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +430,7 @@ def test_an_int_past_64_bits_is_logged_as_its_decimal_text_since_grippo(monkeypa
 
     logger.warning("big", count=2**70, small=2**63 - 1)
 
-    assert _only_json(stream)["fields"] == {"count": str(2**70), "small": 2**63 - 1}
+    assert _only_json(stream)["fields"] == {"message": "big", "count": str(2**70), "small": 2**63 - 1}
 
 
 def test_non_finite_floats_keep_the_json_line_strict(monkeypatch):
@@ -442,7 +442,7 @@ def test_non_finite_floats_keep_the_json_line_strict(monkeypatch):
         raise ValueError(f"non-RFC-8259 token {token}")
 
     record = json.loads(stream.getvalue(), parse_constant=reject)
-    assert record["fields"] == {"ratio": "NaN", "ceiling": "Infinity", "floor": "-Infinity"}
+    assert record["fields"] == {"message": "ratio", "ratio": "NaN", "ceiling": "Infinity", "floor": "-Infinity"}
 
 
 def test_a_newline_in_a_text_field_key_cannot_start_a_line(monkeypatch):
@@ -471,7 +471,7 @@ def test_the_json_line_escapes_separators_in_the_message(monkeypatch):
     logger.warning("sep\u2028forged")
 
     assert len(stream.getvalue().splitlines()) == 1
-    assert _only_json(stream)["message"] == "sep\u2028forged"
+    assert _only_json(stream)["fields"]["message"] == "sep\u2028forged"
 
 
 # ---------------------------------------------------------------------------
@@ -501,8 +501,7 @@ def test_uvicorns_colour_message_is_not_a_field(monkeypatch):
     )
 
     record = _only_json(stream)
-    assert record["message"] == "Started server process [42]"
-    assert record["fields"] == {}
+    assert record["fields"] == {"message": "Started server process [42]"}
 
 
 # ---------------------------------------------------------------------------
@@ -596,7 +595,7 @@ def test_a_rejected_scrub_section_leaves_the_earlier_sink_in_place(monkeypatch, 
         setup(otel_tracing=False, log_format="json")
     logger.info("still here")
 
-    assert _only_json(stream)["message"] == "still here"
+    assert _only_json(stream)["fields"]["message"] == "still here"
 
 
 def test_get_logging_config_has_no_scrub_key_when_none_is_set(logging_settings):

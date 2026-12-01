@@ -585,7 +585,7 @@ def _setup(monkeypatch, **kwargs) -> StreamDouble:
 
 
 def _messages(stream: StreamDouble) -> list[str]:
-    return [json.loads(line)["message"] for line in stream.getvalue().splitlines()]
+    return [json.loads(line)["fields"]["message"] for line in stream.getvalue().splitlines()]
 
 
 @pytest.mark.parametrize(
