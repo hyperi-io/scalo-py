@@ -113,9 +113,74 @@ class VersioningNotSupportedError(ProviderError):
         super().__init__(provider, "versioned access is not supported by this provider")
 
 
+class CredentialError(SecretsError):
+    """A credential spec could not be resolved. Each subclass is one of scalo-rs's ``CredentialError`` variants."""
+
+
+class MissingEnvVarError(CredentialError):
+    """An ``env:`` spec named a variable that is not set."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        super().__init__(f"environment variable '{name}' is not set")
+
+
+class VaultCredentialError(CredentialError):
+    """A ``vault:``, ``bao:`` or ``openbao:`` lookup failed. ``__cause__`` holds the provider's error, if any."""
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(f"vault resolution failed: {message}")
+
+
+class FileCredentialError(CredentialError):
+    """A ``file:`` read failed."""
+
+    def __init__(self, path: str, message: str) -> None:
+        self.path = path
+        self.message = message
+        super().__init__(f"file credential '{path}' could not be read: {message}")
+
+
+class AwsCredentialError(CredentialError):
+    """An ``aws:`` lookup failed. ``__cause__`` holds the provider's error, if any."""
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(f"aws resolution failed: {message}")
+
+
+class BadSpecError(CredentialError):
+    """A credential spec was malformed."""
+
+    def __init__(self, message: str) -> None:
+        self.message = message
+        super().__init__(f"invalid credential spec: {message}")
+
+
+class VaultUnsupportedError(CredentialError):
+    """A ``vault:`` spec was used without the ``secrets-vault`` extra installed."""
+
+    def __init__(self) -> None:
+        super().__init__("vault: spec requires the `secrets-vault` extra to be installed")
+
+
+class AwsUnsupportedError(CredentialError):
+    """An ``aws:`` spec was used without the ``secrets-aws`` extra installed."""
+
+    def __init__(self) -> None:
+        super().__init__("aws: spec requires the `secrets-aws` extra to be installed")
+
+
 __all__ = [
     "AuthenticationError",
+    "AwsCredentialError",
+    "AwsUnsupportedError",
+    "BadSpecError",
     "CacheError",
+    "CredentialError",
+    "FileCredentialError",
+    "MissingEnvVarError",
     "ProviderError",
     "ProviderNotAvailableError",
     "ProviderNotConfiguredError",
@@ -125,5 +190,7 @@ __all__ = [
     "SecretPermissionError",
     "SecretVersionNotFoundError",
     "SecretsError",
+    "VaultCredentialError",
+    "VaultUnsupportedError",
     "VersioningNotSupportedError",
 ]

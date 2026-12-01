@@ -1,0 +1,310 @@
+"""Credential specs: one string that says where a secret lives, resolved through the secrets providers.
+
+| Spec | Resolves to |
+| --- | --- |
+| ``vault:mount/path:key``, ``bao:...``, ``openbao:...`` | the key in OpenBao, the KV v2 ``data`` segment optional |
+| ``file:path`` | the file's contents, typically a mounted Kubernetes Secret |
+| ``aws:secret_id`` or ``aws:secret_id:key`` | the AWS Secrets Manager secret, or one JSON key of it |
+| ``env:VAR`` | the variable, an error when it is unset |
+| anything else | itself, as a literal |
+
+The spec table, the checks and the errors are scalo-rs's ``secrets::resolve``. Nothing is cached, so
+a secret rotated at the source is read afresh on the next call.
+"""
+
+import hashlib
+import logging
+import os
+import threading
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from scalo.secrets.exceptions import (
+    AwsCredentialError,
+    AwsUnsupportedError,
+    BadSpecError,
+    CredentialError,
+    FileCredentialError,
+    MissingEnvVarError,
+    ProviderNotAvailableError,
+    SecretsError,
+    VaultCredentialError,
+    VaultUnsupportedError,
+)
+from scalo.secrets.manager import SecretsManager, _deprecated, _openbao_config, _openbao_config_from_env
+from scalo.secrets.providers.base import SecretProvider
+from scalo.secrets.providers.file import FileProvider
+from scalo.secrets.types import AWSConfig, OpenBaoConfig, SecretValue
+
+logger = logging.getLogger(__name__)
+
+_VAULT_SCHEMES = frozenset({"vault", "bao", "openbao"})
+
+_NO_OPENBAO = (
+    "no OpenBao connection configured. Set VAULT_ADDR plus one of VAULT_TOKEN, a token in VAULT_TOKEN_FILE "
+    "or ~/.vault-token, VAULT_ROLE_ID + VAULT_SECRET_ID or VAULT_K8S_ROLE, or declare a `secrets.openbao` "
+    "section in the config"
+)
+
+# One provider per connection, so it logs in once and later lookups reuse its client.
+_vault_providers: dict[bytes, SecretProvider] = {}
+_aws_providers: dict[tuple[str | None, str | None], SecretProvider] = {}
+# Held across a provider build, so concurrent first lookups build it once.
+_providers_lock = threading.Lock()
+
+
+def resolve_sync(spec: str) -> str:
+    """Resolve a credential spec to its plaintext value.
+
+    Args:
+        spec: A ``vault:``, ``bao:``, ``openbao:``, ``file:``, ``aws:`` or ``env:`` spec, or a literal.
+
+    Returns:
+        The secret, or ``spec`` itself when it names no scheme above.
+
+    Raises:
+        MissingEnvVarError: An ``env:`` variable is unset.
+        FileCredentialError: A ``file:`` path can't be read, is empty or is not UTF-8.
+        VaultCredentialError: No OpenBao connection is configured, or the lookup failed.
+        AwsCredentialError: The AWS lookup failed.
+        BadSpecError: The spec is malformed.
+        VaultUnsupportedError: A ``vault:`` spec without the ``secrets-vault`` extra.
+        AwsUnsupportedError: An ``aws:`` spec without the ``secrets-aws`` extra.
+    """
+    scheme, colon, rest = spec.partition(":")
+    if not colon:
+        return spec
+    if scheme in _VAULT_SCHEMES:
+        path, key = _parse_vault_spec(rest)
+        return _resolve_vault(path, key)
+    if scheme == "file":
+        return _resolve_file(_parse_file_spec(rest))
+    if scheme == "aws":
+        secret_id, key = _parse_aws_spec(rest)
+        return _resolve_aws(secret_id, key)
+    if scheme == "env":
+        return _resolve_env(rest)
+    return spec
+
+
+async def resolve(spec: str) -> str:
+    """Resolve a credential spec on a worker thread. See :func:`resolve_sync`.
+
+    Raises:
+        CredentialError: As :func:`resolve_sync` raises it.
+    """
+    from scalo.concurrency import run_blocking
+
+    return await run_blocking(resolve_sync, spec)
+
+
+def resolve_optional_sync(spec: str | None) -> str | None:
+    """Resolve an optional credential spec, returning None for None or an empty string.
+
+    Raises:
+        CredentialError: As :func:`resolve_sync` raises it for a non-empty spec.
+    """
+    return resolve_sync(spec) if spec else None
+
+
+async def resolve_optional(spec: str | None) -> str | None:
+    """Resolve an optional credential spec on a worker thread. See :func:`resolve_optional_sync`.
+
+    Raises:
+        CredentialError: As :func:`resolve_sync` raises it for a non-empty spec.
+    """
+    return await resolve(spec) if spec else None
+
+
+def _parse_vault_spec(rest: str) -> tuple[str, str]:
+    """Split the path and key out of a ``vault:`` spec, checked before any provider work."""
+    path, _, key = rest.partition(":")
+    if not path or not key:
+        raise BadSpecError(f"invalid vault spec '{rest}', expected 'mount/path:key' with both parts present")
+    return path, key
+
+
+def _parse_file_spec(path: str) -> str:
+    """Check the path of a ``file:`` spec."""
+    if not path:
+        raise BadSpecError("invalid file spec, expected 'file:path'")
+    return path
+
+
+def _parse_aws_spec(rest: str) -> tuple[str, str | None]:
+    """Split the secret id and the optional JSON key out of an ``aws:`` spec.
+
+    An ARN has colons of its own, so this shape can't say where its id ends, and it is refused.
+    """
+    if rest.startswith("arn:"):
+        raise BadSpecError(
+            f"aws spec '{rest}' names an ARN, which this shape cannot express because an ARN contains "
+            "colons -- use the secret name, or declare an `aws` source in `secrets.sources` to look one up by ARN"
+        )
+    secret_id, colon, key = rest.partition(":")
+    if not secret_id:
+        raise BadSpecError("invalid aws spec, expected 'aws:secret_id' or 'aws:secret_id:key'")
+    if colon and not key:
+        raise BadSpecError(
+            f"invalid aws spec '{rest}', the key after the last ':' is empty -- drop the trailing ':' for "
+            "the whole secret, or name the JSON key"
+        )
+    return secret_id, key if colon else None
+
+
+def _resolve_env(name: str) -> str:
+    """Read an ``env:`` spec's variable."""
+    value = os.environ.get(name)
+    if value is None:
+        raise MissingEnvVarError(name)
+    return value
+
+
+def _resolve_file(path: str) -> str:
+    """Read a ``file:`` spec straight from disk."""
+    try:
+        value = FileProvider().get_sync(path)
+    except (SecretsError, OSError) as exc:
+        raise FileCredentialError(path, str(exc)) from exc
+    if not value.data:
+        raise FileCredentialError(path, "file is empty, which is a mount or rotation failure rather than a credential")
+    text = _text(value, lambda reason: FileCredentialError(path, f"file secret not valid UTF-8: {reason}"))
+    logger.debug("Resolved file credential", extra={"path": path})
+    return text
+
+
+def _resolve_vault(path: str, key: str) -> str:
+    """Look up a ``vault:`` spec through the shared provider for the configured connection."""
+    from scalo.secrets.providers.openbao import HTTPX_AVAILABLE
+
+    if not HTTPX_AVAILABLE:
+        raise VaultUnsupportedError()
+    provider = _shared_vault_provider(_vault_lookup_config())
+    try:
+        value = provider.get_sync(path, key)
+    except SecretsError as exc:
+        raise VaultCredentialError(f"lookup failed for {path}:{key}: {exc}") from exc
+    text = _text(value, lambda reason: VaultCredentialError(f"vault secret not valid UTF-8: {reason}"))
+    logger.debug("Resolved vault credential", extra={"path": path, "key": key})
+    return text
+
+
+def _resolve_aws(secret_id: str, key: str | None) -> str:
+    """Look up an ``aws:`` spec through the shared provider for the configured region and endpoint."""
+    from scalo.secrets.providers.aws import BOTO3_AVAILABLE
+
+    if not BOTO3_AVAILABLE:
+        raise AwsUnsupportedError()
+    provider = _shared_aws_provider(_aws_lookup_config())
+    try:
+        value = provider.get_sync(secret_id, key)
+    except Exception as exc:
+        # botocore raises its own errors from building a client, outside the provider's mapping.
+        raise AwsCredentialError(f"lookup failed for {secret_id}: {exc}") from exc
+    text = _text(value, lambda reason: AwsCredentialError(f"aws secret not valid UTF-8: {reason}"))
+    logger.debug("Resolved aws credential", extra={"secret_id": secret_id})
+    return text
+
+
+def _text(value: SecretValue, error: Callable[[UnicodeDecodeError], CredentialError]) -> str:
+    """Decode a secret as UTF-8, raising the scheme's error when it isn't."""
+    try:
+        return value.decode()
+    except UnicodeDecodeError as exc:
+        raise error(exc) from exc
+
+
+def _secrets_section(error: Callable[[str], CredentialError]) -> Mapping[str, Any]:
+    """Return the cascade's ``secrets`` section, ``{}`` when it has none."""
+    try:
+        from scalo.config import settings
+
+        section = settings.get("secrets", None)
+    except Exception as exc:
+        raise error(f"the secrets config could not be read: {exc}") from exc
+    if section is None:
+        return {}
+    if not isinstance(section, Mapping):
+        raise error("the secrets config is not a mapping")
+    return section
+
+
+def _vault_lookup_config() -> OpenBaoConfig:
+    """The OpenBao connection from the cascade's ``secrets.openbao`` section, else from env alone."""
+    section = _secrets_section(VaultCredentialError)
+    openbao = section.get("openbao") or None
+    if openbao is None and section.get("vault"):
+        _deprecated("secrets.vault", "secrets.openbao")
+        openbao = section["vault"]
+    config = _openbao_config(openbao) if openbao is not None else _openbao_config_from_env()
+    if config is None:
+        raise VaultCredentialError(_NO_OPENBAO)
+    return config
+
+
+def _aws_lookup_config() -> AWSConfig:
+    """The AWS settings from the cascade's ``secrets.aws`` section, each key it leaves out read from env.
+
+    ``AWS_ENDPOINT_URL`` is read here, not left to botocore, so it keys the shared provider.
+    """
+    section = _secrets_section(AwsCredentialError)
+    config = SecretsManager._parse_aws_config(section.get("aws") or {})
+    if config.endpoint_url is None:
+        config.endpoint_url = os.environ.get("AWS_ENDPOINT_URL") or None
+    return config
+
+
+def _connection_digest(config: OpenBaoConfig) -> bytes:
+    """Return a SHA-256 over every field of an OpenBao connection, credentials included, each NUL-terminated.
+
+    A token file rewritten while the process runs then reads as a new connection, not the old token.
+    """
+    digest = hashlib.sha256()
+    for field in (
+        config.address,
+        config.namespace or "",
+        config.ca_cert or "",
+        "1" if config.skip_verify else "0",
+        str(config.timeout_secs),
+        config.auth_method,
+        config.token or "",
+        config.role_id or "",
+        config.secret_id or "",
+        config.mount or "",
+        config.role or "",
+        config.token_path,
+    ):
+        digest.update(field.encode())
+        digest.update(b"\0")
+    return digest.digest()
+
+
+def _shared_vault_provider(config: OpenBaoConfig) -> SecretProvider:
+    """Return the provider every lookup against this connection shares, building it on the first."""
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+
+    digest = _connection_digest(config)
+    with _providers_lock:
+        provider = _vault_providers.get(digest)
+        if provider is None:
+            provider = _vault_providers[digest] = OpenBaoProvider(config)
+    return provider
+
+
+def _shared_aws_provider(config: AWSConfig) -> SecretProvider:
+    """Return the provider every lookup against this region and endpoint shares, building it on the first."""
+    from scalo.secrets.providers.aws import AWSProvider
+
+    key = (config.region, config.endpoint_url)
+    with _providers_lock:
+        provider = _aws_providers.get(key)
+        if provider is None:
+            try:
+                provider = AWSProvider(config)
+            except (ProviderNotAvailableError, ValueError) as exc:
+                raise AwsCredentialError(f"failed to initialise secrets manager: {exc}") from exc
+            _aws_providers[key] = provider
+    return provider
+
+
+__all__ = ["resolve", "resolve_optional", "resolve_optional_sync", "resolve_sync"]

@@ -53,6 +53,8 @@ Providers:
 
 from typing import TYPE_CHECKING, Any
 
+from scalo.secrets.resolver import resolve, resolve_optional, resolve_optional_sync, resolve_sync
+
 from . import providers
 
 # Core types (always available)
@@ -62,7 +64,13 @@ from .cache import DiskCache
 # Exceptions (always available)
 from .exceptions import (
     AuthenticationError,
+    AwsCredentialError,
+    AwsUnsupportedError,
+    BadSpecError,
     CacheError,
+    CredentialError,
+    FileCredentialError,
+    MissingEnvVarError,
     ProviderError,
     ProviderNotAvailableError,
     ProviderNotConfiguredError,
@@ -72,6 +80,8 @@ from .exceptions import (
     SecretPermissionError,
     SecretsError,
     SecretVersionNotFoundError,
+    VaultCredentialError,
+    VaultUnsupportedError,
     VersioningNotSupportedError,
 )
 
@@ -148,17 +158,23 @@ __all__ = [
     "AWSConfig",
     "AWSProvider",
     "AuthenticationError",
+    "AwsCredentialError",
+    "AwsUnsupportedError",
     "AzureConfig",
     "AzureProvider",
+    "BadSpecError",
     "CacheConfig",
     "CacheError",
+    "CredentialError",
     # Cache
     "DiskCache",
+    "FileCredentialError",
     "FileProvider",
     "GCPConfig",
     "GCPProvider",
     "KubernetesConfig",
     "KubernetesProvider",
+    "MissingEnvVarError",
     "OpenBaoConfig",
     "OpenBaoProvider",
     "ProviderError",
@@ -183,6 +199,13 @@ __all__ = [
     # Manager
     "SecretsManager",
     "SourceConfig",
+    "VaultCredentialError",
+    "VaultUnsupportedError",
     "VersionedProvider",
     "VersioningNotSupportedError",
+    # Credential specs
+    "resolve",
+    "resolve_optional",
+    "resolve_optional_sync",
+    "resolve_sync",
 ]

@@ -61,6 +61,22 @@ The poll reloaded every `poll_interval` whether or not anything changed, firing 
 
 The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` or `aarch64`, the values scalo-rs sends, where it sent Python's `Linux`, `Darwin`, `AMD64` and `arm64`. See [api/version-check.md](api/version-check.md#payload). **Consumer adjustment** -- none in a service. A version-check server that grouped by the old values reads the new ones.
 
+## Next release -- TLS profiles are scalo-rs's (BEHAVIOUR CHANGE)
+
+`CryptoProfile` is `STRONG` (the default), `COMMERCIAL` and `CNSA2`, with scalo-rs's TLS 1.2 suites and groups. `strong` keeps TLS 1.2 on by default for this release, on its two AES-256-GCM suites, so a TLS 1.2-only peer on the old `PROD` default still connects. The release after makes `strong` TLS 1.3 only, as scalo-rs's is. TLS 1.2 is the cascade key `tls.profiles.<profile>.allow_tls12`, and the env valves are the cascade keys `tls.verify` and `tls.allow_weak`. `PROD`, `DEVTEST` and `HIGHSEC` map onto `strong`, `strong` and `cnsa2`, and `SCALO_TLS_VERIFY` and `SCALO_TLS_ALLOW_WEAK` still work, each for one release with a deprecation warning. See [api/crypto.md](api/crypto.md). **Consumer adjustment** -- for a peer with no TLS 1.3, set `tls.profiles.strong.allow_tls12: true` now, or pass `CryptoProfile.COMMERCIAL`, so it keeps working when the default flips. `allow_tls12: false` opts into TLS 1.3 only today. Move the env valves to `tls.verify` and `tls.allow_weak`, and the old names to the new ones.
+
+## Next release -- OpenBao reads Vault's env names, with a 60 s timeout (BEHAVIOUR CHANGE)
+
+`timeout_secs` defaults to 60, the Vault CLI's, where it was 30, and `0` sets no limit. A key the `openbao` section leaves out is read from `VAULT_TOKEN_FILE` or `~/.vault-token`, `VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_K8S_ROLE` and `VAULT_CLIENT_TIMEOUT`, besides the `VAULT_*` names it read before. With no `auth.method`, AppRole or Kubernetes is taken when their env names are set and no token is found. The `vault` section, source `provider` and `provider=` name still work, each for one release with a deprecation warning. See [api/secrets.md](api/secrets.md#openbao-connection). **Consumer adjustment** -- rename `vault` to `openbao`. On a machine with a `~/.vault-token`, a section with no token now uses it.
+
+## Next release -- Managed policy refuses more secrets, and an unreadable store fails the load (BEHAVIOUR CHANGE)
+
+The managed layer refuses `*_authorization`, `auth.key`, any value under `headers` and a URL with a user name or password, as scalo-rs does. A registry key or plist that exists and can't be read, doesn't parse or has no dict at its root raises `ValueError`, where it was skipped with a warning. See [core-pillars/managed-config.md](core-pillars/managed-config.md#secrets). **Consumer adjustment** -- move those values to a config file or the environment, and fix a store the load now reports.
+
+## Next release -- Credential specs (additive)
+
+`scalo.secrets.resolve` reads `vault:`, `bao:`, `openbao:`, `file:`, `aws:` and `env:` specs through the secrets providers, with scalo-rs's spec table and errors. See [api/secrets.md](api/secrets.md#credential-specs). **Consumer adjustment** -- none.
+
 ## Next release -- The log scrubber is grippo (BEHAVIOUR CHANGE)
 
 Secrets, credential names and pairs, PII and the rules `regex` test run on grippo, and `regex`, `phonenumbers` and `python-stdnum` leave the base install. A value masked by its name logs as `[CREDENTIAL_FIELD_REDACTED]` where it logged `***REDACTED***`, in record fields, message text and `SensitiveDataFilter` alike. An int past 64 bits in a field logs as its decimal text.

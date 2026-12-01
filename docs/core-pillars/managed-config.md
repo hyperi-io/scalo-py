@@ -54,11 +54,21 @@ In Jamf Pro, add an Application & Custom Settings payload to a computer configur
 
 ## Secrets
 
-Every domain user can read a GPO's `Registry.pol` in SYSVOL, so a secret never comes from policy. The load fails with an error naming the key when a key's last name, in any case, is one of `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `private_key`, `credential` or `credentials`, or ends in `_` and one of them. So `kafka.sasl_password` and `auth.token` fail, and `max_tokens` and `verify_cert` load. Set the key's file-path form, a name ending `_file` or `_path`, and put the secret in that file.
+Every domain user can read a GPO's `Registry.pol` in SYSVOL, so a secret never comes from policy. The load fails with an error naming the key, as scalo-rs's does, for any of these, inside a list or a table value too:
+
+- A key whose last name, in any case, is one of `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `private_key`, `credential`, `credentials` or `authorization`, or ends in `_` and one of them. So `kafka.sasl_password`, `auth.token` and `proxy_authorization` fail, and `max_tokens` and `verify_cert` load. Set the key's file-path form, a name ending `_file` or `_path`, and put the secret in that file.
+- `auth.key`, and every value in a `headers` section, such as `otlp.headers.x-api-key`.
+- A URL with a user name or password before its host, such as `http://u:p@proxy:3128`. An `@` after the host, in the path or query, is not one.
+
+Set those in a config file or the environment.
+
+## A store that can't be read
+
+A store that exists and can't be read fails the load, naming the store, so a policy is never dropped without a word. That covers a registry key that can't be opened or walked, and a plist that can't be read, doesn't parse, or has no dict at its root. A missing store is no layer, and a plist with the wrong owner or mode is skipped with a warning, as above.
 
 ## Logs and provenance
 
-The layer logs at info when it reads a store, with the source and the key count, and at debug for each key name, never a value. A skipped value or an untrusted plist logs a warning, and a refused secret an error.
+The layer logs at info when it reads a store, with the source and the key count, and at debug for each key name, never a value. A skipped value or an untrusted plist logs a warning, and a refused secret or an unreadable store an error.
 
 `dynaconf.inspect_settings(settings, "sink.port")` lists the layer as loader `managed`, with the registry key or plist path as its identifier.
 

@@ -162,8 +162,8 @@ class OpenBaoConfig:
     skip_verify: bool = False
     """Skip TLS verification (not recommended)."""
 
-    timeout_secs: int = 30
-    """Request timeout in seconds."""
+    timeout_secs: int = 60
+    """Seconds one request may take, a login included. ``0`` sets no limit. 60 is the Vault CLI's default."""
 
 
 @dataclass

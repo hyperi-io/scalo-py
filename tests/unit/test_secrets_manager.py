@@ -632,3 +632,200 @@ class TestSecretsManagerVersioning:
 
         with pytest.raises(SecretVersionNotFoundError):
             await manager.get_version("secret/foo", "v99", provider="vault")
+
+
+_VAULT_VARS = (
+    "VAULT_ADDR",
+    "VAULT_TOKEN",
+    "VAULT_TOKEN_FILE",
+    "VAULT_ROLE_ID",
+    "VAULT_SECRET_ID",
+    "VAULT_K8S_ROLE",
+    "VAULT_NAMESPACE",
+    "VAULT_CACERT",
+    "VAULT_SKIP_VERIFY",
+    "VAULT_CLIENT_TIMEOUT",
+)
+
+
+@pytest.fixture
+def vault_env(monkeypatch, tmp_path):
+    """Clear every VAULT_* variable and point HOME at an empty directory, so ~/.vault-token is the test's own."""
+    for name in _VAULT_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path
+
+
+# Each row: section, env, files under HOME, expected fields. Section values beat env, env beats the token file.
+OPENBAO_CONFIG_CASES = [
+    ("defaults", {}, {}, {}, {"address": "", "auth_method": "token", "token": None, "timeout_secs": 60}),
+    (
+        "section wins over env",
+        {"address": "https://cfg:8200", "namespace": "cfg", "timeout_secs": 5, "auth": {"token": "cfg-token"}},
+        {"VAULT_ADDR": "https://env:8200", "VAULT_TOKEN": "env-token", "VAULT_NAMESPACE": "env"},
+        {".vault-token": "file-token"},
+        {"address": "https://cfg:8200", "token": "cfg-token", "namespace": "cfg", "timeout_secs": 5},
+    ),
+    (
+        "env fills the section",
+        {},
+        {
+            "VAULT_ADDR": "https://env:8200",
+            "VAULT_TOKEN": "env-token",
+            "VAULT_NAMESPACE": "team",
+            "VAULT_CACERT": "/etc/ca.pem",
+            "VAULT_SKIP_VERIFY": "TRUE",
+            "VAULT_CLIENT_TIMEOUT": "30s",
+        },
+        {},
+        {
+            "address": "https://env:8200",
+            "token": "env-token",
+            "namespace": "team",
+            "ca_cert": "/etc/ca.pem",
+            "skip_verify": True,
+            "timeout_secs": 30,
+        },
+    ),
+    ("home token file", {}, {}, {".vault-token": " file-token\n"}, {"auth_method": "token", "token": "file-token"}),
+    (
+        "named token file beats home",
+        {},
+        {"VAULT_TOKEN_FILE": "{home}/named"},
+        {".vault-token": "home-token", "named": "named-token"},
+        {"token": "named-token"},
+    ),
+    (
+        "env token beats the file",
+        {},
+        {"VAULT_TOKEN": "env-token"},
+        {".vault-token": "file-token"},
+        {"token": "env-token"},
+    ),
+    ("empty token file", {}, {}, {".vault-token": "\n"}, {"token": None}),
+    (
+        "approle from env",
+        {},
+        {"VAULT_ROLE_ID": "rid", "VAULT_SECRET_ID": "sid"},
+        {},
+        {"auth_method": "approle", "role_id": "rid", "secret_id": "sid"},
+    ),
+    ("kubernetes from env", {}, {"VAULT_K8S_ROLE": "app"}, {}, {"auth_method": "kubernetes", "role": "app"}),
+    (
+        "named kubernetes takes the env role",
+        {"auth": {"method": "kubernetes"}},
+        {"VAULT_K8S_ROLE": "app"},
+        {},
+        {"role": "app"},
+    ),
+    ("token auth ignores the env role", {}, {"VAULT_TOKEN": "t", "VAULT_K8S_ROLE": "app"}, {}, {"role": None}),
+    (
+        "token beats approle",
+        {},
+        {"VAULT_TOKEN": "t", "VAULT_ROLE_ID": "rid", "VAULT_SECRET_ID": "sid"},
+        {},
+        {"auth_method": "token"},
+    ),
+    (
+        "named approle skips the token file",
+        {"auth": {"method": "approle"}},
+        {},
+        {".vault-token": "file-token"},
+        {"auth_method": "approle", "token": None},
+    ),
+    ("timeout zero", {}, {"VAULT_CLIENT_TIMEOUT": "0"}, {}, {"timeout_secs": 0}),
+    ("timeout with a sign", {}, {"VAULT_CLIENT_TIMEOUT": " +5 "}, {}, {"timeout_secs": 5}),
+    ("timeout in minutes is unread", {}, {"VAULT_CLIENT_TIMEOUT": "1m"}, {}, {"timeout_secs": 60}),
+    ("timeout not a number", {}, {"VAULT_CLIENT_TIMEOUT": "abc"}, {}, {"timeout_secs": 60}),
+    ("skip verify false", {}, {"VAULT_SKIP_VERIFY": "false"}, {}, {"skip_verify": False}),
+    ("skip verify is not trimmed", {}, {"VAULT_SKIP_VERIFY": " true"}, {}, {"skip_verify": False}),
+    ("section skip verify beats env", {"skip_verify": False}, {"VAULT_SKIP_VERIFY": "1"}, {}, {"skip_verify": False}),
+]
+
+
+class TestOpenBaoConfigFromVaultEnv:
+    """The openbao section fills each key it leaves out from Vault's own env names."""
+
+    @pytest.mark.parametrize(
+        ("section", "env", "files", "expected"),
+        [case[1:] for case in OPENBAO_CONFIG_CASES],
+        ids=[case[0] for case in OPENBAO_CONFIG_CASES],
+    )
+    def test_section_and_env(self, vault_env, monkeypatch, section, env, files, expected):
+        for name, text in files.items():
+            (vault_env / name).write_text(text, encoding="utf-8")
+        for name, value in env.items():
+            monkeypatch.setenv(name, value.format(home=vault_env))
+        config = SecretsManager._parse_openbao_config(section)
+        assert {field: getattr(config, field) for field in expected} == expected
+
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [
+            ({}, None),
+            ({"VAULT_TOKEN": "t"}, None),
+            ({"VAULT_ADDR": "https://v:8200"}, None),
+            ({"VAULT_ADDR": "https://v:8200", "VAULT_ROLE_ID": "rid"}, None),
+            ({"VAULT_ADDR": "https://v:8200", "VAULT_TOKEN": "t"}, "token"),
+            ({"VAULT_ADDR": "https://v:8200", "VAULT_ROLE_ID": "r", "VAULT_SECRET_ID": "s"}, "approle"),
+            ({"VAULT_ADDR": "https://v:8200", "VAULT_K8S_ROLE": "app"}, "kubernetes"),
+        ],
+        ids=["nothing", "no address", "no auth", "half an approle", "token", "approle", "kubernetes"],
+    )
+    def test_from_env_needs_an_address_and_a_method(self, vault_env, monkeypatch, env, expected):
+        from scalo.secrets.manager import _openbao_config_from_env
+
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        config = _openbao_config_from_env()
+        assert (config.auth_method if config else None) == expected
+
+    @pytest.mark.parametrize(("timeout_secs", "read"), [(60, 60), (0, None)])
+    def test_provider_timeout_zero_sets_no_limit(self, timeout_secs, read):
+        from scalo.secrets.providers.openbao import OpenBaoProvider
+        from scalo.secrets.types import OpenBaoConfig
+
+        provider = OpenBaoProvider(OpenBaoConfig(address="https://v:8200", token="t", timeout_secs=timeout_secs))
+        assert provider._get_sync_client().timeout.read == read
+
+
+class TestOldOpenBaoSpellings:
+    """The vault section, source provider and call name still work, each logging one deprecation."""
+
+    @pytest.fixture(autouse=True)
+    def fresh_deprecations(self, monkeypatch, vault_env):
+        monkeypatch.setattr("scalo.secrets.manager._deprecations_logged", set())
+
+    def test_vault_section_builds_openbao_and_warns_once(self, caplog):
+        config = {
+            "vault": {"address": "https://v:8200", "auth": {"token": "t"}},
+            "sources": {
+                "a": {"provider": "vault", "path": "secret/a", "key": "k"},
+                "b": {"provider": "vault", "path": "secret/b", "key": "k"},
+            },
+        }
+        with caplog.at_level("WARNING", logger="scalo.secrets.manager"):
+            manager = SecretsManager.from_config(config)
+            manager._get_provider("vault")
+            manager._get_provider("vault")
+            manager._get_provider("openbao")
+        assert manager._providers["openbao"] is manager._providers["vault"]
+        assert {source.provider.value for source in manager._sources.values()} == {"openbao"}
+        warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
+        assert warnings == [
+            "secrets.vault is deprecated and goes in the next release: use secrets.openbao",
+            "secrets source provider vault is deprecated and goes in the next release: use provider openbao",
+            'provider="vault" is deprecated and goes in the next release: use provider="openbao"',
+        ]
+
+    def test_openbao_section_wins_and_is_quiet(self, caplog):
+        config = {"openbao": {"address": "https://new:8200"}, "vault": {"address": "https://old:8200"}}
+        with caplog.at_level("WARNING", logger="scalo.secrets.manager"):
+            manager = SecretsManager.from_config(config)
+        from scalo.secrets.providers.openbao import OpenBaoProvider
+
+        provider = manager._providers["openbao"]
+        assert isinstance(provider, OpenBaoProvider)
+        assert provider._config.address == "https://new:8200"
+        assert "deprecated" not in caplog.text

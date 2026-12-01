@@ -1,0 +1,220 @@
+"""Credential specs resolve as scalo-rs's ``secrets::resolve`` does: one table per scheme, failures in the same table."""
+
+import socket
+
+import pytest
+
+from scalo.secrets import (
+    AwsCredentialError,
+    BadSpecError,
+    FileCredentialError,
+    MissingEnvVarError,
+    ProviderError,
+    VaultCredentialError,
+    resolve,
+    resolve_optional,
+    resolve_optional_sync,
+    resolve_sync,
+    resolver,
+)
+from scalo.secrets.providers.openbao import OpenBaoProvider
+from scalo.secrets.resolver import _parse_aws_spec
+
+_VAULT_VARS = (
+    "VAULT_ADDR",
+    "VAULT_TOKEN",
+    "VAULT_TOKEN_FILE",
+    "VAULT_ROLE_ID",
+    "VAULT_SECRET_ID",
+    "VAULT_K8S_ROLE",
+)
+
+
+@pytest.fixture
+def vault_env(monkeypatch, tmp_path):
+    """No VAULT_* variable, HOME an empty directory, and a fresh set of shared providers."""
+    for name in _VAULT_VARS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(resolver, "_vault_providers", {})
+    monkeypatch.setattr(resolver, "_aws_providers", {})
+    return monkeypatch
+
+
+def _closed_port() -> int:
+    """Return a loopback port nothing listens on, so a lookup is refused at once."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    ["my-secret-value", "p4ss:w0rd", "gcp:projects/p/secrets/s", "", "vault", "https://host:8200/x"],
+    ids=["plain", "password with a colon", "unknown scheme", "empty", "scheme with no colon", "url"],
+)
+def test_a_spec_with_no_known_scheme_is_a_literal(spec):
+    """Passwords have colons, so an unknown prefix stays a literal rather than claiming a vocabulary."""
+    assert resolve_sync(spec) == spec
+
+
+@pytest.mark.parametrize(("spec", "expected"), [(None, None), ("", None), ("literal", "literal")])
+def test_resolve_optional(spec, expected):
+    assert resolve_optional_sync(spec) == expected
+
+
+@pytest.mark.asyncio
+async def test_async_forms_resolve_on_a_worker(monkeypatch):
+    monkeypatch.setenv("SCALO_TEST_CRED", "value-123")
+    assert await resolve("env:SCALO_TEST_CRED") == "value-123"
+    assert await resolve_optional(None) is None
+    with pytest.raises(MissingEnvVarError):
+        await resolve_optional("env:SCALO_NONEXISTENT_XYZ")
+
+
+@pytest.mark.parametrize(
+    ("env", "spec", "expected"),
+    [
+        ({"SCALO_TEST_CRED": "value-123"}, "env:SCALO_TEST_CRED", "value-123"),
+        ({"SCALO_TEST_CRED": ""}, "env:SCALO_TEST_CRED", ""),
+        ({}, "env:SCALO_NONEXISTENT_XYZ", MissingEnvVarError("SCALO_NONEXISTENT_XYZ")),
+        ({}, "env:", MissingEnvVarError("")),
+    ],
+    ids=["set", "set empty", "unset", "no name"],
+)
+def test_env_specs(monkeypatch, env, spec, expected):
+    monkeypatch.delenv("SCALO_NONEXISTENT_XYZ", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    if isinstance(expected, Exception):
+        with pytest.raises(MissingEnvVarError) as caught:
+            resolve_sync(spec)
+        assert str(caught.value) == str(expected)
+        assert caught.value.name == expected.name
+    else:
+        assert resolve_sync(spec) == expected
+
+
+@pytest.mark.parametrize(
+    ("content", "expected", "message"),
+    [
+        (b"mounted-secret", "mounted-secret", None),
+        (b"line\n", "line\n", None),
+        (b"", FileCredentialError, "file is empty"),
+        (b"\xff\xfe", FileCredentialError, "not valid UTF-8"),
+        (None, FileCredentialError, "not found"),
+        ("dir", FileCredentialError, "failed to read"),
+    ],
+    ids=["contents", "kept as written", "zero bytes", "not utf-8", "missing", "a directory"],
+)
+def test_file_specs(tmp_path, content, expected, message):
+    path = tmp_path / "token"
+    if content == "dir":
+        path.mkdir()
+    elif content is not None:
+        path.write_bytes(content)
+    if expected is FileCredentialError:
+        with pytest.raises(FileCredentialError, match=message) as caught:
+            resolve_sync(f"file:{path}")
+        assert caught.value.path == str(path)
+        assert str(path) in str(caught.value)
+    else:
+        assert resolve_sync(f"file:{path}") == expected
+
+
+def test_file_spec_reads_a_rotated_value(tmp_path):
+    """A mounted Secret is rewritten in place on rotation, so nothing is cached between reads."""
+    path = tmp_path / "token"
+    path.write_text("before-rotation", encoding="utf-8")
+    assert resolve_sync(f"file:{path}") == "before-rotation"
+    path.write_text("after-rotation", encoding="utf-8")
+    assert resolve_sync(f"file:{path}") == "after-rotation"
+
+
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ("file:", "invalid file spec, expected 'file:path'"),
+        ("vault:secret/x:", "invalid vault spec 'secret/x:'"),
+        ("vault:secret/x", "invalid vault spec 'secret/x'"),
+        ("vault::k", "invalid vault spec ':k'"),
+        ("bao:secret/x", "invalid vault spec"),
+        ("openbao:secret/x:", "invalid vault spec"),
+        ("aws:", "invalid aws spec, expected 'aws:secret_id' or 'aws:secret_id:key'"),
+        ("aws::key", "invalid aws spec, expected"),
+        ("aws:name:", "invalid aws spec 'name:', the key after the last ':' is empty"),
+        ("aws:arn:aws:secretsmanager:ap-southeast-2:1:secret:x", "names an ARN"),
+    ],
+)
+def test_malformed_specs_are_refused_before_any_lookup(vault_env, spec, message):
+    """Shape is checked first, so a malformed spec reads the same whatever is configured or installed."""
+    with pytest.raises(BadSpecError, match=message) as caught:
+        resolve_sync(spec)
+    assert str(caught.value).startswith("invalid credential spec: ")
+    if "ARN" in message:
+        assert "secrets.sources" in str(caught.value)
+
+
+@pytest.mark.parametrize(("rest", "expected"), [("name", ("name", None)), ("name:key", ("name", "key"))])
+def test_aws_spec_splits_the_id_and_key(rest, expected):
+    assert _parse_aws_spec(rest) == expected
+
+
+@pytest.mark.parametrize("scheme", ["vault", "bao", "openbao"])
+def test_vault_with_no_connection_names_the_variables_to_set(vault_env, scheme):
+    """With no address the error says what to set, not that a provider is unconfigured."""
+    with pytest.raises(VaultCredentialError) as caught:
+        resolve_sync(f"{scheme}:secret/x:k")
+    message = str(caught.value)
+    assert "VAULT_ADDR" in message
+    assert "not configured" not in message
+    assert caught.value.__cause__ is None
+
+
+@pytest.mark.parametrize("scheme", ["vault", "bao", "openbao"])
+def test_vault_with_an_address_attempts_the_lookup(vault_env, scheme):
+    """An address and a token build the provider, so the failure is the lookup against a closed port."""
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("VAULT_TOKEN", "not-a-real-token")
+    with pytest.raises(VaultCredentialError, match="lookup failed for secret/x:k") as caught:
+        resolve_sync(f"{scheme}:secret/x:k")
+    assert isinstance(caught.value.__cause__, ProviderError)
+
+
+def test_vault_reads_the_token_file(vault_env, tmp_path):
+    """The token the vault CLI writes to ~/.vault-token is a connection on its own."""
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+    (tmp_path / ".vault-token").write_text("file-token\n", encoding="utf-8")
+    with pytest.raises(VaultCredentialError, match="lookup failed"):
+        resolve_sync("vault:secret/x:k")
+    [provider] = resolver._vault_providers.values()
+    assert isinstance(provider, OpenBaoProvider)
+    assert provider._config.token == "file-token"
+
+
+def test_vault_lookups_share_one_provider_per_connection(vault_env):
+    """Specs against one connection build one provider, and a changed token builds another."""
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("VAULT_TOKEN", "first")
+    for spec in ("vault:kv/a:k", "bao:kv/b:k", "openbao:kv/c:k"):
+        with pytest.raises(VaultCredentialError):
+            resolve_sync(spec)
+    assert len(resolver._vault_providers) == 1
+    vault_env.setenv("VAULT_TOKEN", "second")
+    with pytest.raises(VaultCredentialError):
+        resolve_sync("vault:kv/a:k")
+    assert len(resolver._vault_providers) == 2
+
+
+def test_aws_spec_attempts_the_lookup_through_one_provider(vault_env):
+    """With a region the provider is built, every spec reaches the SDK, and three specs share one provider."""
+    pytest.importorskip("boto3")
+    vault_env.setenv("AWS_ENDPOINT_URL", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("AWS_DEFAULT_REGION", "ap-southeast-2")
+    vault_env.setenv("AWS_ACCESS_KEY_ID", "not-a-real-key")
+    vault_env.setenv("AWS_SECRET_ACCESS_KEY", "not-a-real-secret")
+    vault_env.setenv("AWS_MAX_ATTEMPTS", "1")
+    for spec in ("aws:prod/a:bearer", "aws:prod/b:bearer", "aws:prod/c"):
+        with pytest.raises(AwsCredentialError, match="lookup failed for prod/"):
+            resolve_sync(spec)
+    assert len(resolver._aws_providers) == 1

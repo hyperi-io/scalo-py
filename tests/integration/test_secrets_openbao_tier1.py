@@ -186,3 +186,45 @@ class TestOpenBaoAsyncRoundtrip:
         await provider.delete_async(path)
         with pytest.raises(SecretNotFoundError):
             await provider.get_metadata_async(path)
+
+
+class TestVaultCredentialSpec:
+    """A ``vault:`` spec returns the stored value, and its failures are told apart from an unconfigured connection."""
+
+    @pytest.fixture
+    def vault_env(self, openbao_endpoint, monkeypatch, tmp_path):
+        from scalo.secrets import resolver
+
+        addr, token = openbao_endpoint
+        for name in ("VAULT_TOKEN_FILE", "VAULT_ROLE_ID", "VAULT_SECRET_ID", "VAULT_K8S_ROLE"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("VAULT_ADDR", addr)
+        monkeypatch.setenv("VAULT_TOKEN", token)
+        monkeypatch.setattr(resolver, "_vault_providers", {})
+        return monkeypatch
+
+    def test_specs_resolve_and_fail_by_cause(self, provider, vault_env):
+        from scalo.secrets import SecretPermissionError, VaultCredentialError, resolve_sync
+
+        path = _unique_path("spec")
+        provider.create_sync(path, b"spec-value")
+        try:
+            for scheme in ("vault", "bao", "openbao"):
+                assert resolve_sync(f"{scheme}:{path}:value") == "spec-value"
+
+            with pytest.raises(VaultCredentialError) as missing:
+                resolve_sync(f"vault:{path}-absent:value")
+            assert isinstance(missing.value.__cause__, SecretNotFoundError)
+
+            vault_env.setenv("VAULT_TOKEN", "not-a-real-token")
+            with pytest.raises(VaultCredentialError) as refused:
+                resolve_sync(f"vault:{path}:value")
+            assert isinstance(refused.value.__cause__, SecretPermissionError)
+
+            vault_env.delenv("VAULT_ADDR")
+            with pytest.raises(VaultCredentialError, match="VAULT_ADDR") as unconfigured:
+                resolve_sync(f"vault:{path}:value")
+            assert unconfigured.value.__cause__ is None
+        finally:
+            provider.delete_sync(path)
