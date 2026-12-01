@@ -31,7 +31,7 @@ assert result is True
 | `evaluate(expr, ctx)` | the typed result | one-shot evaluation |
 | `evaluate_condition(expr, ctx)` | `bool` | scoring conditions, alert triggers (missing fields -> `False`) |
 | `compile_expression(expr, profile=None)` | `cel.Program` | hot-path reuse: compile once, execute many |
-| `transpile_to_clickhouse(expr, profile=None, *, json_columns=())` | `str` (SQL) | push CEL filters down into ClickHouse queries |
+| `transpile_to_clickhouse(expr, profile=None, *, json_columns=(), columns=None, json_fallback=None)` | `str` (SQL) | push CEL filters down into ClickHouse queries |
 
 `profile=None` enforces the profile the config cascade sets, and `evaluate` and `evaluate_condition` always do. `compile_expression`, `evaluate` and `transpile_to_clickhouse` raise `ExpressionError` on profile violations or syntax errors, with an `errors: list[str]` attribute carrying every diagnostic. [rules.md](rules.md) builds ordered first-match rule sets on top.
 
@@ -174,6 +174,15 @@ Limits, all from ClickHouse:
 - A path declared with a type in the column (`JSON(port UInt16)`) has no typed sub-columns. List only columns whose filtered paths are dynamic.
 - JSON `null` is stored as an absent path, so `== null` and `has()` cannot tell the two apart.
 - A string ClickHouse infers as a date or time is not a String. Insert with `input_format_try_infer_dates=0` and `input_format_try_infer_datetimes=0` to keep it one.
+
+A table that keeps its known fields as columns and the rest in one JSON column takes `columns` and `json_fallback`. A name whose root is not in `columns` reads as a path under the fallback column, typed as above, so a rule written against the record's field names runs on either layout:
+
+```python
+transpile_to_clickhouse('test == "x"', columns=["ts", "host", "_json"], json_fallback="_json")
+# coalesce(_json.test.:String = 'x', if(_json.test IS NULL, NULL, false))
+```
+
+A name with a column reads the column. `json_fallback` without `columns` raises `ValueError`.
 
 ## Result types and errors
 

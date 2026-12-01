@@ -527,3 +527,62 @@ class TestJsonColumns:
 
     def test_without_json_columns_a_path_is_read_as_is(self):
         assert transpile_to_clickhouse("doc.a == 42") == "doc.a = 42"
+
+
+class TestJsonFallback:
+    """A name the table has no column for reads from the fallback JSON column."""
+
+    COLUMNS = ("ts", "host", "doc", "_json")
+
+    @pytest.mark.parametrize(
+        ("expr", "sql"),
+        [
+            pytest.param(
+                'test == "x"',
+                "coalesce(_json.test.:String = 'x', if(_json.test IS NULL, NULL, false))",
+                id="bare-name-without-a-column",
+            ),
+            pytest.param('host == "x"', "host = 'x'", id="a-column-wins"),
+            pytest.param(
+                "a.b > 1",
+                f"coalesce({_N.format(op='>', v=1).replace('doc.a', '_json.a.b')})",
+                id="dotted-name-without-a-column",
+            ),
+            pytest.param(
+                "doc.port == 1",
+                "coalesce(doc.port.:Int64 = 1, doc.port.:UInt64 = 1, doc.port.:Float64 = 1,"
+                " if(doc.port IS NULL, NULL, false))",
+                id="json-columns-path-unchanged",
+            ),
+            pytest.param("has(test.a)", "_json.test.a IS NOT NULL", id="has"),
+            pytest.param("test == null", "_json.test IS NULL", id="null"),
+            pytest.param(
+                'ts > 5 && test == "x"',
+                "ts > 5 AND coalesce(_json.test.:String = 'x', if(_json.test IS NULL, NULL, false))",
+                id="mixed",
+            ),
+            pytest.param("_json == 1", "_json = 1", id="the-fallback-column-itself"),
+        ],
+    )
+    def test_emits(self, expr, sql):
+        assert transpile_to_clickhouse(expr, json_columns=["doc"], columns=self.COLUMNS, json_fallback="_json") == sql
+
+    def test_an_unknown_name_compared_with_a_column_has_no_fixed_type(self):
+        with pytest.raises(TranspileError, match="no fixed type"):
+            transpile_to_clickhouse("test == ts", columns=self.COLUMNS, json_fallback="_json")
+
+    def test_without_a_fallback_columns_change_nothing(self):
+        assert transpile_to_clickhouse("test == 1", columns=self.COLUMNS) == "test = 1"
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            pytest.param({"json_fallback": "_json"}, "needs columns", id="no-columns"),
+            pytest.param({"columns": ["a"], "json_fallback": "a.b"}, "not a column name", id="dotted"),
+            pytest.param({"columns": ["a"], "json_fallback": "1x"}, "not a column name", id="bad-identifier"),
+            pytest.param({"columns": ["a"], "json_fallback": ""}, "not a column name", id="empty"),
+        ],
+    )
+    def test_refuses_a_bad_fallback(self, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            transpile_to_clickhouse("a == 1", **kwargs)
