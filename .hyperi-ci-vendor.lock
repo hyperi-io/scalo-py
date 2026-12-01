@@ -15,6 +15,11 @@ files:
     ref: 85927387eaf796eb2b4c8e7f820aeea625a3fba2
     sha256: e49fb285e62ac440bbb67494d0403d5ab0362b2ccbb9f3a1e9fa097fab86e7c7
     source: hyperi-io/scalo-rs
+  tests/fixtures/env_typing_parity.json:
+    path: tests/fixtures/env_typing_parity.json
+    ref: 85927387eaf796eb2b4c8e7f820aeea625a3fba2
+    sha256: 4a59d8096788a3430a0db329390e587d35caf9334eda0c7ac4f93acfda4661f3
+    source: hyperi-io/scalo-rs
   tests/fixtures/rules_corpus.json:
     path: tests/fixtures/rules_corpus.json
     ref: 85927387eaf796eb2b4c8e7f820aeea625a3fba2

@@ -19,6 +19,7 @@ vendor:
       tests/fixtures/contract-parity/v1-output.txt: tests/fixtures/contract-parity/v1-output.txt
       tests/fixtures/contract-parity/deployment-contract.json: tests/fixtures/contract-parity/deployment-contract.json
       tests/fixtures/secrets_cache_envelope.json: tests/fixtures/secrets_cache_envelope.json
+      tests/fixtures/env_typing_parity.json: tests/fixtures/env_typing_parity.json
 
 test:
   min_coverage: 70

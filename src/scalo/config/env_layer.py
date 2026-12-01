@@ -11,8 +11,9 @@
 ``<PREFIX>_SECTION__KEY`` and ``<PREFIX>__SECTION__KEY`` both land at
 ``section.key``. An env map names any other variable and the dotted key it
 sets, so an app with established env names reaches the cascade without renaming
-them. Values parse as TOML unless the layer is raw, and an empty value can count
-as unset. A value merges into the layers beneath as a settings file does: into a
+them. A value is typed as scalo-rs types it (:mod:`scalo.config.env_value`), one
+starting ``@`` goes to Dynaconf's markers, a raw layer keeps the text, and an
+empty value can count as unset. A value merges into the layers beneath as a settings file does: into a
 mapping key by key, and over anything else, a list included, by replacing it.
 """
 
@@ -28,8 +29,9 @@ from typing import Any
 from dynaconf.loaders import env_loader
 from dynaconf.loaders.base import SourceMetadata
 from dynaconf.utils import missing, upperfy
-from dynaconf.utils.parse_conf import boolean_fix, parse_conf_data
+from dynaconf.utils.parse_conf import parse_conf_data
 
+from scalo.config.env_value import env_value
 from scalo.config.file_layer import overlay
 
 
@@ -135,9 +137,12 @@ def _load(
     for name, value in data.items():
         if ignore_unknown and obj.get(name, default=missing) is missing:
             continue
-        parsed[name] = (
-            _Literal(value) if layer.raw else parse_conf_data(boolean_fix(value), tomlfy=True, box_settings=obj)
-        )
+        if layer.raw:
+            parsed[name] = _Literal(value)
+        elif value.startswith("@"):
+            parsed[name] = parse_conf_data(value, tomlfy=True, box_settings=obj)
+        else:
+            parsed[name] = env_value(value)
     if not parsed:
         return
     if obj.filter_strategy:

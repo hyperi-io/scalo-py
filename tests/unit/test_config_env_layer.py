@@ -17,6 +17,8 @@ from scalo.config import get_config
 from scalo.config.env_layer import EnvLayer
 
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "contract-parity" / "deployment-contract.json"
+# scalo-rs's table of env text to the value the cascade holds.
+_TYPING = json.loads((Path(__file__).parents[1] / "fixtures" / "env_typing_parity.json").read_text("utf-8"))
 
 
 @pytest.fixture
@@ -45,6 +47,21 @@ def test_prefix_rule(monkeypatch, settings_file, env, key, expected):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     assert _config(settings_file, env_prefix="P").get(key) == expected
+
+
+@pytest.mark.parametrize("case", _TYPING["cases"], ids=lambda case: repr(case["env"]))
+def test_env_text_is_typed_as_scalo_rs_types_it(monkeypatch, settings_file, case):
+    monkeypatch.setenv("P_VALUE", case["env"])
+    value = _config(settings_file, env_prefix="P").get("value")
+
+    # JSON text tells 1 from 1.0 and True, which == does not.
+    assert json.dumps(value) == json.dumps(case["value"])
+
+
+@pytest.mark.parametrize(("text", "expected"), [("@int 5", 5), ("@json [1]", [1]), ("@bool true", True)])
+def test_a_dynaconf_marker_still_parses(monkeypatch, settings_file, text, expected):
+    monkeypatch.setenv("P_STACK", text)
+    assert _config(settings_file, env_prefix="P").get("stack") == expected
 
 
 def test_double_underscore_never_lands_under_an_underscore_key(monkeypatch, settings_file):
