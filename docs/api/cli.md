@@ -86,7 +86,8 @@ class MyService(ServiceApp):
 | `run` | Load config, initialise the logger and metrics, then call `run_service` / `run_service_async`. |
 | `version` | Print the `VersionInfo` and exit. |
 | `config-check` | Load the cascade and run `check_config()`, print a key-value summary to stderr, exit. |
-| `generate-artefacts` | Write `deployment-contract.json`, `container-manifest.json`, `Dockerfile.runtime` and `.dockerignore` to the output dir (default `ci/`). Needs `ServiceApp.deployment_contract()` overridden. `--memory-profile <file>` puts a `bench-memory` profile in the contract as its `memory` block. |
+| `generate-artefacts` | Write `deployment-contract.json`, `container-manifest.json`, `Dockerfile.runtime` and `.dockerignore`, and `config-schema.*` and `capability-catalog.*` when the contract carries them, to `--output-dir` / `-o` (default `docs/`, as scalo-rs). Needs `ServiceApp.deployment_contract()` overridden. `--memory-profile <file>` puts a `bench-memory` profile in the contract as its `memory` block. scalo-rs's `metrics-manifest.json` has no scalo-py counterpart. |
+| `config-schema` | Write only `config-schema.{json,yaml}` and `capability-catalog.{json,yaml}`, the same bytes `generate-artefacts` writes, to `--dir` (default `docs/`). |
 
 Standard flags on `run`. `config-check` takes the same set without `--log-format`:
 
@@ -116,8 +117,9 @@ app.
 
 Override `deployment_contract()` to return a
 `scalo.deployment.DeploymentContract`. `my-service
-generate-artefacts -o ci/` then writes `deployment-contract.json`,
-`container-manifest.json`, `Dockerfile.runtime` and `.dockerignore`.
+generate-artefacts` then writes `deployment-contract.json`,
+`container-manifest.json`, `Dockerfile.runtime` and `.dockerignore`, and
+the contract's config artefacts, into `docs/` (`-o` picks another).
 Needs `scalo[deployment]`. The
 default `None` return prints a warning and emits nothing -- services
 that don't ship as containers can leave it unset.

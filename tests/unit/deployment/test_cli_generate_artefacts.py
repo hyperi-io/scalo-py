@@ -270,3 +270,87 @@ class TestGenerateArtefactsMemoryProfile:
         err = self._stderr(capsys)
         assert f"--memory-profile {profile}: " in err
         assert message in err
+
+
+CONFIG_ARTEFACTS = ["capability-catalog.json", "capability-catalog.yaml", "config-schema.json", "config-schema.yaml"]
+DEPLOYMENT_ARTEFACTS = [".dockerignore", "Dockerfile.runtime", "container-manifest.json", "deployment-contract.json"]
+
+
+def _reflectable_contract() -> DeploymentContract:
+    from scalo.deployment import Capability, FieldSpec
+
+    return _sample_contract().model_copy(
+        update={
+            "config_schema": {"type": "object", "properties": {"rows": {"type": "integer"}}},
+            "capabilities": [Capability(kind="source", name="file", fields=[FieldSpec(name="rows")])],
+        }
+    )
+
+
+class TestConfigArtefacts:
+    """``generate-artefacts`` and ``config-schema`` write the config artefacts scalo-rs writes, into ``docs`` by default."""
+
+    @staticmethod
+    def _run(contract_factory, *args: str) -> int | str | None:
+        with pytest.raises(SystemExit) as exc_info:
+            _build_app_class(contract_factory)().cli(list(args))
+        return exc_info.value.code
+
+    @pytest.mark.parametrize(
+        ("contract_factory", "args", "where", "files"),
+        [
+            pytest.param(
+                _reflectable_contract,
+                ["generate-artefacts"],
+                "docs",
+                sorted(DEPLOYMENT_ARTEFACTS + CONFIG_ARTEFACTS),
+                id="generate-default-dir",
+            ),
+            pytest.param(
+                _reflectable_contract,
+                ["generate-artefacts", "-o", "ci"],
+                "ci",
+                sorted(DEPLOYMENT_ARTEFACTS + CONFIG_ARTEFACTS),
+                id="generate-short-flag",
+            ),
+            pytest.param(
+                _sample_contract, ["generate-artefacts"], "docs", DEPLOYMENT_ARTEFACTS, id="generate-no-schema"
+            ),
+            pytest.param(_reflectable_contract, ["config-schema"], "docs", CONFIG_ARTEFACTS, id="schema-default-dir"),
+            pytest.param(
+                _reflectable_contract, ["config-schema", "--dir", "out"], "out", CONFIG_ARTEFACTS, id="schema-dir"
+            ),
+        ],
+    )
+    def test_writes_where_scalo_rs_writes(self, tmp_path, monkeypatch, contract_factory, args, where, files):
+        monkeypatch.chdir(tmp_path)
+
+        assert self._run(contract_factory, *args) == 0
+
+        assert [p.name for p in tmp_path.iterdir()] == [where]
+        assert sorted(p.name for p in (tmp_path / where).iterdir()) == files
+
+    def test_config_schema_matches_generate_artefacts(self, tmp_path):
+        """Both commands write the same bytes, so a committed copy drift-checks against either."""
+        assert self._run(_reflectable_contract, "generate-artefacts", "-o", str(tmp_path / "a")) == 0
+        assert self._run(_reflectable_contract, "config-schema", "--dir", str(tmp_path / "b")) == 0
+
+        for name in CONFIG_ARTEFACTS:
+            assert (tmp_path / "a" / name).read_bytes() == (tmp_path / "b" / name).read_bytes()
+
+    @pytest.mark.parametrize(
+        ("contract_factory", "message"),
+        [
+            (lambda: None, "deployment_contract() returned None for `test-deploy-app` -- no config artefacts"),
+            (_sample_contract, "contract carries no config_schema or capabilities -- no config artefacts"),
+        ],
+    )
+    def test_config_schema_warns_when_there_is_nothing_to_write(
+        self, tmp_path, monkeypatch, capsys, contract_factory, message
+    ):
+        monkeypatch.chdir(tmp_path)
+
+        assert self._run(contract_factory, "config-schema") == 0
+
+        assert not any(tmp_path.iterdir())
+        assert message in capsys.readouterr().err.replace("\n", "")
