@@ -9,12 +9,8 @@
 """Unit tests for the HealthManager -- pure Python health state tracking.
 
 Tests liveness, readiness, and startup probe logic with registered checks,
-timestamp formatting, and response structure matching scalo-rs's health probes.
+and the ``{"status": ...}`` body scalo-rs's health probes send.
 """
-
-from __future__ import annotations
-
-from datetime import datetime
 
 import pytest
 
@@ -154,93 +150,61 @@ class TestReadinessChecks:
         assert mgr.is_ready() is False
 
 
-class TestLivenessResponse:
-    """liveness_response() returns structured dict matching scalo-rs format."""
+def _manager(started: bool, ready: bool, checks: tuple[bool, ...]) -> HealthManager:
+    mgr = HealthManager()
+    mgr.set_started(started)
+    mgr.set_ready(ready)
+    for index, result in enumerate(checks):
+        mgr.register_ready_check(f"check_{index}", lambda result=result: result)
+    return mgr
 
-    def test_response_structure(self):
-        mgr = HealthManager()
-        resp = mgr.liveness_response()
-        assert "status" in resp
-        assert "timestamp" in resp
-        assert "checks" in resp
 
-    def test_alive_status(self):
-        mgr = HealthManager()
-        resp = mgr.liveness_response()
-        assert resp["status"] == "alive"
-
-    def test_dead_status(self):
-        mgr = HealthManager()
-        mgr.register_live_check("bad", lambda: False)
-        resp = mgr.liveness_response()
-        assert resp["status"] == "not_alive"
-
-    def test_checks_detail(self):
-        mgr = HealthManager()
-        mgr.register_live_check("process", lambda: True)
-        mgr.register_live_check("watchdog", lambda: False)
-        resp = mgr.liveness_response()
-        assert resp["checks"]["process"] is True
-        assert resp["checks"]["watchdog"] is False
-
-    def test_timestamp_rfc3339(self):
-        mgr = HealthManager()
-        resp = mgr.liveness_response()
-        ts = resp["timestamp"]
-        # Must be parseable and have timezone info
-        parsed = datetime.fromisoformat(ts)
-        assert parsed.tzinfo is not None
+# (started, set_ready, check results) -> the readiness body. scalo-rs answers
+# starting before the app is handed control, then ready or not_ready.
+READINESS_CASES = [
+    pytest.param(False, False, (), {"status": "starting"}, id="fresh"),
+    pytest.param(False, False, (True,), {"status": "starting"}, id="fresh-passing-check"),
+    pytest.param(True, False, (), {"status": "not_ready"}, id="started-not-ready"),
+    pytest.param(True, True, (), {"status": "ready"}, id="started-ready"),
+    pytest.param(True, True, (True, True), {"status": "ready"}, id="ready-checks-pass"),
+    pytest.param(True, True, (True, False), {"status": "not_ready"}, id="ready-one-check-fails"),
+    pytest.param(False, True, (), {"status": "ready"}, id="ready-without-set-started"),
+    pytest.param(False, True, (False,), {"status": "not_ready"}, id="ready-without-set-started-check-fails"),
+]
 
 
 class TestReadinessResponse:
-    def test_not_ready_status(self):
-        mgr = HealthManager()
-        resp = mgr.readiness_response()
-        assert resp["status"] == "not_ready"
+    """The readiness body is scalo-rs's: ``status`` alone, ready, starting or not_ready."""
 
-    def test_ready_status(self):
-        mgr = HealthManager()
-        mgr.set_ready()
-        resp = mgr.readiness_response()
-        assert resp["status"] == "ready"
+    @pytest.mark.parametrize(("started", "ready", "checks", "body"), READINESS_CASES)
+    def test_sync_body(self, started, ready, checks, body):
+        assert _manager(started, ready, checks).readiness_response() == body
 
-    def test_ready_with_failing_check(self):
-        mgr = HealthManager()
-        mgr.set_ready()
-        mgr.register_ready_check("db", lambda: False)
-        resp = mgr.readiness_response()
-        assert resp["status"] == "not_ready"
-        assert resp["checks"]["db"] is False
-
-    def test_ready_response_has_timestamp(self):
-        mgr = HealthManager()
-        resp = mgr.readiness_response()
-        assert "timestamp" in resp
-        parsed = datetime.fromisoformat(resp["timestamp"])
-        assert parsed.tzinfo is not None
+    @pytest.mark.parametrize(("started", "ready", "checks", "body"), READINESS_CASES)
+    async def test_async_body(self, started, ready, checks, body):
+        assert await _manager(started, ready, checks).readiness_response_async() == body
 
 
-class TestStartupResponse:
-    def test_not_started_status(self):
-        mgr = HealthManager()
-        resp = mgr.startup_response()
-        assert resp["status"] == "starting"
+class TestLivenessAndStartupResponse:
+    """Liveness and startup bodies carry ``status`` alone too."""
 
-    def test_started_status(self):
+    @pytest.mark.parametrize(
+        ("checks", "body"),
+        [
+            ((), {"status": "alive"}),
+            ((True,), {"status": "alive"}),
+            ((True, False), {"status": "not_alive"}),
+        ],
+    )
+    async def test_liveness_body(self, checks, body):
         mgr = HealthManager()
-        mgr.set_started()
-        resp = mgr.startup_response()
-        assert resp["status"] == "started"
+        for index, result in enumerate(checks):
+            mgr.register_live_check(f"check_{index}", lambda result=result: result)
+        assert mgr.liveness_response() == body
+        assert await mgr.liveness_response_async() == body
 
-    def test_startup_response_has_timestamp(self):
+    @pytest.mark.parametrize(("started", "body"), [(False, {"status": "starting"}), (True, {"status": "started"})])
+    def test_startup_body(self, started, body):
         mgr = HealthManager()
-        resp = mgr.startup_response()
-        assert "timestamp" in resp
-        parsed = datetime.fromisoformat(resp["timestamp"])
-        assert parsed.tzinfo is not None
-
-    def test_startup_response_has_checks(self):
-        mgr = HealthManager()
-        resp = mgr.startup_response()
-        assert "checks" in resp
-        assert isinstance(resp["checks"], dict)
+        mgr.set_started(started)
+        assert mgr.startup_response() == body

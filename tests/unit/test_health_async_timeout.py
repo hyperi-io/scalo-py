@@ -43,8 +43,7 @@ async def test_per_check_timeout_marks_slow_check_as_failed():
         release.set()
 
     assert answered_while_hung, "the response waited for the check instead of timing it out"
-    assert resp["status"] == "not_ready"
-    assert resp["checks"]["slow_db"] is False
+    assert resp == {"status": "not_ready"}
 
 
 async def _answer(healthy: bool) -> bool:
@@ -105,8 +104,7 @@ async def test_every_check_shape_reports_what_it_returns(shape, healthy, status,
         resp = await mgr.readiness_response_async()
     else:
         resp = await asyncio.to_thread(mgr.readiness_response)
-    assert resp["status"] == status
-    assert resp["checks"]["dep"] is (status == "ready")
+    assert resp == {"status": status}
 
 
 @pytest.mark.asyncio
@@ -126,8 +124,7 @@ async def test_one_slow_check_does_not_block_others():
 
     resp = await mgr.readiness_response_async()
 
-    assert resp["status"] == "ready"
-    assert resp["checks"] == {"a": True, "b": True, "c": True}
+    assert resp == {"status": "ready"}
 
 
 @pytest.mark.asyncio
@@ -141,8 +138,7 @@ async def test_raising_check_is_treated_as_failure():
     mgr.set_ready()
 
     resp = await mgr.readiness_response_async()
-    assert resp["status"] == "not_ready"
-    assert resp["checks"]["flaky"] is False
+    assert resp == {"status": "not_ready"}
 
 
 def test_concurrent_registration_is_safe():

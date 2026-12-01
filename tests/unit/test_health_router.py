@@ -13,10 +13,6 @@ Tests the /livez and /readyz endpoints with various HealthManager states,
 and asserts the retired paths are gone.
 """
 
-from __future__ import annotations
-
-from datetime import datetime
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -85,7 +81,7 @@ class TestLivenessEndpoint:
         manager.register_live_check("ok", lambda: True)
         resp = client.get("/livez")
         assert resp.status_code == 200
-        assert resp.json()["checks"]["ok"] is True
+        assert resp.json() == {"status": "alive"}
 
     def test_live_503_with_failing_check(self, client: TestClient, manager: HealthManager):
         manager.register_live_check("bad", lambda: False)
@@ -97,21 +93,15 @@ class TestLivenessEndpoint:
         resp = client.get("/livez")
         assert resp.headers["content-type"] == "application/json"
 
-    def test_live_response_has_timestamp(self, client: TestClient):
-        resp = client.get("/livez")
-        ts = resp.json()["timestamp"]
-        parsed = datetime.fromisoformat(ts)
-        assert parsed.tzinfo is not None
-
 
 class TestReadinessEndpoint:
     """/readyz returns 200 when ready, 503 otherwise."""
 
     def test_ready_503_default(self, client: TestClient):
-        """Not ready by default."""
+        """Starting by default, as scalo-rs answers before the app has control."""
         resp = client.get("/readyz")
         assert resp.status_code == 503
-        assert resp.json()["status"] == "not_ready"
+        assert resp.json() == {"status": "starting"}
 
     def test_ready_200_after_set_ready(self, client: TestClient, manager: HealthManager):
         manager.set_ready()
@@ -124,7 +114,7 @@ class TestReadinessEndpoint:
         manager.register_ready_check("db", lambda: False)
         resp = client.get("/readyz")
         assert resp.status_code == 503
-        assert resp.json()["checks"]["db"] is False
+        assert resp.json() == {"status": "not_ready"}
 
     def test_ready_200_with_passing_checks(self, client: TestClient, manager: HealthManager):
         manager.set_ready()
@@ -132,8 +122,7 @@ class TestReadinessEndpoint:
         manager.register_ready_check("cache", lambda: True)
         resp = client.get("/readyz")
         assert resp.status_code == 200
-        assert resp.json()["checks"]["db"] is True
-        assert resp.json()["checks"]["cache"] is True
+        assert resp.json() == {"status": "ready"}
 
 
 class TestRetiredPaths:
@@ -161,21 +150,11 @@ class TestRetiredPaths:
 
 
 class TestEndpointResponseFormat:
-    """Both endpoints return consistent JSON matching scalo-rs's format."""
+    """Both endpoints send scalo-rs's body, ``status`` alone."""
 
-    def test_all_endpoints_have_status_timestamp_checks(self, client: TestClient, manager: HealthManager):
+    @pytest.mark.parametrize(("path", "body"), [("/livez", {"status": "alive"}), ("/readyz", {"status": "ready"})])
+    def test_body_is_status_alone(self, client: TestClient, manager: HealthManager, path: str, body: dict):
         manager.set_ready()
-        for path in ["/livez", "/readyz"]:
-            resp = client.get(path)
-            data = resp.json()
-            assert "status" in data, f"{path} missing 'status'"
-            assert "timestamp" in data, f"{path} missing 'timestamp'"
-            assert "checks" in data, f"{path} missing 'checks'"
-
-    def test_timestamps_are_rfc3339_with_timezone(self, client: TestClient, manager: HealthManager):
-        manager.set_ready()
-        for path in ["/livez", "/readyz"]:
-            resp = client.get(path)
-            ts = resp.json()["timestamp"]
-            parsed = datetime.fromisoformat(ts)
-            assert parsed.tzinfo is not None, f"{path} timestamp missing timezone: {ts}"
+        manager.register_ready_check("db", lambda: True)
+        manager.register_live_check("loop", lambda: True)
+        assert client.get(path).json() == body

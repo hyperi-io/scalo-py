@@ -9,8 +9,8 @@
 """Health state manager for Kubernetes-style probes.
 
 Pure Python, no external dependencies. Tracks liveness, readiness, and
-startup state with optional registered checks. Response format matches
-scalo-rs's built-in health endpoints.
+startup state with optional registered checks. A probe body is
+``{"status": ...}`` alone, the body scalo-rs's health endpoints send.
 
 Sync checks run via ``run_blocking`` with a per-check timeout to avoid
 stalling the event loop when called from async probe endpoints.
@@ -33,7 +33,6 @@ Usage::
 import asyncio
 import inspect
 import threading
-from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Awaitable, Callable
 
@@ -65,7 +64,10 @@ class HealthManager:
     - **Liveness:** Is the process alive? Registered checks must all pass.
       No registered checks means alive (default).
     - **Readiness:** Can the service handle traffic? Requires explicit
-      ``set_ready()`` AND all registered readiness checks passing.
+      ``set_ready()`` AND all registered readiness checks passing. Before
+      ``set_started()`` or ``set_ready()`` the status is ``starting``, as
+      scalo-rs reports a service not yet handed control, and ``not_ready``
+      after.
     - **Startup:** Has initialisation completed? Requires explicit
       ``set_started()``.
 
@@ -142,24 +144,23 @@ class HealthManager:
         """Sync probe response. Prefer ``liveness_response_async`` from async code."""
         with self._lock:
             checks = list(self._live_checks)
-        results = {name: self._run_check_sync(check, timeout) for name, check, timeout in checks}
-        alive = all(results.values()) if results else True
-        return self._build_response("alive" if alive else "not_alive", results)
+        alive = all(self._run_check_sync(check, timeout) for _, check, timeout in checks)
+        return {"status": "alive" if alive else "not_alive"}
 
     def readiness_response(self) -> dict:
         """Sync probe response. Prefer ``readiness_response_async`` from async code."""
         with self._lock:
             ready_flag = self._ready
+            started = self._started
             checks = list(self._ready_checks)
-        results = {name: self._run_check_sync(check, timeout) for name, check, timeout in checks}
-        ready = ready_flag and (all(results.values()) if results else True)
-        return self._build_response("ready" if ready else "not_ready", results)
+        passed = ready_flag and all(self._run_check_sync(check, timeout) for _, check, timeout in checks)
+        return {"status": _readiness_status(ready_flag, passed, started)}
 
     def startup_response(self) -> dict:
         """Return the startup probe response, ``started`` once :meth:`set_started` has run."""
         with self._lock:
             started = self._started
-        return self._build_response("started" if started else "starting", {})
+        return {"status": "started" if started else "starting"}
 
     # --- async probe responses (preferred for FastAPI endpoints) ---
 
@@ -168,17 +169,16 @@ class HealthManager:
         with self._lock:
             checks = list(self._live_checks)
         results = await self._run_checks_async(checks)
-        alive = all(results.values()) if results else True
-        return self._build_response("alive" if alive else "not_alive", results)
+        return {"status": "alive" if all(results.values()) else "not_alive"}
 
     async def readiness_response_async(self) -> dict:
         """Run all readiness checks concurrently with per-check timeouts."""
         with self._lock:
             ready_flag = self._ready
+            started = self._started
             checks = list(self._ready_checks)
-        results = await self._run_checks_async(checks)
-        ready = ready_flag and (all(results.values()) if results else True)
-        return self._build_response("ready" if ready else "not_ready", results)
+        passed = ready_flag and all((await self._run_checks_async(checks)).values())
+        return {"status": _readiness_status(ready_flag, passed, started)}
 
     async def is_live_async(self) -> bool:
         """Return True if every liveness check passes, running them concurrently."""
@@ -242,13 +242,11 @@ class HealthManager:
         except Exception:
             return False
 
-    def _build_response(self, status: str, checks: dict[str, bool]) -> dict:
-        return {
-            "status": status,
-            "timestamp": self._now_rfc3339(),
-            "checks": checks,
-        }
 
-    @staticmethod
-    def _now_rfc3339() -> str:
-        return datetime.now(UTC).isoformat()
+def _readiness_status(ready_flag: bool, checks_passed: bool, started: bool) -> HealthStatus:
+    """Return the readiness status: ``starting`` until the app is started or marks itself ready."""
+    if ready_flag and checks_passed:
+        return HealthStatus.READY
+    if ready_flag or started:
+        return HealthStatus.NOT_READY
+    return HealthStatus.STARTING
