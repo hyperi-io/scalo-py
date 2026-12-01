@@ -2,6 +2,17 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Config names follow scalo-rs (RENAME)
+
+| Old | New |
+|-----|-----|
+| `logging.*` section, env `LOGGING__*` | `logger.*`, env `LOGGER__*` |
+| `metrics.opentelemetry.*` | `metrics.otel.*` |
+| `metrics.opentelemetry.export_interval_millis`, `export_timeout_millis` | `metrics.otel.export_interval_secs`, `export_timeout_secs`, in seconds |
+| `otel_tracing.batch_scheduled_delay_millis`, `export_timeout_millis` | `otel_tracing.batch_scheduled_delay_ms`, `export_timeout_ms` |
+
+The old names are read for this release beneath the new ones, so a key set under both takes the new name's value, and each old name logs one warning. **Consumer adjustment** -- rename the keys in config files, Helm values and env before the next release, which reads only the new names.
+
 ## Next release -- HTTP retries and Kafka defaults follow scalo-rs (BEHAVIOUR CHANGE)
 
 `HttpClient` and `AsyncHttpClient` retry a 408, 429, 500, 502, 503 or 504, honour `Retry-After`, and wait 100 ms doubling to 30 s. A 501 or 505 is no longer retried, a 408 or 429 now is, and PURGE and any other method outside GET, HEAD, PUT, DELETE and OPTIONS is sent once unless it carries an idempotency key. `retries` counts the retries after the first attempt, so the default 3 makes 4 attempts where it made 3. A 10 s connect timeout is new. See [api/http-client.md](api/http-client.md#retry-policy).

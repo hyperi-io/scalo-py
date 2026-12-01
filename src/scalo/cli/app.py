@@ -100,7 +100,7 @@ class CommonArgs:
         Precedence, highest first: ``--verbose`` / ``--quiet``, then
         ``--log-level`` (which Typer also fills from ``LOG_LEVEL``, the
         cross-language convention scalo-rs honours through ``EnvFilter``), then
-        the config cascade's ``logging.level``, then ``INFO``.
+        the config cascade's ``logger.level``, then ``INFO``.
 
         Args:
             config: Loaded settings object, or None when config has not been
@@ -115,7 +115,7 @@ class CommonArgs:
         from_flag = parse_level(self.log_level)
         if from_flag:
             return from_flag
-        from_config = _config_section(config, "logging").get("level")
+        from_config = _logger_section(config).get("level")
         if isinstance(from_config, str | int):
             return parse_level(str(from_config)) or "INFO"
         return "INFO"
@@ -152,7 +152,7 @@ class CommonArgs:
         """
         if self.log_format:
             return self.log_format
-        from_config = _config_section(config, "logging").get("format")
+        from_config = _logger_section(config).get("format")
         if isinstance(from_config, str) and from_config:
             return from_config
         return "auto"
@@ -202,7 +202,7 @@ class CommonArgs:
 
             # The scrub section comes from the loaded config, so a --config file
             # and the app's env prefix both reach it.
-            scrub = _config_section(config, "logging").get("scrub")
+            scrub = _logger_section(config).get("scrub")
             scrub_config = parse_scrub_config(scrub) if scrub is not None else None
 
             setup(
@@ -602,9 +602,11 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
 
             # Plain dicts lose Dynaconf's case-insensitive lookup, and an env-set key arrives upper-cased.
             metrics_section = {str(k).lower(): v for k, v in _config_section(config, "metrics").items()}
-            otel_section = {str(k).lower(): v for k, v in (metrics_section.get("opentelemetry") or {}).items()}
-            otel_section.setdefault("service_version", os.environ.get("SERVICE_VERSION") or info.version)
-            metrics_section["opentelemetry"] = otel_section
+            otel_section = {str(k).lower(): v for k, v in (metrics_section.get("otel") or {}).items()}
+            legacy = metrics_section.get("opentelemetry") or {}
+            if not otel_section.get("service_version") and not legacy.get("service_version"):
+                otel_section["service_version"] = os.environ.get("SERVICE_VERSION") or info.version
+            metrics_section["otel"] = otel_section
             # Backend knob, then the cascade, then opentelemetry. The OTel
             # backend is DUAL -- it pushes over OTLP and keeps serving /metrics
             # -- so defaulting to it costs a Prometheus-estate deployer nothing
@@ -903,6 +905,13 @@ def _scrubbed(message: str) -> str:
         return _stderr_scrubber()(message)
     except Exception as exc:
         return f"(message withheld: the scrubber failed with {type(exc).__name__})"
+
+
+def _logger_section(config: Any | None) -> Any:
+    """Return the ``logger`` section, with the ``logging`` section it replaces beneath it."""
+    from scalo._aliases import renamed_section
+
+    return renamed_section(_config_section(config, "logger"), _config_section(config, "logging"), "logger", "logging")
 
 
 def _config_section(config: Any | None, name: str) -> dict[str, Any]:

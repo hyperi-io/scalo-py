@@ -14,7 +14,7 @@ Seven-layer configuration cascade backed by Dynaconf. Import `settings` and read
 | 6 | `defaults.yaml` | Safe fallback | Local dev |
 | 7 | Hard-coded | `settings.get("k", "default")` | Last resort |
 
-Nothing maps a CLI flag into `settings`. `ServiceApp` applies three: `--log-level` and `--log-format` outrank `logging.level` and `logging.format`, and `--config` adds a file to the cascade.
+Nothing maps a CLI flag into `settings`. `ServiceApp` applies three: `--log-level` and `--log-format` outrank `logger.level` and `logger.format`, and `--config` adds a file to the cascade.
 
 A key resolves from the first layer that sets it, and a reload re-reads every layer but `.env`.
 
@@ -143,7 +143,7 @@ These bypass the cascade and change scalo-py's behaviour. Most are read as `<PRE
 | `METRIC_PREFIX` | Prefix on scalo's built-in metrics | bare (no prefix) |
 | `METRICS_BACKEND` | `opentelemetry` or `prometheus` | `opentelemetry` |
 
-The CLI's flag envs are read bare whatever the prefix, the same names scalo-rs reads: `LOG_LEVEL` (`--log-level`), `LOG_FORMAT` (`--log-format`) and `METRICS_ADDR` (`--metrics-addr`). With `ENV_PREFIX=MYAPP`, `MYAPP_LOG_LEVEL` does nothing. Below the flag, the level comes from the cascade key `logging.level` and the address from `metrics.address`. The config file is `--config`, else `<PREFIX>_CONFIG` as scalo-rs reads it, else `CLI_CONFIG`.
+The CLI's flag envs are read bare whatever the prefix, the same names scalo-rs reads: `LOG_LEVEL` (`--log-level`), `LOG_FORMAT` (`--log-format`) and `METRICS_ADDR` (`--metrics-addr`). With `ENV_PREFIX=MYAPP`, `MYAPP_LOG_LEVEL` does nothing. Below the flag, the level comes from the cascade key `logger.level` and the address from `metrics.address`. The config file is `--config`, else `<PREFIX>_CONFIG` as scalo-rs reads it, else `CLI_CONFIG`.
 
 ## Container-aware paths
 
