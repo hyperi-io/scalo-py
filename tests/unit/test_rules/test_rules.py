@@ -27,6 +27,7 @@ from scalo.rules import (
     RulesLoadError,
     Severity,
 )
+from scalo.rules._compiler import CelCondition, LoweredCondition
 
 OPTIONS = CompileOptions()
 REGEX = CompileOptions(profile=ProfileConfig(allow_regex=True))
@@ -129,6 +130,48 @@ class TestTargetOrder:
         assert outcome.value("_source") == "n"
         assert outcome.value("_org_id") == "t"
         assert rules.evaluate({"tags": {}}).value("_org_id") is None
+
+
+# (when, options, the condition it compiles to or None for a compile error, record, whether the row fires)
+WHEN_PATHS = [
+    pytest.param("!has(event.message)", OPTIONS, LoweredCondition, {"x": 1}, True, id="missing-parent-root"),
+    pytest.param("!has(a.b.c)", OPTIONS, LoweredCondition, {"a": {}}, True, id="missing-parent-nested"),
+    pytest.param("has(a.b.c)", OPTIONS, LoweredCondition, {"a": {}}, False, id="has-on-missing-parent"),
+    pytest.param("has(a.b.c)", OPTIONS, LoweredCondition, {"a": {"b": {"c": 0}}}, True, id="has-present"),
+    pytest.param('x > 1 && y == "a"', OPTIONS, LoweredCondition, {"x": 2, "y": "a"}, True, id="lowered-holds"),
+    pytest.param('x > 1 && y == "a"', OPTIONS, LoweredCondition, {"y": "a"}, False, id="lowered-missing-field"),
+    pytest.param("bool(flag)", OPTIONS, CelCondition, {"flag": "true"}, True, id="cel-fallback-holds"),
+    pytest.param("bool(flag)", OPTIONS, CelCondition, {"flag": "maybe"}, False, id="cel-fallback-error"),
+    pytest.param('host.matches("^web")', REGEX, LoweredCondition, {"host": "web-1"}, True, id="regex-allowed"),
+    pytest.param('host.matches("^web")', REGEX, LoweredCondition, {"host": "db-1"}, False, id="regex-allowed-no-match"),
+    pytest.param('host.matches("^web")', OPTIONS, None, {"host": "web-1"}, False, id="regex-refused"),
+]
+
+
+class TestWhenLowering:
+    """A `when` runs through grippo where it lowers, and through cel where it doesn't, as scalo-rs does."""
+
+    @pytest.mark.parametrize(("when", "options", "kind", "record", "fires"), WHEN_PATHS)
+    def test_the_path_and_the_answer(self, when, options, kind, record, fires):
+        config = two_targets(row("r", "_source", {"value": "hit"}, when=when))
+        if kind is None:
+            assert errors(config, options) == ["rules[0].when"]
+            return
+        rules = compile_set(config, options)
+
+        assert type(rules._set.rules[0].condition) is kind
+        assert (rules.evaluate(record).value("_source") == "hit") is fires
+
+    def test_a_lowered_condition_reads_an_earlier_targets_new_value(self):
+        rules = compile_set(
+            two_targets(
+                row("web", "_source", {"value": "web"}),
+                row("lowered", "_org_id", {"value": "o"}, when='_source == "web"'),
+            )
+        )
+
+        assert type(rules._set.rules[1].condition) is LoweredCondition
+        assert rules.evaluate({"_source": "db"}).value("_org_id") == "o"
 
 
 class TestActions:

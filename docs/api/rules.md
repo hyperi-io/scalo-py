@@ -91,6 +91,8 @@ A `regex` pattern compiles once, when the set compiles, into grippo's `StrMatche
 
 `when` compiles under the expression profile ([expression.md](expression.md#the-expression-profile)): the options' `profile`, or `expression.*` from the config cascade when no options are given. Each top-level name the condition reads comes from the value an earlier target set, else the record. A condition that is not `true`, or fails to evaluate, does not match.
 
+As in scalo-rs, grippo lowers a `when` to checks it runs on the record's JSON wherever it can, and cel runs the rest (`bool()`, for one). A lowered `has(a.b)` reads false when `a` is absent, so `!has(event.message)` holds on `{"x": 1}`, where cel would fail and the row would not match. grippo lowers `matches()` only when the profile sets `allow_regex`.
+
 ### Actions
 
 | Action | Value | When it finds nothing |
