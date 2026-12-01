@@ -74,6 +74,34 @@ class TestVersionCheckConfig:
         finally:
             settings.unset("VERSION_CHECK")
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param("off", False, id="off"),
+            pytest.param("no", False, id="no"),
+            pytest.param(" OFF ", False, id="padded-upper"),
+            pytest.param("0", False, id="zero-text"),
+            pytest.param(0, False, id="zero"),
+            pytest.param("on", True, id="on"),
+            pytest.param("Yes", True, id="yes"),
+            pytest.param(1, True, id="one"),
+            pytest.param("maybe", True, id="unreadable-keeps-default"),
+            pytest.param(2, True, id="other-number-keeps-default"),
+        ],
+    )
+    def test_enabled_and_send_instance_id_read_lenient_bools(self, value, expected):
+        from scalo.config import settings
+        from scalo.version_check.checker import VersionCheckConfig
+
+        settings.set("version_check.enabled", value)
+        settings.set("version_check.send_instance_id", value)
+        try:
+            for config in (VersionCheckConfig(), VersionCheckConfig.from_cascade_or(enabled=True)):
+                assert config.enabled is expected
+                assert config.send_instance_id is expected
+        finally:
+            settings.unset("VERSION_CHECK")
+
     def test_from_cascade_or_cascade_url_wins(self):
         from scalo.config import settings
         from scalo.version_check.checker import VersionCheckConfig

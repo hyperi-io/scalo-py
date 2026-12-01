@@ -33,6 +33,31 @@ def _setting(key: str, default):
         return default
 
 
+_TRUE = frozenset({"true", "1", "yes", "on"})
+_FALSE = frozenset({"false", "0", "no", "off"})
+
+
+def _bool_setting(key: str, default: bool) -> bool:
+    """Read ``version_check.<key>`` as a bool, spelt as YAML, the env and the flat env spell one.
+
+    An unreadable value logs a warning and gives ``default``.
+    """
+    value = _setting(key, default)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in _TRUE:
+            return True
+        if word in _FALSE:
+            return False
+    if value is not None:
+        logger.warning("version_check.%s: %r is not a boolean, using %s", key, value, default)
+    return default
+
+
 @dataclass
 class VersionCheckConfig:
     """Configuration for the startup version check.
@@ -49,11 +74,11 @@ class VersionCheckConfig:
     deployment: str | None = None
     api_url: str | None = field(default_factory=lambda: _setting("api_url", None))
     timeout: float = field(default_factory=lambda: float(_setting("timeout", DEFAULT_TIMEOUT)))
-    enabled: bool = field(default_factory=lambda: bool(_setting("enabled", True)))
+    enabled: bool = field(default_factory=lambda: _bool_setting("enabled", True))
     # Include the platform-derived instance id so the same install reports as
     # the same install across restarts; version_check.send_instance_id: false
     # yields a payload with no identifier at all.
-    send_instance_id: bool = field(default_factory=lambda: bool(_setting("send_instance_id", True)))
+    send_instance_id: bool = field(default_factory=lambda: _bool_setting("send_instance_id", True))
     # Explicit id, sent verbatim when set -- overrides the derived one.
     instance_id: str = field(default_factory=lambda: str(_setting("instance_id", "") or ""))
 
@@ -79,8 +104,8 @@ class VersionCheckConfig:
         return cls(
             api_url=_setting("api_url", api_url),
             timeout=float(_setting("timeout", timeout)),
-            enabled=bool(_setting("enabled", enabled)),
-            send_instance_id=bool(_setting("send_instance_id", send_instance_id)),
+            enabled=_bool_setting("enabled", enabled),
+            send_instance_id=_bool_setting("send_instance_id", send_instance_id),
             instance_id=str(_setting("instance_id", instance_id) or ""),
         )
 

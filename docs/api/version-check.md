@@ -2,7 +2,7 @@
 
 Non-blocking startup probe that asks a configured releases endpoint whether a newer version of your service is available, and logs the result. It runs on a daemon thread, fire-and-forget: it never blocks startup, never raises and never affects the exit code. It ships in the base package and needs `httpx` to make the call, otherwise it is skipped with a DEBUG line.
 
-The check is OPT-OUT: wiring it into an app is the opt-in, so `enabled` defaults true, and it stays inert until an `api_url` is supplied, so nothing is sent unless the app (or config) names an endpoint. An explicit `version_check.enabled: false` is the opt-out and always wins. Don't want a check at all? Don't call it.
+The check is OPT-OUT: wiring it into an app is the opt-in, so `enabled` defaults true, and it stays inert until an `api_url` is supplied, so nothing is sent unless the app (or config) names an endpoint. An explicit `version_check.enabled: false` (or `no`, `off`, `0`) is the opt-out and always wins. A value that is none of those warns and keeps the default. Don't want a check at all? Don't call it.
 
 ```python
 from scalo.version_check import check_on_startup

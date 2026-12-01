@@ -73,6 +73,36 @@ class TestCommonArgs:
         args = CommonArgs(log_level="warning")
         assert args.effective_log_level() == "WARNING"
 
+    @pytest.mark.parametrize(
+        ("spelling", "level"),
+        [
+            pytest.param("warn", "WARNING", id="warn"),
+            pytest.param("WARNING", "WARNING", id="warning"),
+            pytest.param("fatal", "CRITICAL", id="fatal"),
+            pytest.param("Critical", "CRITICAL", id="critical"),
+            pytest.param(" debug ", "DEBUG", id="padded"),
+            pytest.param("1", "ERROR", id="one"),
+            pytest.param("5", "TRACE", id="five"),
+            pytest.param("success", "SUCCESS", id="loguru-success"),
+        ],
+    )
+    def test_log_level_spellings_scalo_rs_reads(self, spelling, level):
+        assert CommonArgs(log_level=spelling).effective_log_level() == level
+        assert CommonArgs().effective_log_level(_settings({"logging": {"level": spelling}})) == level
+
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_blank_log_level_is_unset(self, blank):
+        assert CommonArgs(log_level=blank).effective_log_level(_settings({"logging": {"level": "error"}})) == "ERROR"
+        assert CommonArgs().effective_log_level(_settings({"logging": {"level": blank}})) == "INFO"
+
+    def test_numeric_config_level(self):
+        assert CommonArgs().effective_log_level(_settings({"logging": {"level": 4}})) == "DEBUG"
+
+    @pytest.mark.parametrize("unknown", ["loud", "6", "0"])
+    def test_unknown_log_level_fails_logger_start(self, unknown):
+        with pytest.raises(LoggerError, match="unknown log level"):
+            CommonArgs(log_level=unknown).init_logger()
+
     def test_verbose_takes_precedence_over_log_level(self):
         args = CommonArgs(log_level="error", verbose=True)
         assert args.effective_log_level() == "DEBUG"
@@ -412,6 +442,35 @@ class TestServiceApp:
         assert result.exit_code == 0
         assert app._metrics is not None
         assert app._app_metrics is not None
+
+    def test_metrics_resource_carries_the_app_name_and_version(self, monkeypatch):
+        pytest.importorskip("opentelemetry.sdk", reason="opentelemetry extra not installed")
+        for name in ("OTEL_SERVICE_NAME", "SERVICE_VERSION", "METRICS_BACKEND"):
+            monkeypatch.delenv(name, raising=False)
+        app = _SyncApp()
+        result = runner.invoke(_build_typer_app(app), ["run", "--metrics-addr", EPHEMERAL_ADDR])
+        assert result.exit_code == 0
+        backend = app._metrics._backend
+        try:
+            attributes = backend._provider._sdk_config.resource.attributes
+            assert attributes["service.name"] == "test-sync"
+            assert attributes["service.version"] == "0.1.0"
+        finally:
+            backend.stop_auto_update()
+
+    def test_an_env_set_service_version_is_not_overridden(self, monkeypatch):
+        pytest.importorskip("opentelemetry.sdk", reason="opentelemetry extra not installed")
+        monkeypatch.setenv("TEST_SYNC_METRICS__OPENTELEMETRY__SERVICE_VERSION", "7.7.7")
+        for name in ("SERVICE_VERSION", "OTEL_SERVICE_NAME", "METRICS_BACKEND"):
+            monkeypatch.delenv(name, raising=False)
+        app = _SyncApp()
+        result = runner.invoke(_build_typer_app(app), ["run", "--metrics-addr", EPHEMERAL_ADDR])
+        assert result.exit_code == 0, result.output
+        backend = app._metrics._backend
+        try:
+            assert backend._provider._sdk_config.resource.attributes["service.version"] == "7.7.7"
+        finally:
+            backend.stop_auto_update()
 
     def test_check_config_can_fail_config_check(self):
         app = _RefusingApp()

@@ -29,7 +29,7 @@ Configuration (settings.yaml):
         resource_attributes: {}                  # applied last, so they win
         prometheus_scrape: true                  # also expose /metrics (default: true)
         auto_convert_names: true                 # Prometheus->OTEL name conversion
-        service_version: "1.0.0"
+        service_version: "2.4.1"                # else SERVICE_VERSION, else none
 """
 
 import os
@@ -475,11 +475,10 @@ class OpenTelemetryBackend(MetricsBackend):
         import socket
 
         service_name = os.environ.get("OTEL_SERVICE_NAME") or app_name
-        service_version = otel_config.get("service_version", "1.0.0")
-        resource_attrs: dict[str, Any] = {
-            "service.name": service_name,
-            "service.version": service_version,
-        }
+        service_version = otel_config.get("service_version") or os.environ.get("SERVICE_VERSION", "").strip()
+        resource_attrs: dict[str, Any] = {"service.name": service_name}
+        if service_version:
+            resource_attrs["service.version"] = str(service_version)
         # Instance identity: OTEL_RESOURCE_ATTRIBUTES, then POD_NAME, then the
         # hostname. Resource.create() lets explicit attributes override the env
         # ones, so the env value is left to the SDK rather than set here.
