@@ -21,6 +21,10 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
+## Next release -- `ContractIdentity.detect` resolves the commit as scalo-rs does (BEHAVIOUR CHANGE)
+
+`detect` trims and lowercases `GITHUB_SHA`, and a value that is still not a SHA falls through to `git rev-parse HEAD` rather than raising. `CI_COMMIT_SHA` is deprecated: scalo-rs does not read it, so it logs one warning and goes in the next release. An `image_ref` with edge whitespace is accepted as given. See [deployment/identity.md](deployment/identity.md). **Consumer adjustment** -- a GitLab pipeline sets `GITHUB_SHA` or runs where `git rev-parse HEAD` works.
+
 ## Next release -- The `info` gauge drops its `app` label (BEHAVIOUR CHANGE)
 
 `AppMetrics` writes `info{version, commit}`, the labels scalo-rs writes, where it wrote `info{version, commit, app}`. See [core-pillars/metrics.md](core-pillars/metrics.md). **Consumer adjustment** -- a query that selects or groups `info` by `app` uses the scrape labels (`job`, `pod`) instead.

@@ -28,11 +28,11 @@ An app that sets its own namespace keeps its own keys, and every key above
 moves with it. Mirrors ``scalo::deployment::contract_identity``.
 """
 
-from __future__ import annotations
-
+import logging
 import os
 import re
 import subprocess
+import threading
 from dataclasses import dataclass
 
 from scalo.deployment.errors import DeploymentError
@@ -46,6 +46,13 @@ KEY_SEGMENT = "contract"
 VERSION = "v1"
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+_LEGACY_SHA_VAR = "CI_COMMIT_SHA"
+
+logger = logging.getLogger(__name__)
+
+# One deprecation line per process, however many identities a run detects.
+_legacy_sha_warned = threading.Event()
 
 
 class IdentityError(DeploymentError, ValueError):
@@ -76,19 +83,30 @@ class ContractIdentity:
     def detect(cls, image_ref: str) -> ContractIdentity:
         """Build an identity by auto-resolving ``source_commit``.
 
-        Resolution order:
+        Resolution order, as scalo-rs resolves it:
 
-        1. ``GITHUB_SHA`` env var (GitHub Actions).
-        2. ``CI_COMMIT_SHA`` env var (GitLab).
+        1. ``GITHUB_SHA`` env var (GitHub Actions), trimmed and lowercased.
+           A value that is still not a 40-char hex SHA falls through.
+        2. ``CI_COMMIT_SHA`` env var (GitLab), read the same way. Deprecated,
+           because scalo-rs does not read it: it logs one warning per process.
         3. ``git rev-parse HEAD`` in the current working directory.
 
         Raises :class:`IdentityError` if none yield a 40-char hex SHA or
         if ``image_ref`` is invalid.
         """
-        sha = os.environ.get("GITHUB_SHA") or os.environ.get("CI_COMMIT_SHA")
-        if not sha:
-            sha = _git_head_sha()
-        if not sha or not _SHA_RE.fullmatch(sha):
+        sha = _env_sha("GITHUB_SHA")
+        if sha is None:
+            sha = _env_sha(_LEGACY_SHA_VAR)
+            if sha is not None and not _legacy_sha_warned.is_set():
+                _legacy_sha_warned.set()
+                logger.warning(
+                    "%s is deprecated for the contract identity and is not read from the next release: "
+                    "set GITHUB_SHA, or run where `git rev-parse HEAD` works",
+                    _LEGACY_SHA_VAR,
+                )
+        if sha is None:
+            sha = _normalised_sha(_git_head_sha())
+        if sha is None:
             raise IdentityError(
                 "source_commit: auto-detect failed (GITHUB_SHA, "
                 "CI_COMMIT_SHA, and `git rev-parse HEAD` all yielded "
@@ -150,9 +168,22 @@ def _validate_source_commit(value: str) -> None:
         )
 
 
+def _normalised_sha(value: str | None) -> str | None:
+    """Return ``value`` trimmed and lowercased when that is a 40-char hex SHA, else None."""
+    if value is None:
+        return None
+    sha = value.strip().lower()
+    return sha if _SHA_RE.fullmatch(sha) else None
+
+
+def _env_sha(name: str) -> str | None:
+    """Return the SHA in env var ``name``, normalised, or None when it is unset or not a SHA."""
+    return _normalised_sha(os.environ.get(name))
+
+
 def _validate_image_ref(value: str) -> None:
-    if value != value.strip() or not value:
-        raise IdentityError(f"image_ref: must be non-empty with no leading/trailing whitespace; got {value!r}")
+    if not value:
+        raise IdentityError(f"image_ref: must be non-empty; got {value!r}")
     if "/" not in value:
         raise IdentityError(f"image_ref: must include an explicit registry host (no implicit docker.io); got {value!r}")
     host = value.split("/", 1)[0]
