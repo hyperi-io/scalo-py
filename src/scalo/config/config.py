@@ -71,7 +71,8 @@ ALL configuration automatically follows this priority (highest to lowest):
     1. ./                          (current directory)
     2. ./config/                   (project config subdir)
     3. /config/                    (container ConfigMap mount)
-    4. ~/.config/{app_name}/       (user config, XDG-compliant)
+    4. $XDG_CONFIG_HOME/{app_name}/, else ~/.config/{app_name}/ (user config)
+    5. the mount config dir get_mount_config() resolves
 
     Both .yaml and .yml checked (.yaml first). All found files merged.
 
@@ -605,6 +606,17 @@ else:
         config_dir = MOUNT_CONFIG.config_dir
 
 
+def _user_config_home() -> Path | None:
+    """Return ``$XDG_CONFIG_HOME`` when it holds an absolute path, else ``~/.config``, or None with no home."""
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    if xdg and Path(xdg).is_absolute():
+        return Path(xdg)
+    try:
+        return Path.home() / ".config"
+    except RuntimeError:
+        return None
+
+
 def _find_config_files(base_name: str) -> list[str]:
     """Find config files across all search locations.
 
@@ -612,7 +624,8 @@ def _find_config_files(base_name: str) -> list[str]:
     1. Current directory (./)
     2. Project config subdir (./config/)
     3. Container mount (/config/) -- always checked, no-op if absent
-    4. User config (~/.config/{app_name}/) -- only when app_name is set
+    4. User config ($XDG_CONFIG_HOME/{app_name}/, else ~/.config/{app_name}/) --
+       only when the app name is not the "app" fallback
     5. Mount config dir (from environment detection)
 
     Both .yaml and .yml extensions are checked (.yaml first).
@@ -625,13 +638,9 @@ def _find_config_files(base_name: str) -> list[str]:
         Path("/config"),
     ]
 
-    # User config directory (XDG-compliant, only when app_name is set)
-    if APP_NAME and APP_NAME != "app":
-        try:
-            user_config = Path.home() / ".config" / APP_NAME
-            search_dirs.append(user_config)
-        except RuntimeError:
-            pass  # No home directory
+    user_config_home = _user_config_home()
+    if APP_NAME and APP_NAME != "app" and user_config_home is not None:
+        search_dirs.append(user_config_home / APP_NAME)
 
     # Mount config dir from environment detection
     if config_dir and config_dir not in search_dirs:
@@ -653,19 +662,17 @@ def _find_config_files(base_name: str) -> list[str]:
     return found
 
 
-# Build settings file list using multi-layer discovery
-# defaults.yaml (layer 6), settings.yaml (layer 5) and settings.{env}.yaml
-# (layer 4), all merged, later layers override earlier
-settings_files = []
+def _discover_files(app_env: str) -> list[str]:
+    """Return every defaults, settings and ``settings.{app_env}`` file found, lowest priority first."""
+    return [
+        *_find_config_files("defaults"),
+        *_find_config_files("settings"),
+        *_find_config_files(f"settings.{app_env}"),
+    ]
 
-# Layer 7: defaults.yaml (lowest priority file layer)
-settings_files.extend(_find_config_files("defaults"))
 
-# Layer 6: settings.yaml (base application settings)
-settings_files.extend(_find_config_files("settings"))
-
-# Layer 5: settings.{env}.yaml (environment-specific overrides)
-settings_files.extend(_find_config_files(f"settings.{APP_ENV}"))
+# The module-level settings reads the files found at import, for the app env of that moment.
+settings_files = _discover_files(APP_ENV)
 
 
 def _default_dotenv_files(cascade: bool) -> list[str]:
@@ -863,7 +870,9 @@ def get_config(
                     (default: True). Importing scalo loads none, so this or
                     ServiceApp.cli() is where layer 3 is read.
                     Set False for security-sensitive contexts
-        merge_existing: Merge with existing settings files (default: True)
+        merge_existing: Read the defaults, settings and settings.{env} files
+                       the standard locations hold (default: True), found
+                       after the .env load so its APP_ENV counts.
                        Set False to use only additional_files
         dotenv_cascade: Enable .env cascade loading (default: False, or the
                        DOTENV_CASCADE flag). When on, loads ~/.env then ./.env
@@ -927,7 +936,8 @@ def get_config(
     if load_dotenv or dotenv_cascade or dotenv_files:
         _load_dotenv_layer(dotenv_cascade, dotenv_files)
 
-    config_files = list(settings_files) if merge_existing else []
+    # Found after the .env load, so an APP_ENV that .env sets picks its settings.{env} files.
+    config_files = _discover_files(get_app_env()) if merge_existing else []
 
     # Add additional files (higher priority than existing)
     if additional_files:

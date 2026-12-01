@@ -432,6 +432,35 @@ class TestDotenvCascade:
         assert skipped is None
 
 
+class TestDotenvPicksTheAppEnv:
+    """get_config() finds its settings.{env} files after the .env load, so .env can name the app env."""
+
+    @pytest.mark.parametrize(
+        ("dotenv", "env", "expected"),
+        [
+            pytest.param("APP_ENV=staging\n", {}, "staging", id="dotenv-app-env"),
+            pytest.param("ENVIRONMENT=staging\n", {}, "staging", id="dotenv-environment"),
+            pytest.param(None, {}, "base", id="no-dotenv-is-development"),
+            pytest.param("APP_ENV=staging\n", {"APP_ENV": "production"}, "production", id="real-env-beats-dotenv"),
+            pytest.param("APP_ENV=absent\n", {}, "base", id="no-file-for-that-env"),
+        ],
+    )
+    def test_settings_env_file(self, tmp_path, monkeypatch, dotenv, env, expected):
+        (tmp_path / "settings.yaml").write_text("tier: base\n", encoding="utf-8")
+        (tmp_path / "settings.staging.yaml").write_text("tier: staging\n", encoding="utf-8")
+        (tmp_path / "settings.production.yaml").write_text("tier: production\n", encoding="utf-8")
+        if dotenv is not None:
+            (tmp_path / ".env").write_text(dotenv, encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        _clear_env(monkeypatch, "APP_ENV", "ENVIRONMENT", "ENV")
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        from scalo.config import get_config
+
+        assert get_config(env_prefix="APPENVPROBE").get("tier") == expected
+
+
 class TestDefaultDotenvFiles:
     """The file list get_config and ServiceApp load from."""
 

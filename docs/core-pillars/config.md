@@ -91,8 +91,12 @@ For each YAML layer (`defaults`, `settings`, `settings.{env}`), scalo-py searche
 1. `./` -- current directory
 2. `./config/` -- project config subdir
 3. `/config/` -- container ConfigMap mount
-4. `~/.config/{app_name}/` -- XDG user config, only when the app name is not the `"app"` fallback
-5. the mount config directory `get_mount_config()` resolves, when it is not in the list yet
+4. `$XDG_CONFIG_HOME/{app_name}/`, else `~/.config/{app_name}/` on every OS -- user config, only when the app name is not the `"app"` fallback. A relative `XDG_CONFIG_HOME` is ignored
+5. the `config_dir` that `get_mount_config()` resolves (see [Container-aware paths](#container-aware-paths)), when it is not in the list yet. Run from a source checkout it is `<repo>/src/config` instead
+
+scalo-rs searches the first four, with its user directory from `dirs::config_dir()` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows) and its app name from `APP_NAME` alone, and reads only `.yaml` where both exist.
+
+`get_config()` finds the files after it loads `.env`, so an `APP_ENV` set in `.env` picks its `settings.{env}.yaml`. The module-level `settings` found its files at import, before any `.env` loaded, and keeps them until a `ServiceApp` or `adopt_config()` replaces its content.
 
 Both `.yaml` and `.yml` are read, `.yaml` first, so a `.yml` in the same directory wins a tie. Every file found is loaded, later overriding earlier, and a `<name>.local.<ext>` beside any of them is read after all of them, as Dynaconf reads its own settings files.
 

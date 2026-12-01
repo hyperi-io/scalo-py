@@ -391,6 +391,38 @@ class TestMultiLayerFileDiscovery:
         found = _find_config_files("defaults")
         assert str(yml_file.resolve()) in found
 
+    @pytest.mark.parametrize(
+        ("xdg", "found_in"),
+        [
+            pytest.param("xdg", "xdg", id="absolute-xdg-config-home"),
+            pytest.param("", "home", id="empty-falls-back-to-home"),
+            pytest.param(None, "home", id="unset-falls-back-to-home"),
+            pytest.param("relative/xdg", "home", id="relative-is-ignored"),
+        ],
+    )
+    def test_user_config_dir_follows_xdg_config_home(self, tmp_path, monkeypatch, xdg, found_in):
+        """The user location is $XDG_CONFIG_HOME/<app> when that is an absolute path, else ~/.config/<app>."""
+        from scalo.config import config as config_module
+
+        work, home, xdg_dir = tmp_path / "work", tmp_path / "home", tmp_path / "xdg"
+        work.mkdir()
+        for base in (home / ".config", xdg_dir):
+            (base / "xdg-probe").mkdir(parents=True)
+            (base / "xdg-probe" / "settings.yaml").write_text("k: v\n", encoding="utf-8")
+        monkeypatch.chdir(work)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(config_module, "APP_NAME", "xdg-probe")
+        if xdg is None:
+            monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+        else:
+            monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_dir) if xdg == "xdg" else xdg)
+
+        found = config_module._find_config_files("settings")
+
+        expected = (xdg_dir if found_in == "xdg" else home / ".config") / "xdg-probe" / "settings.yaml"
+        user_files = [path for path in found if "xdg-probe" in path]
+        assert user_files == [str(expected.resolve())]
+
     def test_find_config_files_no_duplicates(self, tmp_path, monkeypatch):
         """Should not include duplicate paths."""
         monkeypatch.chdir(tmp_path)
