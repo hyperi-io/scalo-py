@@ -38,6 +38,7 @@ __all__ = [
     "FieldSlot",
     "Leaf",
     "Literal",
+    "LoweredCondition",
     "TableLookup",
     "build",
 ]
@@ -110,6 +111,13 @@ class CelCondition:
 
 
 @dataclass(frozen=True, slots=True)
+class LoweredCondition:
+    """A ``when`` grippo lowered to checks it runs on the record's JSON."""
+
+    program: grippo.Program
+
+
+@dataclass(frozen=True, slots=True)
 class Literal:
     """Set this text."""
 
@@ -131,7 +139,7 @@ class TableLookup:
     field: int
 
 
-type Condition = Leaf | AllOf | CelCondition | None
+type Condition = Leaf | AllOf | LoweredCondition | CelCondition | None
 type Action = Literal | Copy | TableLookup
 
 
@@ -178,6 +186,19 @@ def _regex_matcher(pattern: str) -> grippo.StrMatcher | str:
         return grippo.StrMatcher(pattern)
     except ValueError as e:
         return f"is not a pattern the regex engine accepts: {e}"
+
+
+def _lowered(text: str, *, allow_regex: bool) -> grippo.Program | None:
+    """Return ``text`` lowered by grippo, or None when grippo can't lower it and cel runs it instead.
+
+    ``has(a.b)`` reads false when ``a`` is absent, where cel would raise and the condition would not hold.
+    """
+    try:
+        with panics_as_errors():
+            lowered = grippo.Program.compile(text, allow_regex=allow_regex, missing_parent_false=True)
+    except Exception:
+        return None
+    return lowered if isinstance(lowered, grippo.Program) else None
 
 
 def _regex_test(matcher: grippo.StrMatcher) -> Callable[[Found], bool]:
@@ -389,7 +410,10 @@ class _Builder:
             self.fault(at, "has `value` beside `from` or `lookup`, so give one", rule)
         return None
 
-    def when(self, rule: str, at: str, text: str) -> CelCondition | _Failed:
+    def when(self, rule: str, at: str, text: str) -> LoweredCondition | CelCondition | _Failed:
+        lowered = _lowered(text, allow_regex=self.options.profile.allow_regex)
+        if lowered is not None:
+            return LoweredCondition(lowered)
         program, found = compile_diagnosed(text, self.options.profile)
         if program is None:
             for diagnostic in found:

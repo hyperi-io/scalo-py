@@ -13,6 +13,7 @@ The first row that matches and resolves a value sets the target. A row whose ``f
 target reads an earlier target's new value. The clamp runs last.
 """
 
+import json
 import threading
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from typing import Any, Self
 
 import yaml
 
+from scalo._grippo import panics_as_errors
 from scalo._yaml import safe_load
 from scalo.expression.cel import EVALUATION_ERRORS
 
@@ -35,6 +37,7 @@ from ._compiler import (
     Copy,
     Leaf,
     Literal,
+    LoweredCondition,
     TableLookup,
     build,
 )
@@ -504,7 +507,32 @@ class RuleSet:
         if isinstance(condition, AllOf):
             holds = all(self._holds(part, record, assigned, target) for part in condition.parts)
             return holds != condition.negate
+        if isinstance(condition, LoweredCondition):
+            return self._lowered_holds(condition, record, assigned, target)
         return self._cel_holds(condition, record, assigned, target)
+
+    def _lowered_holds(
+        self,
+        condition: LoweredCondition,
+        record: Mapping[str, Any],
+        assigned: list[Assignment | None],
+        target: int,
+    ) -> bool:
+        """Run the lowered checks on the record's JSON, with each earlier target's new value in place."""
+        if not isinstance(record, Mapping):
+            return False
+        view = dict(record)
+        compiled = self._set
+        for index in range(target):
+            earlier = assigned[index]
+            if earlier is not None and len(compiled.target_segments[index]) == 1:
+                view[compiled.target_segments[index][0]] = earlier.value
+        try:
+            text = json.dumps(view)
+            with panics_as_errors():
+                return condition.program.matches(text)
+        except TypeError, ValueError, RuntimeError:
+            return False
 
     def _cel_holds(
         self,
