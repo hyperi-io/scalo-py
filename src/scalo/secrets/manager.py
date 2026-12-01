@@ -173,6 +173,15 @@ class _CacheKey(NamedTuple):
         return f"{self.provider}:{self.path}:{self.key}"
 
 
+def _secrets_metrics(metrics: Any | None) -> Any | None:
+    """Return the secrets counters registered on ``metrics``, or None without a manager."""
+    if metrics is None:
+        return None
+    from scalo.metrics.groups import SecretsMetrics
+
+    return SecretsMetrics(metrics)
+
+
 class SecretsManager:
     """Main secrets manager orchestrating providers, caching, and refresh.
 
@@ -204,6 +213,7 @@ class SecretsManager:
         cache_config: CacheConfig | None = None,
         cache: CacheConfig | None = None,  # Alias for cache_config
         env_prefix: str | None = None,
+        metrics: Any | None = None,
     ) -> None:
         """Initialize SecretsManager.
 
@@ -217,6 +227,9 @@ class SecretsManager:
                 the source, the manager looks up {PREFIX}_{NAME.upper()} in the
                 environment. E.g. prefix="DFE", name="fred_key" -> DFE_FRED_KEY.
                 Without a prefix it looks up NAME.upper() directly.
+            metrics: A ``MetricsManager`` to count cache hits, misses and backend
+                fetches on, as ``secrets_cache_hits_total``, ``secrets_cache_misses_total``
+                and ``secrets_fetch_total``. None counts nothing.
         """
         # Default to file provider
         self._providers: dict[str, SecretProvider] = providers.copy() if providers else {}
@@ -224,6 +237,7 @@ class SecretsManager:
             self._providers["file"] = FileProvider()
 
         self._sources = sources or {}
+        self._metrics = _secrets_metrics(metrics)
         self._cache = DiskCache(cache or cache_config or CacheConfig())
         self._env_prefix = env_prefix.rstrip("_") if env_prefix else None
         # Source name -> (that name, its ENV fallback variable), both from configuration, never from a caller.
@@ -970,11 +984,17 @@ class SecretsManager:
         if fetched:
             self._check_rotation(cache_key.label(), old_value, value)
 
+    def _count_hit(self) -> None:
+        if self._metrics is not None:
+            self._metrics.record_cache_hit()
+
     async def _fetch(self, cache_key: _CacheKey) -> SecretValue:
         """Read ``cache_key`` from its provider, skipping both cache tiers, and cache the result."""
         provider = self._get_provider(cache_key.provider)
         generation = self._generation(cache_key.provider, cache_key.path)
         value = await provider.get_async(cache_key.path, cache_key.key or None)
+        if self._metrics is not None:
+            self._metrics.record_fetch()
         self._store(cache_key, value, generation, fetched=True)
         return value
 
@@ -1078,6 +1098,7 @@ class SecretsManager:
         remembered = self._memory_get(cache_key)
         if remembered is not None and not remembered.is_expired(self._cache.config.ttl_secs):
             logger.debug("Memory cache hit", extra={"key": cache_key.label()})
+            self._count_hit()
             return remembered
 
         # Check disk cache
@@ -1085,8 +1106,11 @@ class SecretsManager:
         if cached and not cached.is_expired(self._cache.config.ttl_secs):
             self._store(cache_key, cached, generation, fetched=False)
             logger.debug("Disk cache hit", extra={"key": cache_key.label()})
+            self._count_hit()
             return cached
 
+        if self._metrics is not None:
+            self._metrics.record_cache_miss()
         try:
             value = await self._fetch(cache_key)
             logger.debug("Provider fetch", extra={"key": cache_key.label(), "provider": provider_name})
@@ -1118,17 +1142,23 @@ class SecretsManager:
 
         remembered = self._memory_get(cache_key)
         if remembered is not None and not remembered.is_expired(self._cache.config.ttl_secs):
+            self._count_hit()
             return remembered
 
         # Check disk cache
         cached = self._cache.get(disk_key, self._disk_group(provider_name, path))
         if cached and not cached.is_expired(self._cache.config.ttl_secs):
             self._store(cache_key, cached, generation, fetched=False)
+            self._count_hit()
             return cached
 
+        if self._metrics is not None:
+            self._metrics.record_cache_miss()
         provider = self._get_provider(provider_name)
         try:
             value = provider.get_sync(path, key)
+            if self._metrics is not None:
+                self._metrics.record_fetch()
             self._store(cache_key, value, generation, fetched=True)
             return value
 
