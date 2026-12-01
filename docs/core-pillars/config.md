@@ -104,7 +104,7 @@ App environment resolves from `APP_ENV`, `ENVIRONMENT`, `ENV`, then `"developmen
 
 ## Hot-reload
 
-`ConfigReloader` polls Dynaconf at a configurable interval (default 5 seconds) and re-reads on SIGHUP (on by default):
+`ConfigReloader` reloads when a watched config file changes and on SIGHUP (on by default), the triggers scalo-rs's `ConfigReloader` uses:
 
 ```python
 from scalo.config import ConfigReloader, ReloaderConfig
@@ -125,6 +125,10 @@ await reloader.stop()
 Each reload loads the cascade into a copy of the settings, and `validate_fn` checks the copy. Only a copy that loads and validates replaces the live `settings`, so a reload that fails to load, fails validation or raises in `validate_fn` leaves the last good config in place. `on_reload` then receives the live `settings`. The reloader reloads the module-level `settings` only, never an object `get_config()` returned. A `ServiceApp`'s `config` is that `settings`, so a reload reaches it.
 
 `reload_count_success` and `reload_count_error` are counters you can feed into [AppMetrics.record_config_reload](metrics.md#built-in-metric-groups). The reloader does not do it for you -- it imports nothing from `metrics` or `health`, so read the properties and record them from your code.
+
+Every `poll_interval` seconds (default 5) it looks at each file in `config_paths`, by default the files the live `settings` were loaded from. A file that appeared, vanished, was replaced by another file, or had its mtime moved either way triggers one reload. A file is watched by the path it was found or named by, and a symlink there is followed on every look, so a Kubernetes ConfigMap's `..data` swap reloads the new files. A poll that finds nothing changed reloads nothing, so `on_reload` and `reload_count_success` move only on a real reload. Reloads are at least `debounce` seconds apart (default 0.5), and a trigger inside the window reloads once it ends. `periodic_interval` adds a reload on a timer whether or not anything changed, and is off by default.
+
+A reload that fails, to parse or to validate, keeps the last good config and leaves the change pending. The poll retries it after twice `poll_interval`, doubling each time up to a minute, and at once when the files change again.
 
 SIGHUP is registered whenever `enable_sighup` is set, independently of `poll_interval`, so "reload on SIGHUP, never poll" works. It is a no-op on Windows and off the main thread.
 

@@ -871,16 +871,17 @@ def _warn_on_unreachable_otlp_endpoint(backend: str) -> None:
 
 
 def _named_config_file(path: str) -> str:
-    """Resolve ``--config`` against the working directory and refuse a file that cannot be read.
+    """Make ``--config`` absolute against the working directory and refuse a file that cannot be read.
 
     ``get_config`` skips a missing file and reads a relative one from the mount
     config directory, so without this a mistyped or unmounted ``--config`` starts
-    the service on defaults.
+    the service on defaults. A symlink is kept, not resolved, so a reload reads
+    what a ConfigMap's ``..data`` swap puts behind it.
 
     Raises:
         ConfigError: If the path is not a readable file.
     """
-    resolved = Path(path).expanduser().resolve()
+    resolved = Path(path).expanduser().absolute()
     if not resolved.is_file():
         raise ConfigError(f"config file not found: {resolved}")
     try:
