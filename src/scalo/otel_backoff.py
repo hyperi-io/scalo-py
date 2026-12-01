@@ -38,10 +38,10 @@ import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-# loguru directly rather than ``scalo.logger``: ``logger.setup()`` composes the
+# scalo._loguru rather than ``scalo.logger``: ``logger.setup()`` composes the
 # span exporter, so importing back through the package would run during its own
 # initialisation. It is the same singleton object either way.
-from loguru import logger
+from scalo._loguru import logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from opentelemetry.sdk.metrics.export import MetricExportResult, MetricsData

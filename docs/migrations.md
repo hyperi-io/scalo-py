@@ -51,6 +51,10 @@ The poll reloaded every `poll_interval` whether or not anything changed, firing 
 
 `/livez`, `/readyz` and the `HealthManager` response methods return `{"status": ...}`, the body scalo-rs sends, without `timestamp` or `checks`. `/readyz` answers `starting` until `set_started()` or `set_ready()` has run, where it answered `not_ready`. Both are 503. See [core-pillars/health.md](core-pillars/health.md). **Consumer adjustment** -- code that read `checks` or `timestamp` from a response reads `status`, and an alert on `not_ready` also matches `starting`.
 
+## Next release -- `import scalo` loads each module on first use (BEHAVIOUR CHANGE)
+
+`scalo` and `scalo.logger` load a name when it is first read, where `import scalo` loaded config, the CLI, health, logger, metrics, runtime and version_check. Every name still imports from both, and `AUTO_LOGGER_CONFIG=1` still runs `setup()` on any scalo import. See [core-pillars/logging.md](core-pillars/logging.md). **Consumer adjustment** -- code that found `scalo.config` or another submodule in `sys.modules` after a bare `import scalo` imports that submodule itself.
+
 ## Next release -- `ContractIdentity.detect` resolves the commit as scalo-rs does (BEHAVIOUR CHANGE)
 
 `detect` trims and lowercases `GITHUB_SHA`, and a value that is still not a SHA falls through to `git rev-parse HEAD` rather than raising. `CI_COMMIT_SHA` is deprecated: scalo-rs does not read it, so it logs one warning and goes in the next release. An `image_ref` with edge whitespace is accepted as given. See [deployment/identity.md](deployment/identity.md). **Consumer adjustment** -- a GitLab pipeline sets `GITHUB_SHA` or runs where `git rev-parse HEAD` works.

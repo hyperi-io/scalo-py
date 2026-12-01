@@ -26,7 +26,7 @@ def _warn_once(old: str, new: str) -> None:
         if old in _warned:
             return
         _warned.add(old)
-    from loguru import logger
+    from scalo._loguru import logger
 
     logger.warning(f"config `{old}` is renamed `{new}`; the old name stops being read in the next release")
 

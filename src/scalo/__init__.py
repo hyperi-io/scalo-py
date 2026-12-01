@@ -98,23 +98,62 @@ for all production code. The Application framework may return in a future
 version once the design is mature.
 """
 
-from importlib.metadata import version as _pkg_version
+import importlib
+from typing import TYPE_CHECKING, Any
 
-# Single source of truth: installed package metadata. CI stamps pyproject.toml
-# at build time, so this matches the published tag and never drifts. No
-# hardcoded version, no release-time file rewrite.
-__version__ = _pkg_version("scalo")
+from ._env_compat import control_flag
 
-# Import modules (packages) - logger is a module for extensibility
-from . import cli, config, health, logger, metrics, runtime, version_check
+# Loaded on first access (PEP 562), so importing one submodule such as
+# scalo.logger.scrub does not pull in config, dynaconf or the CLI.
+# Public name -> the submodule it is, or the submodule it is read from.
+_SUBMODULES = {name: name for name in ("cli", "config", "health", "logger", "metrics", "runtime", "version_check")}
+_SUBMODULES["prometheus"] = "metrics"
+_ATTRIBUTES = {
+    "create_metrics": "metrics",
+    "get_environment": "config",
+    "get_logging_config": "config",
+    "get_mount_config": "config",
+    "get_runtime_paths": "runtime",
+}
 
-# Import commonly used objects and functions
-from .config import get_environment, get_logging_config, get_mount_config
-from .metrics import create_metrics
-from .runtime import get_runtime_paths
+# AUTO_LOGGER_CONFIG runs setup() when the logger loads, so importing any part of scalo still runs it.
+if control_flag("AUTO_LOGGER_CONFIG") and not control_flag("NO_LOGGER_CONFIG"):
+    importlib.import_module("scalo.logger.logger")
 
-# Backward compatibility aliases
-prometheus = metrics  # Old name
+if TYPE_CHECKING:
+    from . import cli, config, health, logger, metrics, runtime, version_check
+    from . import metrics as prometheus
+    from .config import get_environment, get_logging_config, get_mount_config
+    from .metrics import create_metrics
+    from .runtime import get_runtime_paths
+
+    __version__: str
+
+
+def __getattr__(name: str) -> Any:
+    if name == "__version__":
+        # Installed package metadata: CI stamps pyproject.toml at build time, so this matches the published tag.
+        from importlib.metadata import version
+
+        value: Any = version("scalo")
+    else:
+        if name in _SUBMODULES:
+            module_name, attribute = _SUBMODULES[name], None
+        elif name in _ATTRIBUTES:
+            module_name, attribute = _ATTRIBUTES[name], name
+        else:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        # The module name comes from the fixed tables above, never from the caller's input.
+        # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
+        module = importlib.import_module(f".{module_name}", __name__)
+        value = module if attribute is None else getattr(module, attribute)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
     "__version__",
