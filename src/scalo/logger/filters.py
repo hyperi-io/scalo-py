@@ -1,11 +1,13 @@
-"""Logging filters: credential masking by field name, and rate limiting of repeated messages.
+"""Logging filters: credential masking by field name, and throttling of repeated messages.
 
 - :func:`is_credential_name` says whether a field name holds a credential,
   counting the fields :meth:`SensitiveDataFilter.add_sensitive_fields` added.
 - :class:`SensitiveDataFilter` is a stdlib ``logging.Filter`` that masks
   credential values in a record's message and arguments.
-- :class:`RateLimitFilter` suppresses a message repeated in a tight loop and
-  reports how many it suppressed on the next one through.
+- :class:`ThrottleFilter` is ``setup()``'s log throttle: a token bucket per
+  line signature, set by :class:`ThrottleConfig` or ``LOG_THROTTLE_*``.
+- :class:`RateLimitFilter` holds back a message repeated inside a period, for
+  one call site, and reports how many it held on the next one through.
 
 grippo reads the names and values, as it does for the logger's own scrub (see
 docs/core-pillars/scrubbing.md).
@@ -13,10 +15,13 @@ docs/core-pillars/scrubbing.md).
 
 import functools
 import logging
+import os
 import re
+import threading
 import time
-from collections import defaultdict
-from collections.abc import Iterable
+from collections import OrderedDict, defaultdict
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import grippo
@@ -156,62 +161,222 @@ class SensitiveDataFilter(logging.Filter):
         return True
 
 
+# Variable parts of a message, most specific first, and the placeholder each becomes.
+_NORMALISE_PATTERNS = (
+    (re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "<UUID>"),
+    (re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"), "<TIMESTAMP>"),
+    (re.compile(r"(?:0x)?[0-9a-fA-F]{8,}"), "<HEX>"),
+    (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "<IP>"),
+    (re.compile(r"\b\d{4,}\b"), "<NUM>"),
+    (re.compile(r"(?<=[=#])\d+\b"), "<ID>"),
+)
+
+
+def _normalise_message(message: str) -> str:
+    """Return ``message`` with UUIDs, ISO timestamps, long hex, IPv4, long numbers and ids after ``=`` or ``#`` as placeholders."""
+    for pattern, replacement in _NORMALISE_PATTERNS:
+        message = pattern.sub(replacement, message)
+    return message
+
+
+def _env_float(name: str, default: float) -> float:
+    """Return environment variable ``name`` as a float, or ``default`` when it is unset or not a number."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+_DEFAULT_BURST = 50.0
+_DEFAULT_RATE = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class ThrottleConfig:
+    """Settings for ``setup()``'s log throttle, a token bucket per line signature.
+
+    A signature is the level, the call site, the logger name, the message and
+    every field but ``excluded_fields``. Each signature starts with ``burst``
+    tokens and gets ``rate`` back a second. A line takes one token, and a line
+    that finds none is dropped. Nothing reports the dropped lines.
+
+    Attributes:
+        enabled: Throttle the console and file sinks. Off by default.
+        burst: Lines one signature logs at once before throttling starts.
+        rate: Tokens a signature gets back each second. A burst or rate of 0
+            or less, or NaN, makes the filter use 50 and 1.
+        max_signatures: Signatures tracked at once. Past it, the least recently
+            seen is dropped and starts again with a full bucket.
+        excluded_fields: Fields left out of the signature, so lines that differ
+            only in them share one bucket.
+    """
+
+    enabled: bool = False
+    burst: float = _DEFAULT_BURST
+    rate: float = _DEFAULT_RATE
+    max_signatures: int = 10_000
+    excluded_fields: tuple[str, ...] = ("request_id", "trace_id", "span_id")
+
+    def __post_init__(self) -> None:
+        """Reject a signature limit below 1.
+
+        Raises:
+            ValueError: ``max_signatures`` is below 1.
+        """
+        if self.max_signatures < 1:
+            raise ValueError(f"max_signatures must be at least 1, not {self.max_signatures}")
+
+    @classmethod
+    def from_env(cls) -> ThrottleConfig:
+        """Return the settings ``LOG_THROTTLE_ENABLED``, ``LOG_THROTTLE_BURST`` and ``LOG_THROTTLE_RATE`` give.
+
+        ``LOG_THROTTLE_ENABLED`` is on for ``1`` or ``true`` in any case. An
+        unset or unparsable burst or rate takes its default.
+
+        Returns:
+            The settings, the other fields at their defaults.
+        """
+        enabled = os.environ.get("LOG_THROTTLE_ENABLED", "")
+        return cls(
+            enabled=enabled == "1" or enabled.lower() == "true",
+            burst=_env_float("LOG_THROTTLE_BURST", _DEFAULT_BURST),
+            rate=_env_float("LOG_THROTTLE_RATE", _DEFAULT_RATE),
+        )
+
+
+class ThrottleFilter:
+    """Loguru filter that drops a line when its signature's token bucket is empty.
+
+    :class:`ThrottleConfig` describes the signature and the bucket. One record
+    reaching several sinks is counted once, because loguru hands every sink's
+    filter the same record on the calling thread.
+    """
+
+    def __init__(
+        self,
+        config: ThrottleConfig,
+        *,
+        normalise_numbers: bool = False,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Build the filter.
+
+        Args:
+            config: The bucket and signature settings. ``enabled`` is not read.
+            normalise_numbers: Match messages with their UUIDs, timestamps,
+                hex, IPs, long numbers and ids as placeholders, so lines
+                differing only in those share a bucket.
+            clock: Seconds from a monotonic clock.
+        """
+        burst, rate = config.burst, config.rate
+        if not (burst > 0 and rate > 0):
+            burst, rate = _DEFAULT_BURST, _DEFAULT_RATE
+        self._burst = burst
+        self._rate = rate
+        self._max_signatures = config.max_signatures
+        self._excluded = frozenset(config.excluded_fields)
+        self._normalise_numbers = normalise_numbers
+        self._clock = clock
+        self._lock = threading.Lock()
+        # Signature -> [tokens, last refill], least recently seen first.
+        self._buckets: OrderedDict[tuple, list[float]] = OrderedDict()
+        self._last = threading.local()
+
+    def __call__(self, record: Mapping[str, Any]) -> bool:
+        """Return whether the record's signature has a token, taking one when it does.
+
+        Args:
+            record: The loguru record.
+
+        Returns:
+            True to write the line. A record whose signature cannot be built is
+            written, because a filter that raises makes loguru print the raw record.
+        """
+        stamp = record.get("time")
+        last = self._last
+        if stamp is not None and getattr(last, "stamp", None) is stamp and last.record_id == id(record):
+            return last.allowed
+        try:
+            signature = self._signature(record)
+        except Exception:
+            return True
+        allowed = self._take(signature)
+        if stamp is not None:
+            # The stamp is held, so a later record reusing this one's id never matches it.
+            last.stamp, last.record_id, last.allowed = stamp, id(record), allowed
+        return allowed
+
+    def _signature(self, record: Mapping[str, Any]) -> tuple:
+        message = record["message"]
+        if self._normalise_numbers:
+            message = _normalise_message(message)
+        level = record["level"]
+        site = record.get("file")
+        extra = record.get("extra") or {}
+        fields = sorted((str(key), str(value)) for key, value in extra.items() if key not in self._excluded)
+        return (
+            getattr(level, "name", level),
+            record.get("name"),
+            getattr(site, "path", site),
+            record.get("line"),
+            message,
+            tuple(fields),
+        )
+
+    def _take(self, signature: tuple) -> bool:
+        now = self._clock()
+        with self._lock:
+            bucket = self._buckets.get(signature)
+            if bucket is None:
+                bucket = [self._burst, now]
+                self._buckets[signature] = bucket
+                if len(self._buckets) > self._max_signatures:
+                    self._buckets.popitem(last=False)
+            else:
+                self._buckets.move_to_end(signature)
+                elapsed = now - bucket[1]
+                if elapsed > 0:
+                    bucket[0] = min(bucket[0] + elapsed * self._rate, self._burst)
+                bucket[1] = now
+            if bucket[0] >= 1.0:
+                bucket[0] -= 1.0
+                return True
+            return False
+
+    def reset(self) -> None:
+        """Forget every signature, so each starts again with a full bucket."""
+        with self._lock:
+            self._buckets.clear()
+
+
 class RateLimitFilter:
-    """Rate-limit repeated log messages to prevent log spam from tight loops.
+    """Hold back a message repeated inside a period, for one call site.
 
-    This filter suppresses identical (or similar) log messages that occur more
-    frequently than the configured period. When messages resume after suppression,
-    the filter reports how many messages were skipped.
+    ``setup()`` throttles with :class:`ThrottleFilter`. This filter is for code
+    that puts a limit in front of one event itself. A message is held back when
+    the same one went out less than ``period_sec`` ago, and the next one through
+    after the period ends in ``(suppressed N similar)``.
 
-    **Exact matching (default):**
-    Messages are identified by a composite key of (logger name, level, message).
-
-    **Similar matching (normalise_numbers=True):**
-    Numbers, UUIDs, and hex strings are normalised to placeholders before matching,
-    so messages like "Failed to process order 12345" and "Failed to process order 67890"
-    are treated as the same message.
+    Messages match on the logger name, the level and the message, or with
+    ``normalise_numbers`` on the message with its ids replaced by placeholders,
+    so "Failed to process order 12345" and "Failed to process order 67890" match.
 
     Example:
-        >>> from scalo.logger import logger, setup
-        >>> setup(rate_limit_sec=30)  # Suppress repeats within 30 seconds
-        >>>
-        >>> # In a tight loop with errors:
-        >>> for i in range(1000):
-        ...     logger.error("Connection failed")  # Only logs first, then summary
-        >>> # Output:
-        >>> # Connection failed
-        >>> # Connection failed (suppressed 998 similar messages)
-
-        >>> # With normalise_numbers=True (similar messages):
-        >>> setup(rate_limit_sec=30, rate_limit_similar=True)
-        >>> for order_id in range(1000):
-        ...     logger.error(f"Failed to process order {order_id}")
-        >>> # Output:
-        >>> # Failed to process order 0
-        >>> # Failed to process order 999 (suppressed 998 similar messages)
+        >>> from scalo.logger import logger
+        >>> from scalo.logger.filters import RateLimitFilter
+        >>> limit = RateLimitFilter(period_sec=30)
+        >>> record = {"name": __name__, "level": logger.level("WARNING"), "message": "Connection failed"}
+        >>> if limit(record):
+        ...     logger.warning(record["message"])
 
     Attributes:
         period_sec: Minimum seconds between identical messages (default: 30)
         summary_enabled: Whether to append suppression count to resumed messages
         normalise_numbers: Normalise numbers/UUIDs for similar message matching
     """
-
-    # Patterns for normalising variable parts of messages
-    # Order matters - more specific patterns first
-    _NORMALISE_PATTERNS = [
-        # UUIDs: 550e8400-e29b-41d4-a716-446655440000
-        (re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"), "<UUID>"),
-        # ISO timestamps: 2024-01-15T10:30:00.123Z or 2024-01-15T10:30:00+00:00
-        (re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"), "<TIMESTAMP>"),
-        # Hex strings (8+ chars): 0x1a2b3c4d or 1a2b3c4d5e6f
-        (re.compile(r"(?:0x)?[0-9a-fA-F]{8,}"), "<HEX>"),
-        # IP addresses: 192.168.1.100
-        (re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"), "<IP>"),
-        # Large numbers (4+ digits): 12345, 1234567890
-        (re.compile(r"\b\d{4,}\b"), "<NUM>"),
-        # Small numbers with context (after common prefixes): id=123, order 42, #99
-        (re.compile(r"(?<=[=#])\d+\b"), "<ID>"),
-    ]
 
     def __init__(self, period_sec: float = 30, summary_enabled: bool = True, normalise_numbers: bool = False):
         """Initialise the rate limit filter.
@@ -228,24 +393,8 @@ class RateLimitFilter:
         self._skip_counts: dict[tuple, int] = defaultdict(int)
 
     def _normalise_message(self, message: str) -> str:
-        """Normalise variable parts of a message for similar matching.
-
-        Replaces numbers, UUIDs, timestamps, IPs, and hex strings with placeholders
-        so that messages differing only in these values are treated as identical.
-
-        Args:
-            message: Original log message
-
-        Returns:
-            Normalised message with placeholders
-        """
-        if not self.normalise_numbers:
-            return message
-
-        result = message
-        for pattern, replacement in self._NORMALISE_PATTERNS:
-            result = pattern.sub(replacement, result)
-        return result
+        """Return ``message`` normalised when ``normalise_numbers`` is set, else as it is."""
+        return _normalise_message(message) if self.normalise_numbers else message
 
     def __call__(self, record: dict) -> bool:
         """Filter function for Loguru.

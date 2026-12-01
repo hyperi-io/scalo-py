@@ -9,7 +9,7 @@ This is the index. Read [architecture.md](architecture.md) for the module map, [
 | Import this | And these come along | No need to |
 |-------------|----------------------|------------|
 | `from scalo import config` | 7-layer cascade, env-var nesting, `.env`, YAML discovery, hot reload | Wire dynaconf, write a settings loader |
-| `from scalo import logger` | After `logger.setup()`, which `ServiceApp` runs and the import alone does not: Loguru-backed structured logs, JSON unless stderr is a TTY, keyword fields in every format, RFC 3339 timestamps, gitleaks-based secret scrubbing, rate-limit filter, emoji-to-text for CI | Install loguru, format JSON, hand-roll a scrubber |
+| `from scalo import logger` | After `logger.setup()`, which `ServiceApp` runs and the import alone does not: Loguru-backed structured logs, JSON unless stderr is a TTY, keyword fields in every format, RFC 3339 timestamps, gitleaks-based secret scrubbing, a token bucket throttle, emoji-to-text for CI | Install loguru, format JSON, hand-roll a scrubber |
 | `from scalo import metrics` | Prometheus + OpenTelemetry dual backend, `MetricsManager.metrics` + `.content_type` for an app-served `/metrics` route, process collector, opt-in cardinality cap, metric groups such as consumer, buffer, sink and circuit breaker | Stand up an exporter, wire a process collector, hand-roll a cardinality limiter |
 | `from scalo import health` | `/livez` and `/readyz` router, named readiness checks, the status codes K8s probes read | Write probe handlers, manage dependency state |
 | `from scalo import runtime` | K8s / Docker / bare-metal autodetect, container-aware paths (config_dir, data_dir, cache_dir, run_dir), `CONTAINER_BASE_PATH` override | Read `/.dockerenv`, parse cgroups, pick path defaults |

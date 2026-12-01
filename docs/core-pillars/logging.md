@@ -1,6 +1,6 @@
 # Logger
 
-Loguru-backed structured logging with RFC 3339 timestamps, layered secret scrubbing, rate-limiting, and CI-aware output formatting. Call `setup()` once, or let `ServiceApp` call it, and every message goes through the rate-limit filter (when one is set), the scrub pipeline, and finally a sink chosen by the detected runtime (TTY, container, or CI). No `logging.basicConfig`, no `dictConfig`, no per-service boilerplate.
+Loguru-backed structured logging with RFC 3339 timestamps, layered secret scrubbing, throttling, and CI-aware output formatting. Call `setup()` once, or let `ServiceApp` call it, and every message goes through the throttle (when it is on), the scrub pipeline, and finally a sink chosen by the detected runtime (TTY, container, or CI). No `logging.basicConfig`, no `dictConfig`, no per-service boilerplate.
 
 ```python
 from scalo.logger import error, info, logger, setup
@@ -79,6 +79,9 @@ LOG_LEVEL=DEBUG              # trace, debug, info, warn(ing), error, critical or
 LOG_FORMAT=json              # json, text, auto (console, pretty, human mean text)
 LOG_COLOR=false              # true/false; NO_COLOR=1 also turns colour off
 LOG_ENQUEUE=0                # Sync sinks (default: fire-and-forget)
+LOG_THROTTLE_ENABLED=1       # 1 or true (any case) turns the throttle on, default off
+LOG_THROTTLE_BURST=50        # Lines a signature logs at once (default 50)
+LOG_THROTTLE_RATE=1.0        # Tokens a signature gets back a second (default 1.0)
 ```
 
 `logger.intercept_stdlib` (default `true`) is read from config, see [Library and stdlib loggers](#library-and-stdlib-loggers). `get_logging_config()` reads `LOG_OUTPUT`, `LOG_TIMESTAMP_FORMAT`, `LOG_CALLER` and `LOG_STACKTRACE_LEVEL`, but `setup()` does not apply them: the console sink always writes to stderr, with RFC 3339 timestamps in UTC and the call site.
@@ -133,37 +136,39 @@ Level emojis (✅ ❌ ⚠️ 💥) are added to text console output on an intera
 
 The conversion table is `EMOJI_TO_TEXT` in `scalo.logger.logger`. Use `emojis_to_text()` or `strip_emojis()` from `scalo.logger` directly when needed.
 
-## Rate limiting and the record path
+## Throttling and the record path
 
-`RateLimitFilter` suppresses identical messages from tight loops and reports the suppressed count when logging resumes:
+The throttle is scalo-rs's: a token bucket per line signature, off by default. Turn it on with `LOG_THROTTLE_ENABLED=1`, or pass a `ThrottleConfig`, which outranks the environment:
 
 ```python
-from scalo.logger import setup
+from scalo.logger import ThrottleConfig, logger, setup
 
-setup(rate_limit_sec=30, rate_limit_similar=True)
+setup(throttle=ThrottleConfig(enabled=True, burst=50, rate=1.0))
 
-for order_id in range(1000):
-    logger.error(f"Failed to process order_id={order_id}")
-# First message fires; the next 999 are suppressed.
-# When the period elapses, the next message includes
-# "(suppressed 999 similar)".
+for n in range(1000):
+    logger.error("upstream refused", request_id=f"r{n}")
+# The first 50 go out, then one a second.
 ```
 
-`rate_limit_similar=True` normalises UUIDs, ISO timestamps, hex strings of 8 or more characters, IPv4 addresses, numbers of 4 or more digits, and a number straight after `=` or `#` before matching. `order 42` and `order 43` stay distinct, but `order_id=42` and `order_id=43` collapse to one. The key is the logger name, the level and the (normalised) message.
+A signature is the level, the call site, the logger name, the message and every field but `request_id`, `trace_id` and `span_id`. Lines that differ only in those three share a bucket, and a line with any other field different gets its own. Each signature starts with `burst` tokens and gets `rate` back a second. A line with no token is dropped and nothing reports it, so count what matters in a metric. A burst or rate of 0 or less falls back to 50 and 1. Up to `max_signatures` (10,000) signatures are tracked, and the least recently seen goes first.
 
-A `logger.rate_limit_sec` config key does nothing: pass `rate_limit_sec=` to `setup()` directly instead.
+`rate_limit_similar=True` matches the message with UUIDs, ISO timestamps, hex strings of 8 or more characters, IPv4 addresses, numbers of 4 or more digits, and a number straight after `=` or `#` replaced by placeholders. `order 42` and `order 43` stay distinct, but `order_id=42` and `order_id=43` share a bucket. scalo-rs has no equivalent.
+
+`setup(rate_limit_sec=N)` is deprecated: it logs one warning and maps to `ThrottleConfig(enabled=True, burst=1, rate=1 / N)`, one line a signature every N seconds. See [migrations.md](../migrations.md).
+
+`RateLimitFilter` in `scalo.logger.filters` is a fixed window for one call site, which code puts in front of one event itself. It holds back a repeat inside `period_sec` and ends the next line out with `(suppressed N similar)`.
 
 `setup()` builds its sinks with `enqueue=True`, so a log call returns without waiting on a slow disk or network sink. Set `LOG_ENQUEUE=0` for synchronous sinks, which audit logs and pytest fixtures asserting on captured output need.
 
-A record passes the rate limit, then the scrubber, then the emoji conversion and the formatter, and a suppressed record never reaches the scrubber.
+A record passes the throttle once, whatever number of sinks it reaches, then the scrubber, then the emoji conversion and the formatter. A dropped record never reaches the scrubber.
 
 ```mermaid
 flowchart LR
     accTitle: L4 Detail -- Log record path
-    accDescr: A logger call goes to the rate limit filter. A suppressed record is dropped. An allowed record is scrubbed by layers L1, L2 and L3, gets its emoji conversion and format, and is written by the sink.
+    accDescr: A logger call goes to the throttle. A record with no token is dropped. An allowed record is scrubbed by layers L1, L2 and L3, gets its emoji conversion and format, and is written by the sink.
 
     logcall(["logger.info()"])
-    rate{"Rate limit<br/>allows it?"}
+    rate{"Throttle has<br/>a token?"}
     scrub["Scrub<br/>L1, L2, L3"]
     drop(["Dropped"])
     emoji["Emoji and<br/>format"]
@@ -180,6 +185,6 @@ flowchart LR
     class rate decision
 ```
 
-*Figure 1. L4 Detail -- Log record path. The no arrow is a suppressed record.* Up: [scalo docs](../README.md).
+*Figure 1. L4 Detail -- Log record path. The no arrow is a dropped record.* Up: [scalo docs](../README.md).
 
 The sink is stderr, a file, or the GitHub Actions sink in a workflow.

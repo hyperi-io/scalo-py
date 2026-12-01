@@ -1,6 +1,7 @@
 """scalo Logger Module - Re-exports from logger.py for backward compatibility."""
 
 from .logger import (
+    ThrottleConfig,
     _is_ci_environment,
     _is_github_actions,
     debug,
@@ -21,6 +22,7 @@ is_ci_environment = _is_ci_environment
 is_github_actions = _is_github_actions
 
 __all__ = [
+    "ThrottleConfig",
     "debug",
     "emojis_to_text",
     "error",
