@@ -1,19 +1,17 @@
 #  Project:      scalo
-#  File:         test_log_throttle_parity.py
-#  Purpose:      Verify RateLimitFilter behaviour matches scalo-rs's log throttle pattern
+#  File:         test_logger_rate_limit_filter.py
+#  Purpose:      Tests for RateLimitFilter's fixed-window suppression
 #  Language:     Python
 #
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-"""
-Parity tests for log throttle alignment with scalo-rs.
+"""Tests for RateLimitFilter, scalo-py's fixed-window log rate limit.
 
-These tests verify that scalo's RateLimitFilter behaviour matches
-scalo-rs's log throttle implementation per the unified spec.
-
-Rustlib pattern: identical (or normalised) messages within a window are suppressed;
-the next emission after the window appends a "(suppressed N similar)" summary.
+Identical (or normalised) messages within a window are suppressed, and the next
+emission after the window appends a "(suppressed N similar)" summary. scalo-rs
+throttles differently, with a token bucket set by ``LOG_THROTTLE_*``, so these
+tests pin scalo-py's own behaviour, not parity.
 """
 
 import time
@@ -49,7 +47,7 @@ def _make_record(message: str, level_no: int = 20, name: str = "test.logger") ->
 
 
 class TestDeduplicationWithinWindow:
-    """Identical messages within the period are suppressed -- parity with scalo_rs throttle."""
+    """Identical messages within the period are suppressed."""
 
     def test_first_emission_always_passes(self):
         """First occurrence of any message is never throttled."""
@@ -71,7 +69,7 @@ class TestDeduplicationWithinWindow:
         assert all(r is False for r in results[1:])
 
     def test_suppressed_count_increments_for_each_dropped(self):
-        """Suppressed count tracks every dropped message, matching scalo-rs's counter."""
+        """Suppressed count tracks every dropped message."""
         f = RateLimitFilter(period_sec=30)
         msg = "Kafka lag exceeded threshold"
         for _ in range(6):
@@ -81,7 +79,7 @@ class TestDeduplicationWithinWindow:
 
 
 class TestSummaryAppend:
-    """Suppressed count is appended to the next emission -- parity with scalo_rs summary field."""
+    """Suppressed count is appended to the next emission."""
 
     def test_summary_appended_after_window_expires(self, clock):
         """After window expiry, the resumed message includes suppression count."""
@@ -101,7 +99,7 @@ class TestSummaryAppend:
         assert f(resume) is True
         assert "(suppressed 3 similar)" in resume["message"]
 
-    def test_summary_format_matches_scalo_rs(self, clock):
+    def test_summary_format(self, clock):
         """Summary text format: '<original> (suppressed N similar)'."""
         f = RateLimitFilter(period_sec=0.1, summary_enabled=True)
         msg = "Health check failed"
@@ -163,7 +161,7 @@ class TestSummaryAppend:
 
 
 class TestPatternNormalisation:
-    """Variable parts of messages are normalised -- parity with scalo-rs's normalise_numbers."""
+    """Variable parts of messages are normalised when ``normalise_numbers`` is set."""
 
     def test_large_numbers_normalised(self):
         """Messages differing only in large numbers (4+ digits) are treated as identical."""
