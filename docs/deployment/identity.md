@@ -141,4 +141,4 @@ source_commit = "0123456789abcdef0123456789abcdef01234567"
 image_ref     = "ghcr.io/hyperi-io/dfe-loader:v2.7.3"
 ```
 
-`tests/unit/deployment/test_contract_identity_parity.py` diffs `ContractIdentity` output against each section byte for byte, and checks the file has LF line endings. When `SCALO_RS_GOLDEN_PATH` names another copy of the file, it diffs that as well, and skips otherwise. scalo-rs has the `contract_identity` module (`src/deployment/contract_identity.rs`) but no copy of the fixture, so nothing diffs the two implementations' output.
+`tests/unit/deployment/test_contract_identity_parity.py` diffs `ContractIdentity` output against each section byte for byte, and checks the file has LF line endings. The file is scalo-rs's copy, pinned by the `vendor:` block in `.hyperi-ci.yaml`, and scalo-rs's own parity test reads the same bytes, so both implementations are held to one output.
