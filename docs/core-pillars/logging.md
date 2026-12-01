@@ -31,7 +31,9 @@ So a service in a container logs JSON with no configuration, and the same code i
 
 Importing `scalo.logger` installs nothing, so a library that imports scalo never replaces its host's logging. `AUTO_LOGGER_CONFIG=1` runs `setup()` on import instead, without span export, and `NO_LOGGER_CONFIG=1` vetoes that.
 
-Until `setup()` runs, records go to loguru's default stderr sink. Importing scalo rebuilds that sink with `diagnose=False`, because loguru's default prints every local variable of a logged traceback, secrets included. A `LOGURU_DIAGNOSE` you set is left to decide, and an app that removed the sink before importing scalo gets none back. The rebuilt sink has a new id, so remove it with `logger.remove()`, not `logger.remove(0)`.
+Until `setup()` runs, records go to loguru's default stderr sink. The first scalo module to load loguru (`scalo.logger`, `scalo.config`, the tracing modules) rebuilds that sink with `diagnose=False`, because loguru's default prints every local variable of a logged traceback, secrets included. A `LOGURU_DIAGNOSE` you set is left to decide, and an app that removed the sink before importing scalo gets none back. The rebuilt sink has a new id, so remove it with `logger.remove()`, not `logger.remove(0)`.
+
+`import scalo` and `import scalo.logger.scrub` load no loguru, config, dynaconf or CLI module. `scalo` and `scalo.logger` load each name on first use, so `from scalo import create_metrics` loads the metrics module and what it imports, config included. A process that only scrubs text pays for the scrubber and grippo.
 
 ## Fields
 

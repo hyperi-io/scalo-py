@@ -20,6 +20,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 _SECRET = "local-secret-9d2e"
 
 # loguru colours its own sink under CI, and a colour code inside a value would hide it from a substring check.
@@ -82,6 +84,40 @@ class TestDefaultSink:
 
         assert result.returncode == 0, result.stderr
         assert _SECRET in result.stderr
+
+    @pytest.mark.parametrize(
+        ("module", "locals_shown"),
+        [
+            ("scalo.logger.logger", False),
+            ("scalo.config", False),
+            ("scalo.otel_tracing", False),
+            # The scrubber loads no loguru, so loguru's sink is still the app's own to configure.
+            ("scalo.logger.scrub", True),
+        ],
+    )
+    def test_any_scalo_module_that_loads_loguru_turns_diagnose_off(self, tmp_path, module, locals_shown):
+        result = _run(
+            tmp_path,
+            f"""
+            import {module}
+            from loguru import logger
+
+
+            def fail():
+                token = "{_SECRET}"
+                raise RuntimeError("boom " + str(len(token)))
+
+
+            try:
+                fail()
+            except RuntimeError:
+                logger.exception("failed")
+            """,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "RuntimeError: boom 17" in result.stderr
+        assert (_SECRET in result.stderr) is locals_shown
 
     def test_an_app_that_removed_the_sink_gets_none_back(self, tmp_path):
         result = _run(

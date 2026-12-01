@@ -118,9 +118,9 @@ from typing import Any, Literal
 
 from dotenv import load_dotenv as dotenv_load
 from dynaconf import Dynaconf
-from loguru import logger as _loguru_logger
 
 from scalo._env_compat import control_flag, control_var, env_prefix
+from scalo._loguru import logger as _loguru_logger
 from scalo.config.env_layer import EnvLayer
 from scalo.config.env_layer import loader_module as env_loader_module
 from scalo.config.file_layer import FileLayer

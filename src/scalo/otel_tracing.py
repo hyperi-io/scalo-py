@@ -40,12 +40,12 @@ import threading
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
-# loguru directly rather than ``scalo.logger``: this module is imported from
+from scalo._aliases import renamed_key
+
+# scalo._loguru rather than ``scalo.logger``: this module is imported from
 # inside ``logger.setup()``, so importing back through the package would run
 # during its own initialisation. It is the same singleton object either way.
-from loguru import logger
-
-from scalo._aliases import renamed_key
+from scalo._loguru import logger
 
 from .otel_backoff import DEFAULT_ENDPOINTS, append_signal_path, normalise_protocol, signal_env
 

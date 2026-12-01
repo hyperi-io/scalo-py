@@ -6,7 +6,7 @@ What scalo-py does automatically when you import a module or call its entry poin
 
 | Module | Wired at | What's automatic |
 |---|---|---|
-| `config` | Any scalo import (`src/scalo/__init__.py` imports `config`) | Dynaconf cascade construction, YAML file discovery, container detection and the `MountConfig` paths |
+| `config` | `import scalo.config`, or the first read of a name `scalo` takes from it (`scalo.get_environment` and the like). `import scalo` alone builds nothing | Dynaconf cascade construction, YAML file discovery, container detection and the `MountConfig` paths |
 | `.env` layer | `get_config()` or `ServiceApp.cli()` | `./.env` (plus `~/.env` under `DOTENV_CASCADE`) loaded into `os.environ` beneath any variable set before it. Importing scalo reads no `.env` and never writes `os.environ` |
 | `logger` | `logger.setup()`, which `ServiceApp` runs | Sinks installed, JSON/text autodetect (TTY vs not), RFC 3339 timestamps, level from `LOG_LEVEL`, then `logger.level`, then INFO, scrubbing by grippo, with the gitleaks rule set it ships, built on the first record, CI mode autodetect (`CI`, GitHub Actions, GitLab CI, Jenkins, CircleCI, Travis) for ASCII-only output. Importing the module installs nothing beyond turning off loguru's `diagnose` on its default sink |
 | `runtime` | Each `get_runtime_paths(app_name)` call | K8s / Docker / BareMetal detection (7 indicators), directory creation (`ensure_dirs=True`), `CONTAINER_BASE_PATH` env override |
@@ -53,11 +53,11 @@ A service reads no `.env` until it asks for config, and stays out of the load ba
 ```mermaid
 flowchart TB
     accTitle: L4 Detail -- Service lifecycle
-    accDescr: Start up runs in order: import scalo, build the config cascade, load the .env file, set up the logger, then create metrics, health and runtime paths. Then the service connects its downstreams, calls set_ready, serves traffic, receives SIGTERM, and flushes, closes and exits.
+    accDescr: Start up runs in order: import scalo.config, build the config cascade, load the .env file, set up the logger, then create metrics, health and runtime paths. Then the service connects its downstreams, calls set_ready, serves traffic, receives SIGTERM, and flushes, closes and exits.
 
     subgraph s1["1 Start up"]
         direction LR
-        imp["import scalo"] --> cascade["Build cascade"] --> dotenv["Load .env"] --> logsetup["logger.setup()"] --> init["Metrics, health,<br/>runtime paths"]
+        imp["import scalo.config"] --> cascade["Build cascade"] --> dotenv["Load .env"] --> logsetup["logger.setup()"] --> init["Metrics, health,<br/>runtime paths"]
     end
     subgraph s2["2 Run and stop"]
         direction LR
