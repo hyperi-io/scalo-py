@@ -226,6 +226,31 @@ class TestConsumerMetrics:
         assert "offsets_committed_total" in output
 
 
+class TestSecretsMetrics:
+    """SecretsMetrics writes scalo-rs's three unlabelled secrets counters."""
+
+    @pytest.mark.parametrize(
+        ("record", "counted"),
+        [
+            (lambda s: s.record_cache_hit(), "secrets_cache_hits"),
+            (lambda s: s.record_cache_miss(), "secrets_cache_misses"),
+            (lambda s: s.record_fetch(), "secrets_fetch"),
+        ],
+    )
+    def test_each_record_counts_its_own_series(self, mgr: MetricsManager, record, counted):
+        from prometheus_client.parser import text_string_to_metric_families
+
+        from scalo.metrics.groups import SecretsMetrics
+
+        record(SecretsMetrics(mgr))
+        families = {f.name: f for f in text_string_to_metric_families(mgr.metrics_text)}
+        totals = {
+            name: [s.value for s in families[name].samples if s.name.endswith("_total")]
+            for name in ("secrets_cache_hits", "secrets_cache_misses", "secrets_fetch")
+        }
+        assert totals == {name: [1.0 if name == counted else 0.0] for name in totals}
+
+
 class TestSinkMetrics:
     """Test SinkMetrics group -- for apps with a downstream."""
 

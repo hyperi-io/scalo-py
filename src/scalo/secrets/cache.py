@@ -34,6 +34,22 @@ _CACHE_DIR_MODE = 0o700
 _SALT_BYTES = 16
 
 
+def _user_cache_dir() -> Path:
+    """Return the per-user cache directory, by the rule scalo-rs's ``dirs::cache_dir`` follows.
+
+    ``%LOCALAPPDATA%`` on Windows, ``~/Library/Caches`` on macOS, else an absolute
+    ``$XDG_CACHE_HOME``, else ``~/.cache``.
+    """
+    if sys.platform == "win32":
+        return Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches"
+    xdg_cache = os.environ.get("XDG_CACHE_HOME")
+    if xdg_cache and Path(xdg_cache).is_absolute():
+        return Path(xdg_cache)
+    return Path.home() / ".cache"
+
+
 def _is_production() -> bool:
     """Return True when the app environment is ``production`` or ``prod``, matching scalo-rs."""
     # Imported on use: scalo.config.config resolves settings files when it is first imported.
@@ -67,6 +83,7 @@ class DiskCache:
     def __init__(self, config: CacheConfig) -> None:
         self._config = config
         self._directory = self._resolve_directory(config.directory)
+        self._legacy_directory = self._resolve_legacy_directory(config.directory)
         self._salt: bytes | None = None
         # Normalised encryption key bytes (HKDF IKM), or None = plaintext.
         self._enc_key: bytes | None = None
@@ -109,8 +126,9 @@ class DiskCache:
         """Return the 16 random bytes this directory salts its credential digests with.
 
         They live in ``.salt`` (0600) in the cache directory, so every manager sharing the
-        directory derives the same keys. With the disk tier off nothing is written, and the
-        salt is this instance's own.
+        directory derives the same keys. A new directory takes the legacy directory's salt,
+        so the entries still read there keep their keys. With the disk tier off nothing is
+        written, and the salt is this instance's own.
 
         Raises:
             OSError: The salt file cannot be read or created.
@@ -127,7 +145,7 @@ class DiskCache:
             fd = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), _CACHE_FILE_MODE)
             try:
                 with os.fdopen(fd, "wb") as handle:
-                    handle.write(os.urandom(_SALT_BYTES))
+                    handle.write(self._legacy_salt() or os.urandom(_SALT_BYTES))
                     handle.flush()
                     os.fsync(handle.fileno())
                 with suppress(FileExistsError):
@@ -148,8 +166,8 @@ class DiskCache:
     def _resolve_directory(self, directory: str | None) -> Path:
         """Resolve the cache directory, which is never /tmp.
 
-        Priority: explicit arg, SECRETS_CACHE_DIR, $XDG_CACHE_HOME/hs-secrets,
-        %LOCALAPPDATA%/scalo/secrets-cache (Windows), ~/.cache/scalo/secrets-cache.
+        Priority: explicit arg, SECRETS_CACHE_DIR, then ``<user cache dir>/scalo/secrets``,
+        the directory scalo-rs uses.
         """
         if directory:
             return Path(directory)
@@ -158,15 +176,48 @@ class DiskCache:
         if env_dir:
             return Path(env_dir)
 
+        return _user_cache_dir() / "scalo" / "secrets"
+
+    def _resolve_legacy_directory(self, directory: str | None) -> Path | None:
+        """Return the default directory earlier releases used, or None when it is not read.
+
+        It is read beside the current one for one release, so a cache filled before
+        the move still serves. A directory set explicitly or by SECRETS_CACHE_DIR has
+        no legacy twin.
+        """
+        if directory or control_var("SECRETS_CACHE_DIR"):
+            return None
         xdg_cache = os.environ.get("XDG_CACHE_HOME")
         if xdg_cache:
-            return Path(xdg_cache) / "hs-secrets"
+            legacy = Path(xdg_cache) / "hs-secrets"
+        elif sys.platform == "win32":
+            legacy = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "scalo" / "secrets-cache"
+        else:
+            legacy = Path.home() / ".cache" / "scalo" / "secrets-cache"
+        return None if legacy == self._directory else legacy
 
-        if sys.platform == "win32":
-            base = Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
-            return base / "scalo" / "secrets-cache"
+    def _legacy_salt(self) -> bytes | None:
+        """Return the legacy directory's salt, so its entries keep their keys, or None."""
+        if self._legacy_directory is None:
+            return None
+        try:
+            salt = (self._legacy_directory / ".salt").read_bytes()
+        except OSError:
+            return None
+        return salt if len(salt) == _SALT_BYTES else None
 
-        return Path.home() / ".cache" / "scalo" / "secrets-cache"
+    def _paths_for(self, secret_name: str, group: str | None) -> list[Path]:
+        """Return the entry's path in the current directory, then in the legacy one."""
+        path = self._key_to_path(secret_name, group)
+        if self._legacy_directory is None:
+            return [path]
+        return [path, self._legacy_directory / path.name]
+
+    def _directories(self) -> list[Path]:
+        """Return the current directory, then the legacy one when it is read."""
+        if self._legacy_directory is None:
+            return [self._directory]
+        return [self._directory, self._legacy_directory]
 
     @staticmethod
     def _digest(text: str) -> str:
@@ -199,8 +250,8 @@ class DiskCache:
         if not self._disk_enabled:
             return None
 
-        path = self._key_to_path(secret_name, group)
-        if not path.exists():
+        path = next((p for p in self._paths_for(secret_name, group) if p.exists()), None)
+        if path is None:
             return None
 
         try:
@@ -313,15 +364,15 @@ class DiskCache:
         Returns:
             True if deleted, False if not found or error.
         """
-        path = self._key_to_path(secret_name, group)
         try:
-            path.unlink(missing_ok=True)
+            for path in self._paths_for(secret_name, group):
+                path.unlink(missing_ok=True)
             return True
         except Exception:
             return False
 
     def delete_group(self, group: str) -> int:
-        """Delete every entry set in ``group``.
+        """Delete every entry set in ``group``, from the legacy directory as well.
 
         Returns:
             Number of entries deleted.
@@ -329,33 +380,35 @@ class DiskCache:
         Raises:
             OSError: An entry exists and cannot be removed, so it could still be served.
         """
-        if not self._directory.exists():
-            return 0
         count = 0
-        for cache_file in self._directory.glob(f"{self._digest(group)}-*.cache"):
-            cache_file.unlink(missing_ok=True)
-            count += 1
+        for directory in self._directories():
+            if not directory.exists():
+                continue
+            for cache_file in directory.glob(f"{self._digest(group)}-*.cache"):
+                cache_file.unlink(missing_ok=True)
+                count += 1
         return count
 
     def clear(self) -> int:
-        """Clear all cached secrets.
+        """Clear all cached secrets, from the legacy directory as well.
 
-        Raises ``OSError`` if the cache directory cannot be listed
+        Raises ``OSError`` if a cache directory cannot be listed
         (caller gets a real signal). Per-file unlink failures are still
         swallowed (best-effort).
 
         Returns:
             Number of deleted cache entries.
         """
-        if not self._directory.exists():
-            return 0
         count = 0
-        for cache_file in self._directory.glob("*.cache"):
-            try:
-                cache_file.unlink()
-                count += 1
-            except OSError as e:
-                logger.warning("Cache file unlink failed", extra={"path": str(cache_file), "error": str(e)})
+        for directory in self._directories():
+            if not directory.exists():
+                continue
+            for cache_file in directory.glob("*.cache"):
+                try:
+                    cache_file.unlink()
+                    count += 1
+                except OSError as e:
+                    logger.warning("Cache file unlink failed", extra={"path": str(cache_file), "error": str(e)})
         return count
 
 

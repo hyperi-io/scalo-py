@@ -164,6 +164,10 @@ The disk tier writes only when `encryption_key` is set, which seals each entry w
 
 Every manager on a host shares the disk directory, so each entry is keyed by the provider's backend and principal (`cache_identity`: address, namespace, mount, role, region, project or vault, with any credential as a scrypt digest salted from the directory's 0600 `.salt` file) as well as the path and sub-key. An `update` or `delete` through the manager drops the path and its sub-keys from both tiers, and a read that began before it caches nothing. A change made outside the manager is served from cache until `ttl_secs`.
 
+The disk directory is `directory`, else `SECRETS_CACHE_DIR`, else `<user cache dir>/scalo/secrets`, the directory scalo-rs uses: `$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. For one release the cache also reads, and deletes from, the old default (`$XDG_CACHE_HOME/hs-secrets`, else `scalo/secrets-cache` under `~/.cache` or `%LOCALAPPDATA%`), and a new directory takes its `.salt`, so entries written there still serve.
+
+`scalo.metrics.groups.SecretsMetrics` registers `secrets_cache_hits_total`, `secrets_cache_misses_total` and `secrets_fetch_total`, the counters scalo-rs emits. `SecretsManager` does not record them yet.
+
 `"enabled": False` turns off both tiers. Every read goes to the provider, nothing is held in memory or written to disk, there is no stale-grace fallback, and a provider failure raises. Use it where a secret rotates and a stale value is worse than an error.
 
 ```python
