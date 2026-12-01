@@ -23,7 +23,7 @@ class AppMetrics:
     """Mandatory application metrics for any service.
 
     Registers (shown with the optional platform prefix ``{p}_``):
-        {p}_info gauge (labels: version, commit, app)
+        {p}_info gauge (labels: version, commit)
         {p}_start_time_seconds gauge
         {p}_records_received_total counter
         {p}_records_processed_total counter
@@ -36,7 +36,8 @@ class AppMetrics:
 
     ``{p}`` is the MetricsManager's ``metric_prefix`` -- bare ("") by default,
     so names are unprefixed unless an app calls ``set_metric_prefix("myapp")``
-    (-> ``myapp_info`` ...). App identity is also carried in the ``app`` label.
+    (-> ``myapp_info`` ...). The app is told apart by its scrape labels
+    (``job``, ``pod``), as scalo-rs's ``info`` is.
     """
 
     def __init__(self, mgr: MetricsManager, version: str, commit: str) -> None:
@@ -47,11 +48,9 @@ class AppMetrics:
             version: Application version string
             commit: Git commit hash
         """
-        app_name = mgr.app_name
-
         # Identity
-        self._info: Any = mgr.gauge("info", "Service identity and version", labels=["version", "commit", "app"])
-        self._info.labels(version=version, commit=commit, app=app_name).set(1)
+        self._info: Any = mgr.gauge("info", "Service identity and version", labels=["version", "commit"])
+        self._info.labels(version=version, commit=commit).set(1)
 
         self._start_time: Any = mgr.gauge("start_time_seconds", "Unix timestamp of process start")
         self._start_time.set(time.time())
