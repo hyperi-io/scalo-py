@@ -22,6 +22,46 @@ logger = logging.getLogger("scalo.version_check")
 # HTTP timeout (seconds) -- short, we don't want to delay anything
 DEFAULT_TIMEOUT = 5.0
 
+# Python's platform names, keyed lowercase, mapped to Rust's std::env::consts values.
+_OS_NAMES = {"darwin": "macos"}
+_ARCH_NAMES = {
+    "amd64": "x86_64",
+    "x64": "x86_64",
+    "arm64": "aarch64",
+    "i386": "x86",
+    "i486": "x86",
+    "i586": "x86",
+    "i686": "x86",
+    "ppc64le": "powerpc64",
+    "ppc64": "powerpc64",
+}
+
+
+def _payload_os(system: str) -> str:
+    """Return the ``os`` the version check sends for a ``platform.system()`` value.
+
+    Args:
+        system: What ``platform.system()`` returned, e.g. ``Darwin``.
+
+    Returns:
+        The lowercase name scalo-rs sends, e.g. ``linux``, ``macos``, ``windows``.
+    """
+    name = system.strip().lower()
+    return _OS_NAMES.get(name, name)
+
+
+def _payload_arch(machine: str) -> str:
+    """Return the ``arch`` the version check sends for a ``platform.machine()`` value.
+
+    Args:
+        machine: What ``platform.machine()`` returned, e.g. ``AMD64`` or ``arm64``.
+
+    Returns:
+        The name scalo-rs sends, e.g. ``x86_64`` or ``aarch64``.
+    """
+    name = machine.strip().lower()
+    return _ARCH_NAMES.get(name, name)
+
 
 def _setting(key: str, default):
     """Read ``version_check.<key>`` from the config cascade (None-safe)."""
@@ -203,8 +243,8 @@ def _do_http_check(config: VersionCheckConfig) -> VersionCheckResponse:
     payload = {
         "product": config.product,
         "current_version": config.current_version,
-        "os": platform.system(),
-        "arch": platform.machine(),
+        "os": _payload_os(platform.system()),
+        "arch": _payload_arch(platform.machine()),
     }
     if config.send_instance_id:
         payload["instance_id"] = resolve_instance_id(config)
