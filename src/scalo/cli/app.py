@@ -138,11 +138,12 @@ class CommonArgs:
         """
         if self.config:
             return self.config
+        from scalo._env_compat import env_var
         from scalo.config.config import _set_by_dotenv
 
         names = [f"{env_prefix}_CONFIG"] if env_prefix else []
         for name in [*names, "CLI_CONFIG"]:
-            value = os.environ.get(name, "").strip()
+            value = (env_var(name) or "").strip()
             if value and not _set_by_dotenv(name):
                 return value
         return None

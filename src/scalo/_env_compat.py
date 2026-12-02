@@ -24,12 +24,38 @@ There is no legacy/deprecated alias handling: consumers migrating onto scalo
 set their prefix (or use bare names) directly.
 """
 
-from __future__ import annotations
-
+import logging
 import os
 
 # Programmatic prefix override (None = resolve from env / bare).
 _prefix_override: str | None = None
+
+_log = logging.getLogger(__name__)
+_warned_not_utf8: set[str] = set()
+
+
+def is_utf8(name: str, value: str) -> bool:
+    """Return whether env var ``name``'s ``value`` is UTF-8 text, warning once per name when it isn't.
+
+    Python hands a non-UTF-8 byte over as a lone surrogate (surrogateescape).
+    The warning names the variable and never logs its value.
+    """
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        if name not in _warned_not_utf8:
+            _warned_not_utf8.add(name)
+            _log.warning("environment variable %s is not UTF-8, so it is ignored", name)
+        return False
+    return True
+
+
+def env_var(name: str, default: str | None = None) -> str | None:
+    """Return env var ``name``, or ``default`` when it is unset or not UTF-8, as scalo-rs reads one."""
+    value = os.environ.get(name)
+    if value is None or not is_utf8(name, value):
+        return default
+    return value
 
 
 def set_env_prefix(prefix: str) -> None:
@@ -45,7 +71,7 @@ def env_prefix() -> str:
     """
     if _prefix_override is not None:
         return _prefix_override
-    bare = os.environ.get("ENV_PREFIX")
+    bare = env_var("ENV_PREFIX")
     if bare is not None:
         return bare.rstrip("_")
     return ""
@@ -60,9 +86,9 @@ def control_var(suffix: str, *, default: str | None = None) -> str | None:
     """Read a scalo control/config variable.
 
     Resolves ``<PREFIX>_<suffix>`` (bare ``<suffix>`` when no prefix is set),
-    else ``default``.
+    else ``default``. A value that is not UTF-8 reads as unset.
     """
-    return os.environ.get(_standard_name(suffix), default)
+    return env_var(_standard_name(suffix), default)
 
 
 def control_flag(suffix: str, *, default: bool = False) -> bool:

@@ -86,6 +86,8 @@ A double underscore after the prefix reads the same, so `MYAPP__DATABASE__HOST` 
 
 The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result.
 
+A var whose value isn't UTF-8 reads as unset, as in scalo-rs, with one warning naming it and never its value. The same holds for scalo's control vars, `<PREFIX>_CONFIG` and `CLI_CONFIG`, and an `env:` secret.
+
 ## Multi-file discovery
 
 For each YAML layer (`defaults`, `settings`, `settings.{env}`), scalo-py searches these directories in order:

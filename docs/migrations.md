@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- An env value that isn't UTF-8 reads as unset (BEHAVIOUR CHANGE)
+
+The config cascade, scalo's control vars, `<PREFIX>_CONFIG` and `CLI_CONFIG`, and an `env:` secret skip a variable whose value isn't UTF-8, and log one warning naming it, as scalo-rs does. The value used to come through holding lone surrogates, which raised wherever it was encoded. See [core-pillars/config.md](core-pillars/config.md).
+
+**Consumer adjustment** -- set the variable as UTF-8.
+
 ## Next release -- Two metric names exposed as one raise (BEHAVIOUR CHANGE)
 
 The Prometheus backend raises `ValueError` when a new metric writes a series name an earlier metric writes, such as `queue.depth` after `queue_depth`, the gauge `queue_depth_total` after the counter `queue.depth`, or `http.requests`, which the built-in HTTP group holds. Both used to write one series. See [core-pillars/metrics.md](core-pillars/metrics.md#names-and-label-text).

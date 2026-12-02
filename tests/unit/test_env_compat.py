@@ -5,7 +5,9 @@ gain a single app-supplied prefix (``DFE`` -> ``DFE_DEBUG``). There is no
 legacy ``HYPERI_*`` fallback.
 """
 
-from __future__ import annotations
+import logging
+import os
+import sys
 
 import pytest
 
@@ -81,3 +83,38 @@ def test_set_control_var_bare_and_prefixed(monkeypatch):
     set_env_prefix("DFE")
     set_control_var("DEBUG", "2")
     assert control_var("DEBUG") == "2"
+
+
+# The byte 0xE4 of a Latin-1 env value, as Python hands it over (surrogateescape).
+_NOT_UTF8 = "p\udce4ss"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows env values are UTF-16 text")
+def test_a_value_that_is_not_utf8_reads_as_unset_on_every_reader(monkeypatch, caplog):
+    from scalo.cli.app import CommonArgs
+    from scalo.config.env_layer import EnvLayer
+    from scalo.secrets.exceptions import MissingEnvVarError
+    from scalo.secrets.resolver import resolve_sync
+
+    monkeypatch.setattr(ec, "_warned_not_utf8", set())
+    for name in ("NONUTF_KNOB", "NONUTF_SECRET", "APP_CONFIG", "APP_NONUTF_KEY", "NONUTF_MAPPED"):
+        monkeypatch.setenv(name, _NOT_UTF8)
+    monkeypatch.setenv("APP_GOOD", "ok")
+    monkeypatch.delenv("CLI_CONFIG", raising=False)
+
+    with caplog.at_level(logging.WARNING, logger="scalo._env_compat"):
+        assert control_var("NONUTF_KNOB", default="d") == "d"
+        assert control_var("NONUTF_KNOB") is None
+        with pytest.raises(MissingEnvVarError):
+            resolve_sync("env:NONUTF_SECRET")
+        assert CommonArgs().config_path("APP") is None
+        layer = EnvLayer(prefix="APP", env_map={"NONUTF_MAPPED": "a.b"})
+        environ = {name: os.environ[name] for name in ("APP_NONUTF_KEY", "APP_GOOD", "NONUTF_MAPPED")}
+        assert layer.items(environ) == {"GOOD": "ok"}
+
+    warned = [record.getMessage() for record in caplog.records]
+    assert warned == [
+        f"environment variable {name} is not UTF-8, so it is ignored"
+        for name in ("NONUTF_KNOB", "NONUTF_SECRET", "APP_CONFIG", "APP_NONUTF_KEY", "NONUTF_MAPPED")
+    ]
+    assert not any("\udce4" in message or "pss" in message for message in warned)
