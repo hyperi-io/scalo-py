@@ -549,6 +549,9 @@ class DirectoryConfigStore:
         except yaml.YAMLError as e:
             logger.warning(f"Failed to parse YAML {path}: {e}")
             return None
+        except UnicodeDecodeError as e:
+            logger.warning(f"YAML file is not UTF-8: {path}: {e}")
+            return None
         except OSError as e:
             logger.warning(f"Failed to read {path}: {e}")
             return None
