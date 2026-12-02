@@ -251,7 +251,7 @@ def test_zero_retries_sends_once():
     assert len(calls) == 1
 
 
-def _status_error(status: int, retry_after: str | None = None) -> httpx.HTTPStatusError:
+def _status_error(status: int, retry_after: str | bytes | None = None) -> httpx.HTTPStatusError:
     request = httpx.Request("GET", "https://example.com/")
     headers = {"Retry-After": retry_after} if retry_after is not None else {}
     response = httpx.Response(status, headers=headers, request=request)
@@ -267,14 +267,17 @@ def _status_error(status: int, retry_after: str | None = None) -> httpx.HTTPStat
         pytest.param("Thu, 01 Jan 1970 00:00:00 GMT", 0.0, id="date-in-the-past"),
         pytest.param("Thu, 01 Jan 1970 00:00:00 -0000", 0.0, id="date-with-no-zone"),
         pytest.param("Thu, 01 Jan 2099 00:00:00", 30.0, id="naive-future-date-capped"),
-        pytest.param("soon", 0.1, id="unreadable-falls-back"),
+        pytest.param("soon", None, id="unreadable-falls-back"),
+        # httpx reads header bytes as latin-1, where 0xB2 and 0xB9 are superscript two and one.
+        pytest.param(b"\xb2", None, id="superscript-digit-falls-back"),
+        pytest.param(b"1\xb9", None, id="trailing-superscript-falls-back"),
     ],
 )
 def test_backoff_takes_retry_after_capped(retry_after, expected):
     from scalo.http.client import _backoff
 
     wait = _backoff(True, 0.1, 30.0)(_status_error(429, retry_after))
-    if retry_after == "soon":
+    if expected is None:
         assert 0.08 <= wait <= 0.12
     else:
         assert wait == expected
