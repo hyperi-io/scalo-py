@@ -8,7 +8,7 @@
 | Meta | [![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0) |
 <!-- BADGES:END -->
 
-The runtime layer for Python control-plane services: config, logging, metrics, health, secrets and a service CLI.
+Python services from config file to container image. scalo generates the Dockerfile and deployment contract, and services get redacted logs, metrics, health probes, secrets and a service CLI built in.
 
 It comes wired together, and follows the same config and logging conventions as scalo-rs, its Rust sister library.
 
