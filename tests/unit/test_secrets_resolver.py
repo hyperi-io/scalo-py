@@ -100,12 +100,13 @@ def test_env_specs(monkeypatch, env, spec, expected):
     [
         (b"mounted-secret", "mounted-secret", None),
         (b"line\n", "line\n", None),
+        (b"\xef\xbb\xbfmounted-secret", "mounted-secret", None),
         (b"", FileCredentialError, "file is empty"),
         (b"\xff\xfe", FileCredentialError, "not valid UTF-8"),
         (None, FileCredentialError, "not found"),
         ("dir", FileCredentialError, "failed to read"),
     ],
-    ids=["contents", "kept as written", "zero bytes", "not utf-8", "missing", "a directory"],
+    ids=["contents", "kept as written", "byte-order mark dropped", "zero bytes", "not utf-8", "missing", "a directory"],
 )
 def test_file_specs(tmp_path, content, expected, message):
     path = tmp_path / "token"
