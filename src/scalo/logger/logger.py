@@ -32,6 +32,7 @@ import inspect
 import json
 import logging
 import os
+import secrets
 import sys
 import traceback
 from collections.abc import Callable, Generator, Mapping
@@ -42,6 +43,7 @@ from typing import Any
 
 from scalo._env_compat import control_flag, control_var
 from scalo._loguru import logger as _logger
+from scalo._text import control_escapes
 from scalo.logger.filters import (
     RateLimitFilter,
     ThrottleConfig,
@@ -279,16 +281,18 @@ class _Fields(dict):
 
     Attributes:
         exception_text: The record's traceback, formatted and scrubbed; empty when none was logged.
+        message: The scrubbed message before text escaping, which the JSON line writes.
         scrubbed_by: Identity of the scrubber that produced it, so a second sink skips the work.
         spans: The :func:`span` blocks open where the record was logged, outermost first, as
             (name, scrubbed fields) pairs.
     """
 
-    __slots__ = ("exception_text", "scrubbed_by", "spans")
+    __slots__ = ("exception_text", "message", "scrubbed_by", "spans")
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self.exception_text = ""
+        self.message: str | None = None
         self.scrubbed_by = 0
         self.spans: tuple[tuple[str, Any], ...] = ()
 
@@ -309,6 +313,9 @@ _FIELD_SCRUB_BUDGET = 64
 
 # JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
 _LINE_BREAK_ESCAPES = str.maketrans({code: f"\\u{code:04x}" for code in (*range(0x80, 0xA0), 0x2028, 0x2029)})
+
+# A text line's message keeps tab, but any other control or line separator would forge a line or a terminal escape.
+_TEXT_ESCAPES = control_escapes(keep="\t")
 
 
 def _scrub_strings(value, scrub: Callable[[str], str]):
@@ -365,7 +372,8 @@ def _json_line(record, root: Mapping[str, str]) -> str:
     tests/fixtures/json_log_line_parity.json pins it against scalo-rs.
     """
     extra = record["extra"]
-    fields = {"message": record["message"]}
+    message = getattr(extra, "message", None)
+    fields = {"message": record["message"] if message is None else message}
     fields.update((key, value) for key, value in extra.items() if key != "message")
     exception_text = getattr(extra, "exception_text", "")
     if exception_text:
@@ -576,6 +584,8 @@ def _add_emoji_to_record(
             record["message"] = f"<message not logged: {type(exc).__name__} while scrubbing it>"
 
         fields = _Fields()
+        fields.message = record["message"]
+        record["message"] = record["message"].translate(_TEXT_ESCAPES)
         if record["exception"] is not None:
             fields.exception_text = _scrubbed_traceback(record["exception"], level_name)
         try:
@@ -632,31 +642,41 @@ def _github_actions_sink(message):
     - WARNING -> ::warning::
     - ERROR/CRITICAL -> ::error::
 
+    A command's data and properties are percent-encoded, so a traceback stays
+    one command. Plain output holding a line the runner would read as a
+    command is wrapped in ``::stop-commands::``.
+
     See: https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/workflow-commands-for-github-actions
     """
     record = message.record
     level = record["level"].name
     text = str(message).strip()
+    data = _command_value(text)
 
-    # Map log levels to GitHub Actions commands
     if level == "DEBUG":
-        print(f"::debug::{text}", file=sys.stderr)
+        print(f"::debug::{data}", file=sys.stderr)
     elif level == "WARNING":
-        print(f"::warning::{text}", file=sys.stderr)
+        print(f"::warning::{data}", file=sys.stderr)
     elif level in ("ERROR", "CRITICAL"):
-        # Include file/line info if available for annotations
-        file_info = ""
+        properties = ""
         if record.get("file"):
-            file_info = f"file={record['file'].path}"
+            properties = f" file={_command_value(record['file'].path, property_value=True)}"
             if record.get("line"):
-                file_info += f",line={record['line']}"
-        if file_info:
-            print(f"::error {file_info}::{text}", file=sys.stderr)
-        else:
-            print(f"::error::{text}", file=sys.stderr)
+                properties += f",line={record['line']}"
+        print(f"::error{properties}::{data}", file=sys.stderr)
+    elif any(line.strip().startswith("::") for line in text.splitlines()):
+        token = secrets.token_hex(16)
+        print(f"::stop-commands::{token}\n{text}\n::{token}::", file=sys.stderr)
     else:
-        # INFO, SUCCESS, TRACE - plain output
         print(text, file=sys.stderr)
+
+
+def _command_value(text: str, *, property_value: bool = False) -> str:
+    """Percent-encode ``text`` as GitHub Actions encodes a workflow command's data, or a property value."""
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if property_value:
+        text = text.replace(":", "%3A").replace(",", "%2C")
+    return text
 
 
 def _get_log_format(
@@ -1106,7 +1126,7 @@ def setup(
     # Add console handler
     if config.get("console", True):
         if resolved_format == "json":
-            # One JSON object per line, scalo-rs's layout; emojis become ASCII tokens for the aggregator.
+            # One JSON object per line, scalo-rs's layout.
             root = {"service": service_name, "version": service_version}
             root = {key: value for key, value in root.items() if value is not None} | _pod_fields()
             logger.add(
