@@ -532,6 +532,19 @@ def test_intercept_stdlib_reads_on_and_off_words(logging_settings, value, expect
     assert config_module.get_logging_config()["intercept_stdlib"] is expected
 
 
+def test_the_file_sink_writes_a_record_holding_a_lone_surrogate(logging_settings, tmp_path, monkeypatch):
+    log_file = tmp_path / "app.log"
+    logging_settings.set("logging.file", str(log_file))
+    monkeypatch.setenv("LOG_ENQUEUE", "0")
+    setup(otel_tracing=False, log_format="text")
+    try:
+        logger.info("tenant a\udc80 b", tenant="c\ud800")
+    finally:
+        logger.remove()
+
+    assert "tenant a\\udc80 b" in log_file.read_text("utf-8")
+
+
 def test_an_unrecognised_intercept_stdlib_value_keeps_the_bridge_on_and_says_so(logging_settings):
     logging_settings.set("logging.intercept_stdlib", "enabled")
 

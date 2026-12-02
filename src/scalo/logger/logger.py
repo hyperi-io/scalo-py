@@ -1219,6 +1219,8 @@ def setup(
             rotation="10 MB",
             retention="7 days",
             encoding="utf-8",
+            # A lone surrogate is written as `\udc80`, where strict encoding dropped the record.
+            errors="backslashreplace",
             diagnose=False,  # see note above: diagnose values bypass scrub
             enqueue=enqueue,
             filter=_add_emoji_to_record(
