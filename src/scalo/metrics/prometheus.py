@@ -148,10 +148,33 @@ try:
         Info,
         generate_latest,
     )
+    from prometheus_client.openmetrics.exposition import UNDERSCORES, escape_metric_name
 
     PROMETHEUS_AVAILABLE = True
 except ImportError:
     PROMETHEUS_AVAILABLE = False
+
+
+def _utf8(text: str) -> str:
+    r"""Return ``text`` with each lone surrogate written as its ``\udcXX`` escape, so two values stay two series."""
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+class _Utf8Samples:
+    """A collector reading ``registry`` with label values and help text made encodable as UTF-8."""
+
+    def __init__(self, registry: Any) -> None:
+        self._registry = registry
+
+    def collect(self):
+        """Yield the registry's metric families with lone surrogates replaced."""
+        for family in self._registry.collect():
+            family.documentation = _utf8(family.documentation)
+            family.samples = [
+                sample._replace(labels={key: _utf8(value) for key, value in sample.labels.items()})
+                for sample in family.samples
+            ]
+            yield family
 
 
 class ProcessMetrics:
@@ -768,6 +791,10 @@ class PrometheusMetrics:
 
         try:
             return generate_latest(self.registry)
+        except UnicodeEncodeError:
+            # A label value holding a lone surrogate would otherwise fail every scrape from here on.
+            logger.warning("A metric label holds text that is not UTF-8, written with \\u escapes")
+            return generate_latest(_Utf8Samples(self.registry))
         except Exception as e:
             logger.error(f"Failed to generate metrics: {e}")
             return f"# Error generating metrics: {e}\n".encode()
@@ -785,6 +812,26 @@ class PrometheusMetrics:
         return CONTENT_TYPE_LATEST if PROMETHEUS_AVAILABLE else "text/plain"
 
     # Custom metrics API
+
+    def _claim(self, name: str, metric: Any) -> None:
+        """Keep ``metric`` registered only when no series name it writes is another collector's.
+
+        A counter also writes ``_total`` and ``_created``, a histogram ``_bucket``, ``_count``
+        and ``_sum``, and every name is escaped on the way out, so ``queue.depth`` and
+        ``queue_depth_total`` can meet. The built-in process and container groups count too.
+
+        Raises:
+            ValueError: Another collector writes one of the same series names.
+        """
+        # prometheus_client keeps each collector's series names here and nowhere public.
+        names: dict[Any, list[str]] = self.registry._collector_to_names
+        mine = {escape_metric_name(series, UNDERSCORES) for series in names.get(metric, [name])}
+        for other, series_names in names.items():
+            clash = mine & {escape_metric_name(series, UNDERSCORES) for series in series_names}
+            if other is not metric and clash:
+                self.registry.unregister(metric)
+                exposed = sorted(clash)[0]
+                raise ValueError(f"metric {name!r} is exposed as {exposed!r}, as {series_names[0]!r} already is")
 
     def counter(self, name: str, description: str, labels: list[str] | None = None) -> Any:
         """Create or get a Counter metric.
@@ -820,6 +867,7 @@ class PrometheusMetrics:
             labelnames=labels or [],
             registry=self.registry,
         )
+        self._claim(name, metric)
         self._custom_metrics[name] = metric
         logger.debug(f"Created counter metric: {name}")
         return metric
@@ -855,6 +903,7 @@ class PrometheusMetrics:
             labelnames=labels or [],
             registry=self.registry,
         )
+        self._claim(name, metric)
         self._custom_metrics[name] = metric
         logger.debug(f"Created gauge metric: {name}")
         return metric
@@ -904,6 +953,7 @@ class PrometheusMetrics:
             metric = Histogram(name, description, labelnames=labels or [], registry=self.registry)
         else:
             metric = Histogram(name, description, labelnames=labels or [], registry=self.registry, buckets=buckets)
+        self._claim(name, metric)
         self._custom_metrics[name] = metric
         logger.debug(f"Created histogram metric: {name}")
         return metric
@@ -942,6 +992,7 @@ class PrometheusMetrics:
             labelnames=labels or [],
             registry=self.registry,
         )
+        self._claim(name, metric)
         self._custom_metrics[name] = metric
         logger.debug(f"Created summary metric: {name}")
         return metric
@@ -977,6 +1028,7 @@ class PrometheusMetrics:
             description,
             registry=self.registry,
         )
+        self._claim(name, metric)
         self._custom_metrics[name] = metric
         logger.debug(f"Created info metric: {name}")
         return metric
