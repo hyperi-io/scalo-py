@@ -84,7 +84,7 @@ A `Name(...)` value, as a Rust `Debug` dump or a Python repr writes one, is mask
 
 These rules are checked against scalo-rs's credential-masking corpus, copied as `tests/fixtures/patterns/credential_masking_parity.json`.
 
-`SensitiveDataFilter` in `scalo.logger.filters` is a stdlib `logging.Filter` that masks a record's message and arguments the same way. Add custom fields for every masking path with `SensitiveDataFilter.add_sensitive_fields({"employee_id", "ssn"})`.
+`SensitiveDataFilter` in `scalo.logger.filters` is a stdlib `logging.Filter` that masks a record's message and arguments the same way. Add custom fields for every masking path with `SensitiveDataFilter.add_sensitive_fields({"employee_id", "ssn"})`. Names lower-case by ASCII rules, as in scalo-rs. A name with no ASCII letter or digit raises `ValueError`, because grippo would match it to nothing.
 
 ## Layer 3 email addresses
 

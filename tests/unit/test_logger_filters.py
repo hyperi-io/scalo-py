@@ -9,7 +9,7 @@ import logging
 
 import pytest
 
-from scalo.logger.filters import SENSITIVE_FIELDS, SensitiveDataFilter
+from scalo.logger.filters import SENSITIVE_FIELDS, SensitiveDataFilter, is_credential_name
 
 MASK_VALUE = "[CREDENTIAL_FIELD_REDACTED]"
 
@@ -289,6 +289,34 @@ class TestSensitiveDataFilter:
         # Clean up
         SensitiveDataFilter._custom_fields.discard("employee_id")
         SensitiveDataFilter._generation += 1
+
+    @pytest.mark.parametrize(
+        "names",
+        [
+            ["\u043f\u0430\u0440\u043e\u043b\u044c"],  # Cyrillic, matched to nothing by grippo
+            ["\u5bc6\u7801"],  # CJK
+            ["\uff3f\uff3f"],  # fullwidth underscores
+            ["geheim", "\u043a\u043b\u044e\u0447"],  # one bad name holds back the whole call
+        ],
+    )
+    def test_custom_sensitive_fields_refuse_a_name_grippo_cannot_match(self, names):
+        generation = SensitiveDataFilter._generation
+        before = set(SensitiveDataFilter._custom_fields)
+
+        with pytest.raises(ValueError, match="no ASCII letter or digit"):
+            SensitiveDataFilter.add_sensitive_fields(names)
+        with pytest.raises(ValueError, match="no ASCII letter or digit"):
+            SensitiveDataFilter(extra_fields=names)
+        with pytest.raises(ValueError, match="no ASCII letter or digit"):
+            is_credential_name("id", extra=names)
+
+        assert SensitiveDataFilter._custom_fields == before
+        assert SensitiveDataFilter._generation == generation
+        assert not is_credential_name("id")
+
+    def test_a_custom_name_with_an_ascii_letter_is_taken_and_lower_cased_by_ascii_rules(self):
+        assert SensitiveDataFilter(extra_fields=["Pa\xdfWort"])._instance_fields == {"pa\xdfwort"}
+        assert is_credential_name("pa\xdfwort", extra=["PA\xdfWORT"])
 
     def test_custom_sensitive_fields_instance_level(self):
         """Test adding custom sensitive fields at instance level."""

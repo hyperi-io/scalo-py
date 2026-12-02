@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- A custom credential name with no ASCII letter or digit raises (BEHAVIOUR CHANGE)
+
+`SensitiveDataFilter.add_sensitive_fields`, `SensitiveDataFilter(extra_fields=)` and `is_credential_name(extra=)` raise `ValueError` for a name with no ASCII letter or digit, and add none of the call's names. grippo matched such a name to nothing, so the value it named was logged whole. Names lower-case by ASCII rules, so a dotted capital I no longer becomes `i` plus U+0307, which grippo read as `id`. Both match scalo-rs. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
+
+**Consumer adjustment** -- give the field name an ASCII letter or digit, or mask the field another way until grippo matches Unicode names.
+
 ## Next release -- Text log lines escape control characters, and JSON keeps emoji (BEHAVIOUR CHANGE)
 
 A text, CI or file line prints a newline in the message as `\n`, a CR as `\r`, and any other control but tab, U+2028 and U+2029 as `\uXXXX`, so one record is one line. The GitHub Actions sink percent-encodes a command's text, so a traceback is one annotation. The JSON line writes emoji as logged, where it wrote ASCII tokens such as `[WARN]`. See [core-pillars/logging.md](core-pillars/logging.md#fields).
