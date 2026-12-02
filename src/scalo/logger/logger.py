@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from scalo._env_compat import control_flag, control_var
+from scalo._grippo import panics_as_errors
 from scalo._loguru import logger as _logger
 from scalo._text import control_escapes
 from scalo.logger.filters import (
@@ -444,9 +445,10 @@ def _otel_span(name: str, fields: Mapping[str, Any]) -> contextlib.AbstractConte
         from opentelemetry import trace
     except ImportError:
         return contextlib.nullcontext()
-    masked, _report = credential_scrubber(credential_terms(), ("field",)).scrub_value(
-        dict(fields), default=str, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
-    )
+    with panics_as_errors():
+        masked, _report = credential_scrubber(credential_terms(), ("field",)).scrub_value(
+            dict(fields), default=str, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
+        )
     attributes = {
         key: value if isinstance(value, str | bool | int | float) else json.dumps(value, default=str)
         for key, value in (masked if isinstance(masked, dict) else {}).items()
@@ -532,10 +534,11 @@ def _add_emoji_to_record(
             return scrubber.scrub_value(
                 extra, names_only=names_only, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
             )
-        names = credential_scrubber(credential_terms(), ("field",))
-        fields, _report = names.scrub_value(
-            extra, default=str, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
-        )
+        with panics_as_errors():
+            names = credential_scrubber(credential_terms(), ("field",))
+            fields, _report = names.scrub_value(
+                extra, default=str, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
+            )
         return fields if names_only else _scrub_strings(fields, scrubber.scrub)
 
     def _scrub_exception_chain(exc: BaseException | None, level_name: str) -> None:

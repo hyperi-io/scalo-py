@@ -75,7 +75,8 @@ def _rules_unknown(ids: frozenset[str]) -> list[str]:
     unknown = []
     for rule in sorted(ids):
         try:
-            grippo.Scrubber(layers=["secret"], only_rules=[rule])
+            with panics_as_errors():
+                grippo.Scrubber(layers=["secret"], only_rules=[rule])
         except ValueError:
             unknown.append(rule)
     return unknown
@@ -173,7 +174,8 @@ class LayeredScrubber:
                 built = self._built
                 if built is None or built[0] != generation:
                     terms = credential_terms()
-                    full = grippo.Scrubber(credential_terms=sorted(terms), **self._options())
+                    with panics_as_errors():
+                        full = grippo.Scrubber(credential_terms=sorted(terms), **self._options())
                     built = (generation, full, credential_scrubber(terms, ("field",)))
                     self._built = built
                     self._built_once(full)

@@ -102,8 +102,12 @@ def credential_scrubber(terms: frozenset[str], layers: tuple[str, ...] = _CREDEN
 
     Returns:
         A scrubber running those layers alone.
+
+    Raises:
+        GrippoPanic: grippo panicked building it.
     """
-    return grippo.Scrubber(layers=layers, credential_terms=sorted(terms))
+    with panics_as_errors():
+        return grippo.Scrubber(layers=layers, credential_terms=sorted(terms))
 
 
 class SensitiveDataFilter(logging.Filter):
