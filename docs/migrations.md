@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- A `file:` credential drops a leading byte-order mark (BEHAVIOUR CHANGE)
+
+`resolve("file:<path>")` drops a UTF-8 byte-order mark at the start of the file, as scalo-rs does. A token saved by a Windows editor used to carry it into the credential, so the server refused it.
+
+**Consumer adjustment** -- none.
+
 ## Next release -- An env value that isn't UTF-8 reads as unset (BEHAVIOUR CHANGE)
 
 The config cascade, scalo's control vars, `<PREFIX>_CONFIG` and `CLI_CONFIG`, and an `env:` secret skip a variable whose value isn't UTF-8, and log one warning naming it, as scalo-rs does. The value used to come through holding lone surrogates, which raised wherever it was encoded. See [core-pillars/config.md](core-pillars/config.md).

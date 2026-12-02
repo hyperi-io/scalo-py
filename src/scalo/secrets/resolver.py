@@ -171,7 +171,8 @@ def _resolve_file(path: str) -> str:
         raise FileCredentialError(path, "file is empty, which is a mount or rotation failure rather than a credential")
     text = _text(value, lambda reason: FileCredentialError(path, f"file secret not valid UTF-8: {reason}"))
     logger.debug("Resolved file credential", extra={"path": path})
-    return text
+    # A Windows editor saves a leading byte-order mark, which no credential holds.
+    return text.removeprefix("\ufeff")
 
 
 def _resolve_vault(path: str, key: str) -> str:
