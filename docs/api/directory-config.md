@@ -90,7 +90,7 @@ Read-only stores raise `PermissionError` on writes. Writability is auto-detected
 
 ## Git awareness
 
-If the directory is inside a git repo, writes auto-commit through `dulwich`. Commit messages default to `config: set <table>.<key>` and `config: delete <table>.<key>`, and `message=...` overrides one per call. The `author` argument follows the standard `"Name <email>"` format.
+If the directory is a git repo's root (it holds `.git`), writes auto-commit through `dulwich`. A repo above the directory is never used, as in scalo-rs. Commit messages default to `config: set <table>.<key>` and `config: delete <table>.<key>`, and `message=...` overrides one per call. The `author` argument follows the standard `"Name <email>"` format.
 
 ```python
 store = DirectoryConfigStore(
@@ -108,7 +108,7 @@ store.switch_branch("experiments/new-rules", create=True)
 
 | Property | Meaning |
 |----------|---------|
-| `store.is_git` | Whether the directory is inside a git repo. |
+| `store.is_git` | Whether the directory is a git repo's root. |
 | `store.current_branch` | Current branch name (None for detached HEAD or non-repo). |
 
 ## Hot-reload via background polling
