@@ -38,6 +38,7 @@ _PARSE_ERRORS = (tomllib.TOMLDecodeError, json.JSONDecodeError, YAMLError, YAMLF
 
 _log = logging.getLogger(__name__)
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+_MERGE_MARKS = ("dynaconf_merge", "dynaconf_merge_unique")
 # Each pair of spellings warns once a process, however often the cascade reloads.
 _warned_folds: set[tuple[str, str]] = set()
 
@@ -86,7 +87,9 @@ def overlay(base: Any, top: Any) -> Any:
     matches it, and keeping ``base``'s spelling. Any other value replaces the one
     beneath it, a list included.
     Dynaconf's ``@del``, ``@merge``, ``@insert`` and ``@reset`` tokens act on the value
-    beneath them, as Dynaconf applies them.
+    beneath them, as Dynaconf applies them. So do its ``dynaconf_merge`` and
+    ``dynaconf_merge_unique`` marks: as a list's entry they append the list to the one
+    beneath, and as a mapping's key set to false they replace the mapping beneath.
     """
     if getattr(top, "_dynaconf_reset", False):
         return top.unwrap()
@@ -96,8 +99,19 @@ def overlay(base: Any, top: Any) -> Any:
         items = list(base) if isinstance(base, list) else []
         items.insert(top.index, top.unwrap())
         return items
+    if isinstance(top, list) and any(mark in top for mark in _MERGE_MARKS):
+        return _append(base, top)
     if not isinstance(top, Mapping):
         return top
+    if any(mark in top for mark in _MERGE_MARKS):
+        fields = {name: value for name, value in top.items() if name not in _MERGE_MARKS}
+        mark = top.get("dynaconf_merge", top.get("dynaconf_merge_unique"))
+        if mark is False:
+            return overlay(None, fields)
+        if mark is not True and mark is not None and not fields:
+            # Dynaconf reads ``key: {dynaconf_merge: <value>}`` as <value> merged in.
+            return _append(base, ["dynaconf_merge", *mark]) if isinstance(mark, list) else overlay(base, mark)
+        top = fields
     if isinstance(base, dict):
         # dict.items reads a DataDict's values as stored, so a lazy value is not evaluated here.
         merged = dict(dict.items(base))
@@ -110,6 +124,19 @@ def overlay(base: Any, top: Any) -> Any:
             merged.pop(match, None)
         else:
             merged[match] = overlay(merged.get(match), value)
+    return merged
+
+
+def _append(base: Any, top: list[Any]) -> list[Any]:
+    """Return ``top`` less its merge mark, after the list beneath it, as Dynaconf merges a marked list.
+
+    ``dynaconf_merge_unique`` leaves out an item beneath that ``top`` already holds.
+    """
+    unique = "dynaconf_merge_unique" in top
+    merged = [item for item in top if item not in _MERGE_MARKS]
+    for item in reversed(base if isinstance(base, list) else []):
+        if not (unique and item in merged):
+            merged.insert(0, item)
     return merged
 
 
@@ -153,8 +180,24 @@ def _nest_dotted(data: Mapping[Any, Any]) -> dict[Any, Any]:
             for part in reversed(sections[1:]):
                 value = {part: value}
             name = sections[0]
-        nested = overlay(nested, {name: value})
+        _place(nested, name, value)
     return nested
+
+
+def _place(target: dict[Any, Any], name: Any, value: Any) -> None:
+    """Set ``name`` in ``target`` to ``value``, merging a mapping into one already there.
+
+    Merge marks and tokens are left in place, for the merge with the layers beneath.
+    """
+    match = name
+    if isinstance(name, str):
+        match = next((held for held in target if isinstance(held, str) and key_fold(held) == key_fold(name)), name)
+    held = target.get(match)
+    if isinstance(held, dict) and isinstance(value, Mapping):
+        for inner, inner_value in value.items():
+            _place(held, inner, inner_value)
+    else:
+        target[match] = value
 
 
 @dataclass(frozen=True, slots=True)
