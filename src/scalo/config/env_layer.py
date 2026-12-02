@@ -31,6 +31,7 @@ from dynaconf.loaders.base import SourceMetadata
 from dynaconf.utils import missing, upperfy
 from dynaconf.utils.parse_conf import parse_conf_data
 
+from scalo._env_compat import is_utf8
 from scalo.config.env_value import env_value
 from scalo.config.file_layer import overlay
 
@@ -58,7 +59,10 @@ class EnvLayer:
                 raise ValueError(f"env_map entry {name!r}: {key!r} is not a dotted config key")
 
     def items(self, environ: Mapping[str, str]) -> dict[str, str]:
-        """Return ``{KEY__PATH: value}`` for every env var this layer reads from ``environ``."""
+        """Return ``{KEY__PATH: value}`` for every env var this layer reads from ``environ``.
+
+        A value that is not UTF-8 reads as unset, with a warning naming the variable.
+        """
         data: dict[str, str] = {}
         if self.prefix:
             head = f"{self.prefix.upper()}_"
@@ -67,12 +71,14 @@ class EnvLayer:
                     continue
                 key = name.removeprefix(head)
                 key = key.removeprefix("_")
-                if key:
+                if key and is_utf8(name, value):
                     data[key] = value
         else:
-            data.update((name, value) for name, value in environ.items() if name not in self.env_map)
+            data.update(
+                (name, value) for name, value in environ.items() if name not in self.env_map and is_utf8(name, value)
+            )
         for name, dotted in self.env_map.items():
-            if name in environ:
+            if name in environ and is_utf8(name, environ[name]):
                 data[dotted.upper().replace(".", "__")] = environ[name]
         if self.empty_as_unset:
             data = {key: value for key, value in data.items() if value != ""}
