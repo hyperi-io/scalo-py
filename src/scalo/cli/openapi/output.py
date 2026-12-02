@@ -22,6 +22,8 @@ import jmespath
 import jmespath.exceptions
 import yaml
 
+from scalo._text import control_escapes
+
 from .errors import CliUsageError
 from .vendor import table as _table
 from .vendor import text as _text
@@ -73,11 +75,8 @@ def _scalar_columns(rows: list[dict[str, Any]]) -> list[str]:
     return columns
 
 
-# C0 and C1 controls and DEL, written as JSON escapes them, so API data can't send a terminal escape sequence.
-_CONTROL_ESCAPES = {
-    code: {"\t": "\\t", "\n": "\\n", "\r": "\\r"}.get(chr(code), f"\\u{code:04x}")
-    for code in (*range(0x20), *range(0x7F, 0xA0))
-}
+# API data can't send a terminal escape sequence or break a table row.
+_CONTROL_ESCAPES = control_escapes()
 
 
 def _printable(text: str) -> str:
