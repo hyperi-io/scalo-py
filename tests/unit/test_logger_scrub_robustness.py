@@ -18,13 +18,15 @@ import subprocess
 import sys
 import threading
 
+import grippo
 import pytest
 from common.fake_secrets import github_classic_pat, opaque_secret
+from common.grippo_panics import PanicException, PanicsOnBuild, PanicsOnScrub
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
 from loguru import logger
 
 from scalo.config import config as config_module
-from scalo.logger.filters import SensitiveDataFilter
+from scalo.logger.filters import SensitiveDataFilter, credential_scrubber
 from scalo.logger.logger import (
     _FIELD_SCRUB_BUDGET,
     _MAX_FIELD_DEPTH,
@@ -88,15 +90,12 @@ class _BrokenScrubber:
         raise RuntimeError("scrubber down")
 
 
-_PanicException = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
-
-
 class _PanickingGrippo:
     """Stands in for a grippo.Scrubber whose Rust code panics, as pyo3 surfaces it."""
 
     def __getattr__(self, name: str):
         def panic(*args, **kwargs):
-            raise _PanicException("index out of bounds")
+            raise PanicException("index out of bounds")
 
         return panic
 
@@ -216,6 +215,31 @@ def test_a_grippo_panic_is_withheld_like_any_scrub_failure(monkeypatch, log_form
     assert LOGURU_ERROR not in output
     assert secret not in output
     assert "<message not logged: GrippoPanic while scrubbing it>" in output
+
+
+@pytest.mark.parametrize(
+    ("scrubber", "stand_in"),
+    [
+        pytest.param("layered", PanicsOnBuild, id="layered-build"),
+        pytest.param("custom", PanicsOnBuild, id="custom-build"),
+        pytest.param("custom", PanicsOnScrub, id="custom-scrub"),
+    ],
+)
+def test_a_grippo_panic_outside_the_scrub_chain_is_withheld(monkeypatch, scrubber, stand_in):
+    built = LayeredScrubber(ScrubConfig()) if scrubber == "layered" else _CountingScrubber()
+    stream = _setup(monkeypatch, "json", scrubber=built)
+    monkeypatch.setattr(grippo, "Scrubber", stand_in)
+    credential_scrubber.cache_clear()
+    secret = opaque_secret("panicsonbuild")
+    try:
+        logger.info("login", password=secret)
+    finally:
+        credential_scrubber.cache_clear()
+
+    output = stream.getvalue()
+    assert LOGURU_ERROR not in output
+    assert secret not in output
+    assert "GrippoPanic" in output
 
 
 def test_a_grippo_panic_in_the_stdlib_filter_withholds_the_record(monkeypatch):
