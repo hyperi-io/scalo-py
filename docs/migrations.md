@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Config names match in ASCII case only (BEHAVIOUR CHANGE)
+
+A nested config name merges with one beneath it when the two differ in ASCII case alone, as scalo-rs merges them. `str.lower()` used to match them, so a titlecase digraph met its capital form, and the Kelvin sign met `k`. Two top-level names that Dynaconf's upper-casing makes one now log a warning naming both. See [core-pillars/config.md](core-pillars/config.md#how-layers-merge).
+
+**Consumer adjustment** -- rename a key the warning names.
+
 ## Next release -- `size()` of a string counts code points (BEHAVIOUR CHANGE)
 
 `size()` of a string counts its code points, as the CEL spec and grippo do, where the in-process engine and a plain ClickHouse column counted UTF-8 bytes. `size('\u00e9t\u00e9')` is 3, where it was 5. `transpile_to_clickhouse` emits `lengthUTF8()` for a string on a plain column and a JSON path alike, and `JSONLength()` for an array or map. Bytes still count bytes. See [api/expression.md](api/expression.md#evaluating).

@@ -33,7 +33,7 @@ from dynaconf.utils.parse_conf import parse_conf_data
 
 from scalo._env_compat import is_utf8
 from scalo.config.env_value import env_value
-from scalo.config.file_layer import overlay
+from scalo.config.file_layer import note_key, overlay, warn_fold
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,10 +53,12 @@ class EnvLayer:
     empty_as_unset: bool = False
 
     def __post_init__(self) -> None:
+        keys: dict[str, str] = {}
         for name, key in self.env_map.items():
             parts = key.split(".")
             if not name or not key or any(not part for part in parts):
                 raise ValueError(f"env_map entry {name!r}: {key!r} is not a dotted config key")
+            warn_fold(keys.setdefault(key.upper(), key), key)
 
     def items(self, environ: Mapping[str, str]) -> dict[str, str]:
         """Return ``{KEY__PATH: value}`` for every env var this layer reads from ``environ``.
@@ -155,6 +157,7 @@ def _load(
         parsed = obj.filter_strategy(parsed)
     metadata = SourceMetadata(f"{env_loader.IDENTIFIER_PREFIX}_{identifier}", layer.prefix, "global")
     for name, value in _nest(parsed).items():
+        note_key(obj, name)
         # Dynaconf's set unsets a key for a top-level @del, which an overlay can't express.
         if not getattr(value, "_dynaconf_del", False):
             value = overlay(dict.get(obj.store, upperfy(name)), value)

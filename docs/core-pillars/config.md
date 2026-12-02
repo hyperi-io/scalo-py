@@ -116,7 +116,7 @@ A `LOG_LEVEL`, `LOG_FORMAT` or `METRICS_ADDR` in `.env` does not count either. T
 
 ## How layers merge
 
-Every layer merges into the ones beneath it the same way, in `get_config()` and the module-level `settings` alike. A mapping merges into the mapping beneath it key by key, names matching in any case. Any other value replaces the one beneath it, a list included, as scalo-rs merges:
+Every layer merges into the ones beneath it the same way, in `get_config()` and the module-level `settings` alike. A mapping merges into the mapping beneath it key by key, names matching in ASCII case only, as scalo-rs matches them. Any other value replaces the one beneath it, a list included, as scalo-rs merges:
 
 | `defaults.yaml` | `settings.yaml` | Env (prefix `MYAPP`) | Result |
 |-----------------|-----------------|----------------------|--------|
@@ -125,6 +125,8 @@ Every layer merges into the ones beneath it the same way, in `get_config()` and 
 | `db: {host: h, port: 1}` | | `MYAPP_DB='{port=3}'` | `{host: h, port: 3}` |
 
 An env value can still append with Dynaconf's `@merge` token, so `MYAPP_BROKERS='@merge ["d"]'` over the first row's files gives `["c", "d"]`. A name with a dot or a double underscore at the top of a file nests, so `db.port: 2` and `db__port: 2` both set `db.port`.
+
+Dynaconf upper-cases every top-level name, and Python's upper-casing reaches past ASCII: a German sharp s becomes `SS`. So `STRASSE` and the same word spelled with a sharp s are one key in scalo-py, where scalo-rs keeps them apart. The later one wins, and the cascade logs one warning naming both.
 
 ## Hot-reload
 

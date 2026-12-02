@@ -575,6 +575,53 @@ class TestCascadeMerge:
         assert config.get("db") == {"extra": 1, "port": 2, "host": "d-host", "opts": {"a": 1, "b": 2, "tags": ["y"]}}
 
 
+@pytest.mark.parametrize(
+    ("yaml_text", "env", "warned"),
+    [
+        pytest.param("Stra\u00dfe: 1\nSTRASSE: 2\n", {}, ("Stra\u00dfe", "STRASSE"), id="two-file-keys"),
+        pytest.param("STRASSE: 1\n", {"CASC_STRA\u00dfE": "2"}, ("STRASSE", "STRA\u00dfE"), id="file-then-env"),
+        pytest.param("\u01c4: 1\n\u01c5: 2\n", {}, ("\u01c4", "\u01c5"), id="titlecase-digraph"),
+        pytest.param("db.Stra\u00dfe: 1\ndb.STRASSE: 2\n", {}, ("db.Stra\u00dfe", "db.STRASSE"), id="dotted-keys"),
+        pytest.param("port: 1\nPORT: 2\n", {}, None, id="ascii-case-folds-quietly"),
+        pytest.param("Stra\u00dfe: 1\n", {"CASC_STRA\u00dfE": "2"}, None, id="same-ascii-fold"),
+        pytest.param("Stra\u00dfe: 1\nStrasse: 2\n", {}, ("Stra\u00dfe", "Strasse"), id="sharp-s-upper-cases-to-ss"),
+    ],
+)
+def test_keys_one_by_non_ascii_case_warn_naming_both(tmp_path, monkeypatch, caplog, yaml_text, env, warned):
+    """Dynaconf upper-cases keys, so a pair scalo-rs keeps apart becomes one: say so, once."""
+    import scalo.config.file_layer as file_layer
+    from scalo.config.config import _cascade
+    from scalo.config.env_layer import EnvLayer
+    from scalo.config.file_layer import FileLayer
+
+    monkeypatch.setattr(file_layer, "_warned_folds", set())
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    path = tmp_path / "app.yaml"
+    path.write_text(yaml_text, "utf-8")
+    caplog.set_level("WARNING", logger=file_layer.__name__)
+
+    config = _cascade("CASC", FileLayer((str(path),)), EnvLayer("CASC"))
+    config.reload()
+
+    folds = [record.args for record in caplog.records if record.name == file_layer.__name__]
+    assert folds == ([warned] if warned else [])
+
+
+def test_env_map_keys_one_by_non_ascii_case_warn(monkeypatch, caplog):
+    """Two env_map destinations upper-casing to one would overwrite each other, so say so."""
+    import scalo.config.file_layer as file_layer
+    from scalo.config.env_layer import EnvLayer
+
+    monkeypatch.setattr(file_layer, "_warned_folds", set())
+    caplog.set_level("WARNING", logger=file_layer.__name__)
+
+    EnvLayer("CASC", env_map={"A": "db.Stra\u00dfe", "B": "db.STRASSE", "C": "db.strasse"})
+
+    folds = [record.args for record in caplog.records if record.name == file_layer.__name__]
+    assert folds == [("db.Stra\u00dfe", "db.STRASSE"), ("db.Stra\u00dfe", "db.strasse")]
+
+
 class TestGetAppEnvExport:
     """Test that get_app_env is properly exported."""
 
