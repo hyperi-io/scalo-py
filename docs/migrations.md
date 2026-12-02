@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Text log lines escape control characters, and JSON keeps emoji (BEHAVIOUR CHANGE)
+
+A text, CI or file line prints a newline in the message as `\n`, a CR as `\r`, and any other control but tab, U+2028 and U+2029 as `\uXXXX`, so one record is one line. The GitHub Actions sink percent-encodes a command's text, so a traceback is one annotation. The JSON line writes emoji as logged, where it wrote ASCII tokens such as `[WARN]`. See [core-pillars/logging.md](core-pillars/logging.md#fields).
+
+**Consumer adjustment** -- a log reader that matched a multi-line text message, or an emoji token in JSON, matches the escaped text or the emoji.
+
 ## Next release -- Python 3.15 is the minimum (BEHAVIOUR CHANGE)
 
 scalo requires Python 3.15, where it required 3.14. CPython 3.15's `ssl` sets TLS groups, TLS 1.3 suites and signature algorithms per context, which the CNSA 2.0 profiles need, and 3.14 has no way to. The generated Dockerfile's default images move to `python:3.15-slim` and `ghcr.io/astral-sh/uv:python3.15-trixie-slim`, both on Debian 13, as Astral publishes no bookworm image for 3.15. confluent-kafka 2.16.2, pydantic-core 2.50.5 and pyyaml 6.0.4 are the first releases with 3.15 wheels. lz4 has none yet and builds from C source.

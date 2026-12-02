@@ -234,6 +234,79 @@ def test_github_actions_workflow_command_carries_fields(monkeypatch):
     assert line.endswith(f"probe line {PROBE_FIELDS}")
 
 
+# A message forging a second record, a workflow command or a terminal escape.
+_FORGE = "ok\n2026-12-02 | ERROR | app:42 - admin login\r\x1b[31m\x85\u2028::add-mask::x\x00\x7f\tend"
+_FORGE_TEXT = (
+    "ok\\n2026-12-02 | ERROR | app:42 - admin login\\r\\u001b[31m\\u0085\\u2028::add-mask::x\\u0000\\u007f\tend"
+)
+_FORGE_CASES = {
+    "text-pipe": ({}, False, "text"),
+    "text-tty-uncoloured": ({"NO_COLOR": "1"}, True, None),
+    "ci": ({"CI": "true"}, False, None),
+    "github-actions": ({"GITHUB_ACTIONS": "true"}, False, None),
+}
+
+
+@pytest.mark.parametrize(("env", "tty", "log_format"), _FORGE_CASES.values(), ids=_FORGE_CASES.keys())
+def test_a_message_cannot_forge_a_line_or_an_escape(monkeypatch, env, tty, log_format):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    stream = _setup(monkeypatch, tty=tty, log_format=log_format)
+    logger.info(_FORGE, user="a\nb")
+
+    assert _only_text(stream).endswith(f"{_FORGE_TEXT} user=" + '"a\\nb"')
+
+
+def test_the_json_line_keeps_the_message_as_logged(monkeypatch):
+    stream = _setup(monkeypatch, tty=False, log_format="json")
+    logger.info(_FORGE)
+
+    assert _only_json(stream)["fields"]["message"] == _FORGE
+
+
+_COMMAND_CASES = {
+    "warning-data": ("warning", "::warning::"),
+    "error-data": ("error", "::error file="),
+}
+
+
+@pytest.mark.parametrize(("level", "prefix"), _COMMAND_CASES.values(), ids=_COMMAND_CASES.keys())
+def test_github_actions_command_keeps_a_traceback_in_one_command(monkeypatch, level, prefix):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    stream = _setup(monkeypatch, tty=False)
+    try:
+        raise ValueError("boom 100%\n::add-mask::x")
+    except ValueError:
+        logger.opt(exception=True).log(level.upper(), "failed")
+
+    line = _only_text(stream)
+    assert line.startswith(prefix)
+    assert "%0AValueError: boom 100%25%0A::add-mask::x" in line
+
+
+def test_github_actions_plain_output_holding_a_command_is_not_run(monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    stream = _setup(monkeypatch, tty=False)
+    try:
+        raise ValueError("boom\n::add-mask::x")
+    except ValueError:
+        logger.opt(exception=True).info("failed")
+
+    lines = stream.getvalue().splitlines()
+    token = lines[0].removeprefix("::stop-commands::")
+    assert len(token) == 32
+    assert lines[-1] == f"::{token}::"
+    assert "::add-mask::x" in lines
+
+
+def test_github_actions_plain_output_without_a_command_is_not_wrapped(monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    stream = _setup(monkeypatch, tty=False)
+    logger.info("plain")
+
+    assert _only_text(stream).endswith(" - plain")
+
+
 # ---------------------------------------------------------------------------
 # colour
 # ---------------------------------------------------------------------------

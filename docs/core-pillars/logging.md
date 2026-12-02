@@ -54,6 +54,8 @@ The filter never fails the record. A value whose `str()` raises renders as `<unp
 
 After the filter has run, `record["extra"]` holds the scrubbed fields as plain JSON data, which is what a sink you add yourself sees.
 
+A text line escapes its message too: LF and CR as `\n` and `\r`, every other control but tab, DEL, U+2028 and U+2029 as `\uXXXX`. JSON writes it as logged.
+
 ## JSON records
 
 scalo-py prints scalo-rs's JSON line, key for key and in the same order. Both are tested against `tests/fixtures/json_log_line_parity.json`.
@@ -66,7 +68,7 @@ scalo-py prints scalo-rs's JSON line, key for key and in the same order. Both ar
 |-----|---------|
 | `timestamp` | RFC 3339 in UTC, microseconds |
 | `level` | tracing's names: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`. `SUCCESS` prints as `INFO`, `CRITICAL` as `ERROR` |
-| `fields` | The scrubbed message (emojis as ASCII tokens), then the record's fields, then `exception`: the traceback as the stdlib formats it, scrubbed, when one was logged |
+| `fields` | The scrubbed message, then the record's fields, then `exception`: the traceback as the stdlib formats it, scrubbed, when one was logged |
 | `target` | Logger name: the calling module |
 | `filename`, `line_number` | Call site |
 | `span`, `spans` | Inside `span()`: the innermost span's fields and name, then every open span, outermost first. Absent outside one |
@@ -128,13 +130,13 @@ It is on by default. Turn it off with `logger.intercept_stdlib: false` or `setup
 
 ## CI and emoji output
 
-`setup()` switches to ASCII-only output and disables colours when any of these are set: `CI=true`, `GITHUB_ACTIONS=true`, `GITLAB_CI=true`, `JENKINS_URL`, `CIRCLECI=true`, `TRAVIS=true`. GitHub Actions gets a custom sink that emits workflow commands -- `::error::`, `::warning::`, `::debug::` -- so log messages annotate the run UI.
+`setup()` switches to ASCII-only output and disables colours when any of these are set: `CI=true`, `GITHUB_ACTIONS=true`, `GITLAB_CI=true`, `JENKINS_URL`, `CIRCLECI=true`, `TRAVIS=true`. GitHub Actions gets a custom sink that emits workflow commands -- `::error::`, `::warning::`, `::debug::` -- so log messages annotate the run UI. A command's text is percent-encoded, so a traceback stays one annotation, and plain output holding a `::` line goes between `::stop-commands::` markers.
 
 CI mode implies `use_emojis=False`. Override via `setup(ci_mode=False)` if you really need colours in CI. CI turns `auto` into text, and an explicit `json` still writes JSON.
 
 A `logger.ci_mode` config key does nothing: `setup()` honours the `ci_mode` keyword argument or its environment auto-detect and nothing else, so set it there instead.
 
-Level emojis (✅ ❌ ⚠️ 💥) are added to text console output on an interactive terminal: stderr a TTY, `TERM` set and not `dumb`, a UTF-8 locale, and not CI. For file sinks, CI mode, and JSON, emojis are converted to ASCII tokens:
+Level emojis (✅ ❌ ⚠️ 💥) are added to text console output on an interactive terminal: stderr a TTY, `TERM` set and not `dumb`, a UTF-8 locale, and not CI. For file sinks and CI mode, emojis are converted to ASCII tokens. JSON writes them as logged, as scalo-rs does:
 
 | Emoji | ASCII |
 |-------|-------|
