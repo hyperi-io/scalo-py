@@ -281,6 +281,13 @@ class TestCorruptYAML:
         # Should still have last good version
         assert store.get("dfe-loader", "database.host") == "localhost"
 
+    def test_a_file_that_is_not_utf8_does_not_stop_the_store(self, config_dir):
+        (config_dir / "utf16.yaml").write_text("k: 2\n", "utf-16")
+
+        with DirectoryConfigStore(config_dir, refresh_interval=0) as store:
+            assert store.get("dfe-loader", "database.host") == "localhost"
+            assert store.get("dfe-engine", "workers") == 4
+
     @pytest.mark.parametrize(
         ("broken", "error"),
         [
