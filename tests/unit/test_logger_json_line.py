@@ -70,6 +70,16 @@ def test_the_line_is_scalo_rs_line_byte_for_byte(monkeypatch):
     assert json.loads(line)["timestamp"].endswith("Z")
 
 
+@pytest.mark.parametrize("row", FIXTURE["messages"], ids=[row["name"] for row in FIXTURE["messages"]])
+def test_a_message_prints_with_scalo_rs_escapes(monkeypatch, row):
+    stream = _setup(monkeypatch)
+    logger.info(row["message"])
+
+    logger.complete()
+    (line,) = stream.getvalue().splitlines()
+    assert f'"message":{row["json"]}' in line
+
+
 def test_each_loguru_level_prints_under_tracing_name(monkeypatch):
     stream = _setup(monkeypatch)
     for level in ("TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"):
