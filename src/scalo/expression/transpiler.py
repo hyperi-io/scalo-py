@@ -455,13 +455,18 @@ _OP_MAP: dict[str, str] = {
 
 # Function call mapping: CEL function -> ClickHouse function name.
 _FUNC_MAP: dict[str, str] = {
-    "size": "length",
     "int": "toInt64",
     "uint": "toUInt64",
     "double": "toFloat64",
     "string": "toString",
     "bool": "toBool",
 }
+
+# CEL size() of a column of any type: a string's code points, an array's or map's entries.
+# ClickHouse type-checks every branch, so each goes through a function every type accepts.
+_SIZE = (
+    "if(JSONType(toJSONString({x})) IN ('Array', 'Object'), JSONLength(toJSONString({x})), lengthUTF8(toString({x})))"
+)
 
 # Operators that are word-based in SQL (need spaces around them).
 _WORD_OPS = {"AND", "OR", "IN", "NOT"}
@@ -812,7 +817,10 @@ class _Emitter:
         if path is not None and node.name in _JSON_CONVERSIONS:
             return _JSON_CONVERSIONS[node.name].format(p=path)
 
-        # Mapped functions: size -> length, int -> toInt64, etc.
+        if node.name == "size" and len(node.args) == 1:
+            return _SIZE.format(x=self.emit(node.args[0]))
+
+        # Mapped functions: int -> toInt64, etc.
         ch_name = _FUNC_MAP.get(node.name)
         if ch_name is not None:
             args_sql = ", ".join(self.emit(a) for a in node.args)

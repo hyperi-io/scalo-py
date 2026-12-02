@@ -83,8 +83,63 @@ _CONDITION_CACHE_SIZE = 1024
 _PARSE_ERROR = re.compile(r"^ERROR: <input>:(\d+):(\d+): (.*)$", re.MULTILINE)
 
 
-# CEL standard functions the profile allows and the cel runtime lacks, registered per evaluation.
-_FUNCTIONS: dict[str, Callable[..., Any]] = {"bool": _bool}
+def _size(value: object) -> int:
+    """Return CEL's size(): code points of a string, bytes of bytes, entries of a list or map.
+
+    Raises:
+        TypeError: ``value`` has no size.
+    """
+    if isinstance(value, str | bytes | list | tuple | dict):
+        return len(value)
+    raise TypeError(f"no such overload: size({type(value).__name__})")
+
+
+# The name size() calls are compiled to, as the cel runtime's own size() counts a string's UTF-8 bytes.
+_SIZE = "_scalo_size"
+
+# CEL standard functions the profile allows and the cel runtime lacks or gets wrong, registered per evaluation.
+_FUNCTIONS: dict[str, Callable[..., Any]] = {"bool": _bool, _SIZE: _size}
+
+# A CEL string literal's opening: raw and bytes prefixes, then a triple or single quote.
+_STRING_OPEN = re.compile(r"(?i:[rb]{1,2})?('''|\"\"\"|'|\")")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_CALL_FOLLOWS = re.compile(r"\s*\(")
+
+
+def _code_point_sizes(expr: str) -> str:
+    """Return ``expr`` with each size() call renamed to :data:`_SIZE`, string literals and comments untouched."""
+    out: list[str] = []
+    pos = 0
+    while pos < len(expr):
+        if expr.startswith("//", pos):
+            end = expr.find("\n", pos)
+            end = len(expr) if end < 0 else end
+        elif opening := _STRING_OPEN.match(expr, pos):
+            quote = opening.group(1)
+            raw = "r" in expr[pos : opening.start(1)].lower()
+            end = opening.end()
+            while end < len(expr) and not expr.startswith(quote, end):
+                end += 1 if raw or expr[end] != "\\" else 2
+            end = min(end + len(quote), len(expr))
+        elif ident := _IDENT.match(expr, pos):
+            end = ident.end()
+            if ident.group() == "size" and _CALL_FOLLOWS.match(expr, end):
+                out.append(_SIZE)
+                pos = end
+                continue
+        else:
+            end = pos + 1
+        out.append(expr[pos:end])
+        pos = end
+    return "".join(out)
+
+
+def _compile(expr: str) -> Program:
+    """Compile ``expr``, its size() calls counting a string's code points as the CEL spec has it."""
+    program = _cel.compile(expr)
+    if "size" in program.functions():
+        program = _cel.compile(_code_point_sizes(expr))
+    return Program(program)
 
 
 class _QuietFunctionFailures(logging.Filter):
@@ -108,6 +163,9 @@ class ExpressionError(Exception):
 
 class Program:
     """A compiled CEL program that evaluates every standard function the profile allows, ``bool()`` included.
+
+    ``size()`` counts a string's code points: a program that calls it is compiled with each call
+    renamed to scalo's function, so ``source`` and ``functions()`` show that name.
 
     ``source``, ``variables()``, ``functions()`` and ``references()`` are the cel program's own.
     """
@@ -149,7 +207,7 @@ def _validated(expr: str, profile: ProfileConfig) -> tuple[Program | None, list[
     if profile_errors:
         return None, profile_errors
     try:
-        return Program(_cel.compile(expr)), []
+        return _compile(expr), []
     except (ValueError, TypeError) as e:
         message = str(e)
         if "Failed to parse expression" in message:
@@ -185,7 +243,7 @@ def compile_diagnosed(expr: str, profile: ProfileConfig | None = None) -> tuple[
     if found:
         return None, found
     try:
-        return Program(_cel.compile(expr)), []
+        return _compile(expr), []
     except (ValueError, TypeError) as e:
         return None, _parse_diagnostics(expr, str(e))
 

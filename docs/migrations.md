@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- `size()` of a string counts code points (BEHAVIOUR CHANGE)
+
+`size()` of a string counts its code points, as the CEL spec and grippo do, where the in-process engine and a plain ClickHouse column counted UTF-8 bytes. `size('\u00e9t\u00e9')` is 3, where it was 5. `transpile_to_clickhouse` emits `lengthUTF8()` for a string on a plain column and a JSON path alike, and `JSONLength()` for an array or map. Bytes still count bytes. See [api/expression.md](api/expression.md#evaluating).
+
+**Consumer adjustment** -- a filter on the length of non-ASCII text compares against its character count.
+
 ## Next release -- A `file:` credential drops a leading byte-order mark (BEHAVIOUR CHANGE)
 
 `resolve("file:<path>")` drops a UTF-8 byte-order mark at the start of the file, as scalo-rs does. A token saved by a Windows editor used to carry it into the credential, so the server refused it.

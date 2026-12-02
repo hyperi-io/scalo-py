@@ -54,7 +54,10 @@ class TestMappingTable:
         assert transpile_to_clickhouse("has(event.user_id)") == "event.user_id IS NOT NULL"
 
     def test_size(self):
-        assert transpile_to_clickhouse("size(tags) > 0") == "length(tags) > 0"
+        assert (
+            transpile_to_clickhouse("size(tags) > 0")
+            == "if(JSONType(toJSONString(tags)) IN ('Array', 'Object'), JSONLength(toJSONString(tags)), lengthUTF8(toString(tags))) > 0"
+        )
 
 
 # ── Comparison operators ──────────────────────────────────────
@@ -160,7 +163,10 @@ class TestFunctions:
         assert transpile_to_clickhouse("has(event.user.id)") == "event.user.id IS NOT NULL"
 
     def test_size_in_comparison(self):
-        assert transpile_to_clickhouse("size(items) == 0") == "length(items) = 0"
+        assert (
+            transpile_to_clickhouse("size(items) == 0")
+            == "if(JSONType(toJSONString(items)) IN ('Array', 'Object'), JSONLength(toJSONString(items)), lengthUTF8(toString(items))) = 0"
+        )
 
     def test_int_cast(self):
         assert transpile_to_clickhouse("int(x) > 10") == "toInt64(x) > 10"

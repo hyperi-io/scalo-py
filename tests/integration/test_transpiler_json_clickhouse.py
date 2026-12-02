@@ -32,6 +32,7 @@ ROWS: dict[int, dict] = {
     6: {"s": "v"},
     7: {"a": 18446744073709551615},
     8: {"a": -3, "n": {"m": "one"}},
+    9: {"u": "\u00e9t\u00e9"},
 }
 
 EXPRESSIONS = [
@@ -68,6 +69,8 @@ EXPRESSIONS = [
     "size(doc.t) > 0",
     "size(doc.t) == 2",
     "size(doc.a) == 5",
+    "size(doc.u) == 5",
+    "size(doc.u) == 3",
     "int(doc.a) > 3",
     "uint(doc.a) > 3",
     "double(doc.a) > 10.0",
