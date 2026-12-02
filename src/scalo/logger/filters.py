@@ -17,6 +17,7 @@ import functools
 import logging
 import os
 import re
+import string
 import threading
 import time
 from collections import OrderedDict, defaultdict
@@ -54,8 +55,29 @@ def is_credential_name(name: str, parent: str = "", *, extra: Iterable[str] = ()
 
     Returns:
         True when the value under ``name`` must be masked.
+
+    Raises:
+        ValueError: A term in ``extra`` has no ASCII letter or digit.
     """
-    return grippo.is_credential_name(name, parent, extra=SensitiveDataFilter._custom_fields.union(extra))
+    return grippo.is_credential_name(name, parent, extra=SensitiveDataFilter._custom_fields | _ascii_terms(extra))
+
+
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+def _ascii_terms(fields: Iterable[str]) -> frozenset[str]:
+    """Return ``fields`` lower-cased by ASCII rules, as scalo-rs does.
+
+    A name with no ASCII letter or digit is refused, because grippo matches it to
+    nothing and its values would log in clear.
+    """
+    terms = frozenset(fields)
+    rejected = sorted(term for term in terms if not any(char.isascii() and char.isalnum() for char in term))
+    if rejected:
+        raise ValueError(
+            f"sensitive field names {rejected!r} have no ASCII letter or digit, so grippo can't match them"
+        )
+    return frozenset(term.translate(_ASCII_LOWER) for term in terms)
 
 
 def credential_terms(extra: Iterable[str] = ()) -> frozenset[str]:
@@ -106,9 +128,12 @@ class SensitiveDataFilter(logging.Filter):
 
         Args:
             extra_fields: Field names this filter alone also masks.
+
+        Raises:
+            ValueError: A name in ``extra_fields`` has no ASCII letter or digit.
         """
         super().__init__()
-        self._instance_fields = frozenset(field.lower() for field in extra_fields or ())
+        self._instance_fields = _ascii_terms(extra_fields or ())
 
     @classmethod
     def add_sensitive_fields(cls, fields: Iterable[str]) -> None:
@@ -116,8 +141,11 @@ class SensitiveDataFilter(logging.Filter):
 
         Args:
             fields: Field names to add to :data:`SENSITIVE_FIELDS`.
+
+        Raises:
+            ValueError: A name has no ASCII letter or digit. None of ``fields`` is added.
         """
-        cls._custom_fields.update(field.lower() for field in fields)
+        cls._custom_fields.update(_ascii_terms(fields))
         cls._generation += 1
 
     def _scrubber(self) -> grippo.Scrubber:
