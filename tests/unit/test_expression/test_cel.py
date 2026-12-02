@@ -64,6 +64,15 @@ class TestValidate:
     def test_valid_size(self):
         assert validate("size(tags) > 0") == []
 
+    @pytest.mark.parametrize(
+        ("expr", "at"),
+        [('x == "\ud800"', 6), ("\udcff", 0), ('x == "a" && y == "\ud83d"', 18)],
+    )
+    def test_a_lone_surrogate_is_reported_not_raised(self, expr, at):
+        assert validate(expr) == [f"Expression is not valid text: a lone surrogate at character {at}"]
+        with pytest.raises(ExpressionError, match="lone surrogate"):
+            compile_expression(expr)
+
     def test_valid_ternary(self):
         assert validate("is_admin ? 95 : 50") == []
 
