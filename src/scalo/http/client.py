@@ -140,7 +140,8 @@ def _is_retryable(exc: BaseException) -> bool:
 def _retry_after(response: httpx.Response) -> float | None:
     """Return the wait a ``Retry-After`` header asks for, in seconds, or None without a readable one."""
     value = response.headers.get("retry-after", "").strip()
-    if value.isdigit():
+    # RFC 9110 delay-seconds is ASCII digits, and isdigit() alone also passes superscripts and other scripts.
+    if value.isascii() and value.isdigit():
         return float(value)
     try:
         when = email.utils.parsedate_to_datetime(value)
