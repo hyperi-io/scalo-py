@@ -504,6 +504,31 @@ class TestCascadeMerge:
         assert config.get(key) == expected
 
     @pytest.mark.parametrize(
+        ("settings_yaml", "key", "expected"),
+        [
+            pytest.param("lst: [dynaconf_merge, 3]\n", "lst", [1, 2, 3], id="list-mark-appends"),
+            pytest.param("lst: [dynaconf_merge_unique, 2, 3]\n", "lst", [1, 2, 3], id="unique-list-mark"),
+            pytest.param(
+                "db:\n  opts:\n    tags: [dynaconf_merge, y]\n", "db.opts.tags", ["x", "y"], id="nested-list-mark"
+            ),
+            pytest.param("db.opts.tags: [dynaconf_merge, y]\n", "db.opts.tags", ["x", "y"], id="dotted-name-list-mark"),
+            pytest.param(
+                "db:\n  dynaconf_merge: false\n  port: 2\n", "db", {"port": 2}, id="mapping-mark-false-replaces"
+            ),
+            pytest.param("lst: [3]\n", "lst", [3], id="unmarked-list-replaces"),
+        ],
+    )
+    def test_a_merge_mark_in_a_file_merges_with_the_file_beneath(self, tmp_path, settings_yaml, key, expected):
+        files = _cascade_files(tmp_path)
+        (tmp_path / "settings.yaml").write_text(settings_yaml, encoding="utf-8")
+
+        from scalo.config import get_config
+
+        config = get_config(additional_files=files, env_prefix="CASC", load_dotenv=False, merge_existing=False)
+
+        assert config.get(key) == expected
+
+    @pytest.mark.parametrize(
         ("merge_existing", "expected"),
         [
             pytest.param(True, "local", id="discovery-reads-local-siblings"),

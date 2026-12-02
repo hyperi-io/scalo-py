@@ -124,7 +124,7 @@ Every layer merges into the ones beneath it the same way, in `get_config()` and 
 | `db: {host: h, port: 1}` | `db: {port: 2}` | | `{host: h, port: 2}` |
 | `db: {host: h, port: 1}` | | `MYAPP_DB='{port=3}'` | `{host: h, port: 3}` |
 
-An env value can still append with Dynaconf's `@merge` token, so `MYAPP_BROKERS='@merge ["d"]'` over the first row's files gives `["c", "d"]`. A name with a dot or a double underscore at the top of a file nests, so `db.port: 2` and `db__port: 2` both set `db.port`.
+An env value can still append with Dynaconf's `@merge` token, so `MYAPP_BROKERS='@merge ["d"]'` over the first row's files gives `["c", "d"]`. A file list appends with Dynaconf's mark as an entry: `brokers: [dynaconf_merge, c]` over `[a, b]` gives `[a, b, c]`, and `dynaconf_merge_unique` leaves out an entry the list already holds. A mapping with `dynaconf_merge: false` replaces the one beneath it. A name with a dot or a double underscore at the top of a file nests, so `db.port: 2` and `db__port: 2` both set `db.port`.
 
 Dynaconf upper-cases every top-level name, and Python's upper-casing reaches past ASCII: a German sharp s becomes `SS`. So `STRASSE` and the same word spelled with a sharp s are one key in scalo-py, where scalo-rs keeps them apart. The later one wins, and the cascade logs one warning naming both.
 

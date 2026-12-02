@@ -582,6 +582,29 @@ def _token(text):
         pytest.param({"a": 1, "b": 2}, {"a": _token("@del")}, {"b": 2}, id="del-token-removes"),
         pytest.param({"a": [1, 3]}, {"a": _token("@insert 1 2")}, {"a": [1, 2, 3]}, id="insert-token"),
         pytest.param({"a": {"b": 1}}, {"c": {"d": _token("@del")}}, {"a": {"b": 1}, "c": {}}, id="del-beneath-nothing"),
+        pytest.param({"a": [1, 2]}, {"a": ["dynaconf_merge", 3]}, {"a": [1, 2, 3]}, id="merge-mark-appends"),
+        pytest.param([1, 2], ["dynaconf_merge_unique", 2, 3], [1, 2, 3], id="merge-unique-mark-skips-held-items"),
+        pytest.param([1, 1], ["dynaconf_merge_unique", 2], [1, 2], id="merge-unique-mark-collapses-beneath"),
+        pytest.param(None, ["dynaconf_merge", 3], [3], id="merge-mark-over-nothing"),
+        pytest.param("x", ["dynaconf_merge", 3], [3], id="merge-mark-over-scalar"),
+        pytest.param([1], ["a", "dynaconf_merge"], [1, "a"], id="merge-mark-anywhere-in-the-list"),
+        pytest.param(
+            {"a": {"x": 1}},
+            {"a": {"dynaconf_merge": True, "y": 2}},
+            {"a": {"x": 1, "y": 2}},
+            id="mapping-mark-true-merges",
+        ),
+        pytest.param(
+            {"a": {"x": 1}}, {"a": {"dynaconf_merge": False, "y": 2}}, {"a": {"y": 2}}, id="mapping-mark-false-replaces"
+        ),
+        pytest.param({"a": [1]}, {"a": {"dynaconf_merge": [2]}}, {"a": [1, 2]}, id="mapping-mark-holding-a-list"),
+        pytest.param(
+            {"a": {"x": 1}},
+            {"a": {"dynaconf_merge": {"y": 2}}},
+            {"a": {"x": 1, "y": 2}},
+            id="mapping-mark-holding-a-mapping",
+        ),
+        pytest.param({"a": [{"x": 1}]}, {"a": [{"y": 2}]}, {"a": [{"y": 2}]}, id="unmarked-list-of-mappings-replaces"),
     ],
 )
 def test_overlay(base, top, expected):
