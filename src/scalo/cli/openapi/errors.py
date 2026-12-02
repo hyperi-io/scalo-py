@@ -35,7 +35,11 @@ from enum import IntEnum
 from http import HTTPStatus
 from typing import Any
 
+from scalo._text import control_escapes
+
 from .transport import Response, TransportError
+
+_CONTROL_ESCAPES = control_escapes()
 
 
 class ExitCode(IntEnum):
@@ -167,13 +171,13 @@ class ErrorReport:
         return body
 
     def text(self) -> str:
-        """The report as the lines a terminal shows."""
+        """The report as the lines a terminal shows, the server's text with its control characters escaped."""
         label = self.error_type if self.status is None else f"{self.status} {self.error_type}"
         lines = [f"Error ({label}): {self.message}"]
         lines.extend(f"  {name or '(request)'}: {detail}" for name, detail in self.errors)
         if self.suggestion:
             lines.append(f"  suggestion: {self.suggestion}")
-        return "\n".join(lines)
+        return "\n".join(line.translate(_CONTROL_ESCAPES) for line in lines)
 
     def render(self, as_json: bool) -> str:
         """The report in the chosen form."""

@@ -166,6 +166,7 @@ class TestOutput:
             ("tab\there", "tab\\there"),
             ("line\nbreak\r", "line\\nbreak\\r"),
             ("del\x7f", "del\\u007f"),
+            ("para\u2028graph", "para\\u2028graph"),
             ("café", "café"),
         ],
     )
@@ -231,6 +232,12 @@ class TestErrors:
         )
 
         assert report.text() == "Error (422 unprocessable_content): Unprocessable\n  (request): empty"
+
+    def test_the_text_form_escapes_the_servers_control_characters(self):
+        body = b'{"title": "bad\\u001b[2J\\r", "errors": [{"field": "n\\u0007", "detail": "x\\ny\\u2028z"}]}'
+        report = report_for_response(Response(400, {}, body))
+
+        assert report.text() == ("Error (400 bad_request): bad\\u001b[2J\\r\n  n\\u0007: x\\ny\\u2028z")
 
 
 class TestStore:
