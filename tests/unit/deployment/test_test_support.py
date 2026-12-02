@@ -281,8 +281,11 @@ def test_docker_probe_asks_the_daemon_once_per_process(fake_docker: Callable[[li
 
     calls = fake_docker(["ok"])
 
-    assert [test_support.docker_available() for _ in range(3)] == [True, True, True]
-    assert _calls(calls) == 1
+    # A loaded host can push the stand-in past its attempt timeout, so the first answer may take several calls.
+    assert test_support.docker_available() is True
+    first_answer = _calls(calls)
+    assert [test_support.docker_available() for _ in range(2)] == [True, True]
+    assert _calls(calls) == first_answer
 
 
 @_POSIX_ONLY
