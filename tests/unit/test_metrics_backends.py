@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from scalo.metrics import MetricsManager, create_metrics
+from scalo.metrics.prometheus import PrometheusMetrics
 
 
 class TestPrometheusBackend:
@@ -35,6 +36,67 @@ class TestPrometheusBackend:
         # Test increment
         counter.inc()
         counter.inc(5)
+
+    def test_a_label_value_with_a_lone_surrogate_does_not_break_the_scrape(self):
+        metrics = PrometheusMetrics(enable_auto_update=False)
+        counter = metrics.counter("tenant_total", "Records per tenant", ["tenant"])
+        counter.labels("a\udc80").inc()
+        counter.labels("a\udc81").inc(3)
+        counter.labels("ok").inc(2)
+
+        lines = metrics.get_metrics_text().splitlines()
+
+        assert 'tenant_total{tenant="a\\\\udc80"} 1.0' in lines
+        assert 'tenant_total{tenant="a\\\\udc81"} 3.0' in lines
+        assert 'tenant_total{tenant="ok"} 2.0' in lines
+        assert any(line.startswith("process_") for line in lines)
+
+    @pytest.mark.parametrize(
+        ("first_kind", "first", "second_kind", "second"),
+        [
+            ("counter", "queue.depth", "gauge", "queue_depth_total"),
+            ("gauge", "queue_depth_total", "counter", "queue.depth"),
+            ("histogram", "latency.seconds", "gauge", "latency_seconds_bucket"),
+            ("info", "build", "gauge", "build.info"),
+        ],
+    )
+    def test_a_suffixed_series_name_counts_as_a_collision(self, first_kind, first, second_kind, second):
+        metrics = PrometheusMetrics(enable_auto_update=False)
+        getattr(metrics, first_kind)(first, "first")
+
+        with pytest.raises(ValueError, match="is exposed as"):
+            getattr(metrics, second_kind)(second, "second")
+        assert second not in metrics._custom_metrics
+
+    def test_a_name_a_built_in_group_writes_is_refused(self):
+        metrics = PrometheusMetrics(enable_auto_update=False)
+
+        with pytest.raises(ValueError, match="is exposed as 'http_requests"):
+            metrics.counter("http.requests", "clashes with the HTTP group")
+
+    def test_a_metric_that_fails_to_build_leaves_its_name_free(self):
+        metrics = PrometheusMetrics(enable_auto_update=False)
+
+        with pytest.raises(ValueError, match="Reserved label"):
+            metrics.counter("jobs.total", "bad label", ["__reserved"])
+        assert metrics.counter("jobs_total", "good", ["kind"]) is metrics._custom_metrics["jobs_total"]
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ("temp\u00e9rature_total", "temp_rature_total"),
+            ("temp_rature_total", "temp\u00e9rature_total"),
+            ("queue.depth", "queue_depth"),
+        ],
+    )
+    @pytest.mark.parametrize("kind", ["counter", "gauge", "histogram", "summary"])
+    def test_two_names_exposed_as_one_are_refused(self, first, second, kind):
+        metrics = PrometheusMetrics(enable_auto_update=False)
+        getattr(metrics, kind)(first, "first")
+
+        with pytest.raises(ValueError, match="is exposed as"):
+            getattr(metrics, kind)(second, "second")
+        assert getattr(metrics, kind)(first, "first again") is metrics._custom_metrics[first]
 
     def test_gauge_creation(self):
         """Test gauge creation with Prometheus backend."""

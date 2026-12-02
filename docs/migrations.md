@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Two metric names exposed as one raise (BEHAVIOUR CHANGE)
+
+The Prometheus backend raises `ValueError` when a new metric writes a series name an earlier metric writes, such as `queue.depth` after `queue_depth`, the gauge `queue_depth_total` after the counter `queue.depth`, or `http.requests`, which the built-in HTTP group holds. Both used to write one series. See [core-pillars/metrics.md](core-pillars/metrics.md#names-and-label-text).
+
+**Consumer adjustment** -- rename one of the two metrics.
+
 ## Next release -- `DirectoryConfigStore` commits only to a repo at its own directory (BEHAVIOUR CHANGE)
 
 The store opened the nearest git repo at or above its directory, so a config directory inside any checkout committed every write into that checkout. It opens the directory itself, as scalo-rs does, and a directory without its own `.git` is not git-tracked. See [api/directory-config.md](api/directory-config.md#git-awareness).
