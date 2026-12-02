@@ -269,14 +269,32 @@ class TestEvaluate:
     def test_has_missing(self):
         assert evaluate("has(user.name)", {"user": {}}) is False
 
-    def test_size_list(self):
-        assert evaluate("size(tags) > 0", {"tags": ["a", "b"]}) is True
+    @pytest.mark.parametrize(
+        ("expr", "data", "expected"),
+        [
+            pytest.param("size(v)", {"v": "\u00e9t\u00e9"}, 3, id="string-counts-code-points"),
+            pytest.param("v.size()", {"v": "\u00e9t\u00e9"}, 3, id="method-form"),
+            pytest.param("size (v)", {"v": "\u2603"}, 1, id="space-before-the-call"),
+            pytest.param("size(v)", {"v": ""}, 0, id="empty-string"),
+            pytest.param("size(v)", {"v": b"\xc3\xa9"}, 2, id="bytes-count-bytes"),
+            pytest.param("size(v)", {"v": ["a", "b"]}, 2, id="list"),
+            pytest.param("size(v)", {"v": []}, 0, id="empty-list"),
+            pytest.param("size(v)", {"v": {"a": 1}}, 1, id="map"),
+            pytest.param("size('\u00e9t\u00e9')", {}, 3, id="literal-argument"),
+            pytest.param("v == 'size(x)'", {"v": "size(x)"}, True, id="call-text-in-a-string-stays"),
+            pytest.param('v == """size(x)"""', {"v": "size(x)"}, True, id="call-text-in-a-triple-quoted-string"),
+            pytest.param("v == r'\\' + 'size(x)'", {"v": "\\size(x)"}, True, id="raw-string-ending-in-a-backslash"),
+            pytest.param("size == 2", {"size": 2}, True, id="variable-named-size"),
+            pytest.param("m.size == 2", {"m": {"size": 2}}, True, id="field-named-size"),
+            pytest.param("size(v) // size(x) in a comment\n", {"v": "ab"}, 2, id="comment"),
+        ],
+    )
+    def test_size_counts_as_the_cel_spec_does(self, expr, data, expected):
+        assert evaluate(expr, data) == expected
 
-    def test_size_string(self):
-        assert evaluate("size(msg) > 5", {"msg": "hello world"}) is True
-
-    def test_size_empty_list(self):
-        assert evaluate("size(tags) == 0", {"tags": []}) is True
+    def test_size_of_a_number_is_an_error(self):
+        with pytest.raises(EVALUATION_ERRORS):
+            evaluate("size(v)", {"v": 5})
 
     def test_ternary_true(self):
         assert evaluate("is_admin ? 95 : 50", {"is_admin": True}) == 95

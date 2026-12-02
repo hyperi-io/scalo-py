@@ -89,6 +89,8 @@ result = evaluate('size(tags) > 0', {"tags": ["foo", "bar"]})
 assert result is True
 ```
 
+`size()` of a string counts its code points, as the CEL spec and grippo do, so a string holding the one character U+00E9 has size 1. The cel runtime counts UTF-8 bytes, so scalo compiles `size()` calls to its own function. The ClickHouse transpiler emits `lengthUTF8()` for a string, so both select the same rows.
+
 `evaluate` compiles on every call, which is fine for occasional checks and wasteful for repeated evaluation against many records.
 
 When the same expression runs against millions of records:

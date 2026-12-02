@@ -20,11 +20,27 @@ from scalo.expression import TranspileError, evaluate, transpile_to_clickhouse
 
 pytestmark = pytest.mark.integration
 
-ROW = {"a": 8.0, "b": 4.0, "c": 2.0, "i": 7, "j": 5, "k": 3, "n": -7, "m": -2, "t": True, "f": False}
+ROW = {
+    "a": 8.0,
+    "b": 4.0,
+    "c": 2.0,
+    "i": 7,
+    "j": 5,
+    "k": 3,
+    "n": -7,
+    "m": -2,
+    "t": True,
+    "f": False,
+    "s": "\u00e9t\u00e9",
+    "e": "",
+    "arr": ["a", "\u00e9", "c"],
+    "mp": {"k": 1, "j": 2},
+}
 
 _SELECT_ROW = (
     "SELECT 8.0 AS a, 4.0 AS b, 2.0 AS c, toInt64(7) AS i, toInt64(5) AS j, toInt64(3) AS k,"
-    " toInt64(-7) AS n, toInt64(-2) AS m, true AS t, false AS f"
+    " toInt64(-7) AS n, toInt64(-2) AS m, true AS t, false AS f,"
+    " '\u00e9t\u00e9' AS s, '' AS e, ['a', '\u00e9', 'c'] AS arr, map('k', 1, 'j', 2) AS mp"
 )
 
 
@@ -72,6 +88,11 @@ def client(shared_clickhouse):
         pytest.param("!(t && f)", id="not-a-conjunction"),
         pytest.param("t && (f || t)", id="and-a-disjunction"),
         pytest.param("(t && f) || t", id="or-a-conjunction"),
+        pytest.param("size(s)", id="size-of-a-string-counts-code-points"),
+        pytest.param("size(e)", id="size-of-an-empty-string"),
+        pytest.param("size(arr)", id="size-of-an-array"),
+        pytest.param("size(mp)", id="size-of-a-map"),
+        pytest.param("size(s) == 3 && size(arr) == 3", id="sizes-in-a-condition"),
     ],
 )
 def test_the_pushed_down_filter_agrees_with_the_in_process_one(client, expr):
