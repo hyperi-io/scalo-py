@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- `DirectoryConfigStore` commits only to a repo at its own directory (BEHAVIOUR CHANGE)
+
+The store opened the nearest git repo at or above its directory, so a config directory inside any checkout committed every write into that checkout. It opens the directory itself, as scalo-rs does, and a directory without its own `.git` is not git-tracked. See [api/directory-config.md](api/directory-config.md#git-awareness).
+
+**Consumer adjustment** -- a store that relied on a parent repo gets its own: point it at the repo root, or `git init` the config directory.
+
 ## Next release -- A custom credential name with no ASCII letter or digit raises (BEHAVIOUR CHANGE)
 
 `SensitiveDataFilter.add_sensitive_fields`, `SensitiveDataFilter(extra_fields=)` and `is_credential_name(extra=)` raise `ValueError` for a name with no ASCII letter or digit, and add none of the call's names. grippo matched such a name to nothing, so the value it named was logged whole. Names lower-case by ASCII rules, so a dotted capital I no longer becomes `i` plus U+0307, which grippo read as `id`. Both match scalo-rs. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).

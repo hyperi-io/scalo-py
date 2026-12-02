@@ -606,6 +606,34 @@ class TestGitDetection:
         with pytest.raises(RuntimeError, match="not a git repository"):
             store.switch_branch("feature-branch")
 
+    def test_a_repo_above_the_directory_is_not_its_repo(self, tmp_path):
+        from dulwich.repo import Repo
+
+        parent = Repo.init(str(tmp_path))
+        config_dir = tmp_path / "cfg"
+        config_dir.mkdir()
+        (config_dir / "app.yaml").write_text("k: 1\n")
+
+        with DirectoryConfigStore(config_dir, refresh_interval=0) as store:
+            assert store.is_git is False
+            store.set("app", "k", 2)
+            assert store.get("app", "k") == 2
+
+        with pytest.raises(KeyError):
+            parent.head()
+
+    def test_a_repo_at_the_directory_records_writes(self, tmp_path):
+        from dulwich.repo import Repo
+
+        repo = Repo.init(str(tmp_path))
+        (tmp_path / "app.yaml").write_text("k: 1\n")
+
+        with DirectoryConfigStore(tmp_path, refresh_interval=0) as store:
+            assert store.is_git is True
+            store.set("app", "k", 2)
+
+        assert repo[repo.head()].message == b"config: set app.k"
+
 
 # ── Subdirectory Support ────────────────────────────────────────────
 
