@@ -290,10 +290,14 @@ def scan_profile(expr: str, profile: ProfileConfig | None = None) -> list[Diagno
 
     Returns:
         One diagnostic per refused call, in the order they appear. Empty when the
-        expression stays inside the profile.
+        expression stays inside the profile. One diagnostic when the text holds a
+        lone surrogate, which no CEL source can.
     """
     blocked = (profile if profile is not None else cascade_profile()).blocked_functions()
-    data = expr.encode("utf-8")
+    try:
+        data = expr.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        return [Diagnostic(f"Expression is not valid text: a lone surrogate at character {exc.start}")]
     found: list[Diagnostic] = []
     i = 0
     while i < len(data):
