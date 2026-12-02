@@ -16,7 +16,9 @@ into the mapping beneath it. Any other value, a list included, replaces the one 
 import functools
 import hashlib
 import json
+import logging
 import os
+import string
 import sys
 import tomllib
 import types
@@ -34,12 +36,55 @@ from dynaconf.vendor.ruamel.yaml.error import YAMLError, YAMLFutureWarning
 # ruamel raises a duplicate key as a YAMLFutureWarning, not a YAMLError.
 _PARSE_ERRORS = (tomllib.TOMLDecodeError, json.JSONDecodeError, YAMLError, YAMLFutureWarning)
 
+_log = logging.getLogger(__name__)
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+# Each pair of spellings warns once a process, however often the cascade reloads.
+_warned_folds: set[tuple[str, str]] = set()
+
+
+def key_fold(name: str) -> str:
+    """Return ``name`` with its ASCII letters lower-cased, the case scalo-rs ignores in a key."""
+    return name.translate(_ASCII_LOWER)
+
+
+def forget_keys(obj: Any) -> None:
+    """Drop the key spellings :func:`note_key` recorded on ``obj``, at the start of a full load."""
+    object.__setattr__(obj, "_scalo_key_spellings", {})
+
+
+def note_key(obj: Any, name: Any) -> None:
+    """Warn when ``name`` and a key set before it become one key by non-ASCII case alone.
+
+    Dynaconf upper-cases every top-level key, so ``STRASSE`` and the same word with a sharp s
+    are one key and the later one wins. scalo-rs folds ASCII case only and keeps the two apart.
+
+    Args:
+        obj: The Dynaconf settings the key is set on.
+        name: The key as its layer spells it.
+    """
+    spellings: dict[str, str] | None = getattr(obj, "_scalo_key_spellings", None)
+    if spellings is None:
+        spellings = {}
+        object.__setattr__(obj, "_scalo_key_spellings", spellings)
+    if not isinstance(name, str):
+        return
+    warn_fold(spellings.setdefault(upperfy(name), name), name)
+
+
+def warn_fold(earlier: str, name: str) -> None:
+    """Warn once that ``earlier`` and ``name`` are one key, when ASCII case alone does not join them."""
+    pair = (earlier, name)
+    if key_fold(earlier) != key_fold(name) and pair not in _warned_folds:
+        _warned_folds.add(pair)
+        _log.warning("config keys %r and %r are one key once upper-cased, so the later one wins", earlier, name)
+
 
 def overlay(base: Any, top: Any) -> Any:
     """Return ``top`` laid over ``base``, changing neither.
 
-    A mapping merges into a mapping, a name matching case-insensitively and keeping
-    ``base``'s spelling. Any other value replaces the one beneath it, a list included.
+    A mapping merges into a mapping, a name matching in ASCII case only as scalo-rs
+    matches it, and keeping ``base``'s spelling. Any other value replaces the one
+    beneath it, a list included.
     Dynaconf's ``@del``, ``@merge``, ``@insert`` and ``@reset`` tokens act on the value
     beneath them, as Dynaconf applies them.
     """
@@ -58,9 +103,9 @@ def overlay(base: Any, top: Any) -> Any:
         merged = dict(dict.items(base))
     else:
         merged = dict(base) if isinstance(base, Mapping) else {}
-    spelling = {name.lower(): name for name in merged if isinstance(name, str)}
+    spelling = {key_fold(name): name for name in merged if isinstance(name, str)}
     for name, value in top.items():
-        match = spelling.setdefault(name.lower(), name) if isinstance(name, str) else name
+        match = spelling.setdefault(key_fold(name), name) if isinstance(name, str) else name
         if getattr(value, "_dynaconf_del", False):
             merged.pop(match, None)
         else:
@@ -98,9 +143,12 @@ def read_file(path: str) -> dict[str, Any]:
 def _nest_dotted(data: Mapping[Any, Any]) -> dict[Any, Any]:
     """Return ``data`` with each top-level ``a.b`` or ``a__b`` name nested, as Dynaconf nests a name it sets."""
     nested: dict[Any, Any] = {}
+    dotted: dict[str, str] = {}
     for name, value in data.items():
         if isinstance(name, str) and ("." in name or "__" in name):
-            *sections, leaf = upperfy(name).replace("__", ".").split(".")
+            path = upperfy(name).replace("__", ".")
+            warn_fold(dotted.setdefault(path, name), name)
+            *sections, leaf = path.split(".")
             value = {leaf: value}
             for part in reversed(sections[1:]):
                 value = {part: value}
@@ -146,6 +194,8 @@ def _load(
         OSError: A file can't be read.
         ValueError: A file does not parse, or holds no mapping.
     """
+    if key is None:
+        forget_keys(obj)
     files = layer.existing()
     data: dict[str, Any] = {}
     for path in files:
@@ -156,6 +206,7 @@ def _load(
         data = obj.filter_strategy(data)
     metadata = SourceMetadata("settings_files", os.pathsep.join(files), "global")
     for name, value in data.items():
+        note_key(obj, name)
         # A default an app set with settings.set() sits beneath the files.
         value = overlay(dict.get(obj.store, upperfy(name)), value)
         obj.set(name, value, loader_identifier=metadata, merge=False, dotted_lookup=False, validate=validate)

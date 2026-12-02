@@ -24,6 +24,8 @@ from xml.parsers.expat import ExpatError
 from dynaconf.loaders.base import SourceMetadata
 from dynaconf.utils.parse_conf import boolean_fix, parse_conf_data
 
+from scalo.config.file_layer import note_key, overlay
+
 logger = logging.getLogger(__name__)
 
 _POLICIES = r"SOFTWARE\Policies"
@@ -243,17 +245,6 @@ def _has_userinfo(text: str) -> bool:
     return bool(separator) and "@" in authority
 
 
-def _overlay(base: Any, top: Any) -> Any:
-    """Lay ``top`` over ``base``: dicts merge, names matching case-insensitively, and anything else replaces."""
-    if not (isinstance(base, Mapping) and isinstance(top, dict)):
-        return top
-    merged = dict(base)
-    for name, value in top.items():
-        match = next((existing for existing in base if str(existing).lower() == name.lower()), name)
-        merged[match] = _overlay(base.get(match), value)
-    return merged
-
-
 def _read(source: ManagedSource) -> tuple[str, dict[str, Any]] | None:
     """Read this OS's store for ``source`` and return its label and config, or None when there is none."""
     if sys.platform == "win32" and source.windows_key:
@@ -279,7 +270,8 @@ def apply(obj: Any, label: str, config: Mapping[str, Any]) -> None:
     logger.info("Managed config read from %s: %d keys", label, sum(1 for _ in _leaves(config)))
     identifier = SourceMetadata("managed", label, "global")
     for name, section in config.items():
-        obj.set(name, _overlay(obj.get(name), section), loader_identifier=identifier, merge=False)
+        note_key(obj, name)
+        obj.set(name, overlay(obj.get(name), section), loader_identifier=identifier, merge=False)
 
 
 def _load(source: ManagedSource, obj: Any, *_args: Any, **_kwargs: Any) -> None:
