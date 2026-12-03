@@ -40,6 +40,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write # keyless cosign signing of releases through GitHub OIDC
   issues: write
   packages: write
   pull-requests: write
