@@ -70,12 +70,12 @@ through their accessors, so `python_version` is the single knob: bump it
 and both images move together. Set either field to override (a digest
 pin belongs here).
 
-The two ends sit on different Debian releases deliberately. The runtime is `python:{python_version}-slim` (Debian 13 trixie), and the builder is held on `-bookworm-slim` (Debian 12). The rule is `glibc(runtime) >= glibc(build)` -- a binary built against older glibc runs on newer, never the reverse. If that ever inverts, the failure is `version 'GLIBC_x.yz' not found` at container exec, in the target environment rather than at build time.
+Both ends are on Debian 13 trixie. The runtime is `python:{python_version}-slim`, and the builder names `-trixie-slim`, as Astral publishes no bookworm image for Python 3.15. The rule is `glibc(runtime) >= glibc(build)` -- a binary built against older glibc runs on newer, never the reverse. If that ever inverts, the failure is `version 'GLIBC_x.yz' not found` at container exec, in the target environment rather than at build time.
 
 ### Pin a digest for anything you ship
 
 Bare tags are fine while iterating. Anything shipped should pin a
-digest, because a tag is a moving pointer -- `python:3.14-slim` is
+digest, because a tag is a moving pointer -- `python:3.15-slim` is
 rebuilt regularly, so the "same" contract can produce a different image
 tomorrow, and a build you cannot reproduce is a build you cannot
 bisect.
@@ -86,8 +86,8 @@ Both fields take a digest-suffixed reference:
 DeploymentContract(
     ...,
     image_registry="registry.example.com/team",
-    base_image="python:3.14-slim@sha256:<digest>",
-    builder_image="ghcr.io/astral-sh/uv:python3.14-bookworm-slim@sha256:<digest>",
+    base_image="python:3.15-slim@sha256:<digest>",
+    builder_image="ghcr.io/astral-sh/uv:python3.15-trixie-slim@sha256:<digest>",
 )
 ```
 
@@ -358,7 +358,7 @@ def deployment_contract(cfg: AppConfig) -> DeploymentContract:
         keda=KedaContract.from_config(cfg.keda),
         native_deps=NativeDepsContract.for_scalo_extras(
             ["kafka", "metrics", "opentelemetry", "secrets-vault"],
-            base_image="python:3.14-slim",   # no extra maps to a package, see native-deps.md
+            base_image="python:3.15-slim",   # no extra maps to a package, see native-deps.md
         ),
     )
 ```
