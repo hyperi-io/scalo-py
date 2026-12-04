@@ -46,6 +46,8 @@ def _clean_env(monkeypatch):
     for name in LOGGER_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOG_ENQUEUE", "0")
+    # A runner in a Kubernetes pod adds pod keys, which test_logger_json_line pins.
+    monkeypatch.setattr(sys.modules["scalo.logger.logger"], "_pod_fields", dict)
     with preserved_stdlib_logging():
         yield
         logger.remove()

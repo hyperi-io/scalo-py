@@ -228,13 +228,16 @@ def _raises(fault: BaseException):
 
 
 # (check, the reason its failure logs). A check gives its reason by raising with it.
+# Only the times-out row runs on a short timeout, so a loaded runner can't time the others out.
 FAILING_CHECKS = [
-    pytest.param(lambda: False, "returned False", id="returns-false"),
-    pytest.param(lambda: None, "returned None", id="returns-none"),
-    pytest.param(_raises(RuntimeError("schema not migrated")), "RuntimeError: schema not migrated", id="raises-reason"),
-    pytest.param(_raises(ConnectionRefusedError()), "ConnectionRefusedError", id="raises-bare"),
-    pytest.param(lambda: asyncio.sleep(5, result=True), "timed out after 0.05s", id="times-out"),
-    pytest.param(_raises(TimeoutError("pool exhausted")), "TimeoutError: pool exhausted", id="own-timeout-error"),
+    pytest.param(lambda: False, "returned False", 5.0, id="returns-false"),
+    pytest.param(lambda: None, "returned None", 5.0, id="returns-none"),
+    pytest.param(
+        _raises(RuntimeError("schema not migrated")), "RuntimeError: schema not migrated", 5.0, id="raises-reason"
+    ),
+    pytest.param(_raises(ConnectionRefusedError()), "ConnectionRefusedError", 5.0, id="raises-bare"),
+    pytest.param(lambda: asyncio.sleep(5, result=True), "timed out after 0.05s", 0.05, id="times-out"),
+    pytest.param(_raises(TimeoutError("pool exhausted")), "TimeoutError: pool exhausted", 5.0, id="own-timeout-error"),
 ]
 
 
@@ -246,11 +249,11 @@ def _infos(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == _LOGGER and r.levelno == logging.INFO]
 
 
-def _failing_manager(check) -> HealthManager:
+def _failing_manager(check, timeout: float = 5.0) -> HealthManager:
     mgr = HealthManager()
     mgr.set_started()
     mgr.set_ready()
-    mgr.register_ready_check("schema", check, per_check_timeout=0.05)
+    mgr.register_ready_check("schema", check, per_check_timeout=timeout)
     return mgr
 
 
@@ -261,14 +264,14 @@ class TestFailureReason:
     def _capture(self, caplog):
         caplog.set_level(logging.INFO, logger=_LOGGER)
 
-    @pytest.mark.parametrize(("check", "reason"), FAILING_CHECKS)
-    def test_sync_path_logs_the_reason(self, check, reason, caplog):
-        assert _failing_manager(check).readiness_response() == {"status": "not_ready"}
+    @pytest.mark.parametrize(("check", "reason", "timeout"), FAILING_CHECKS)
+    def test_sync_path_logs_the_reason(self, check, reason, timeout, caplog):
+        assert _failing_manager(check, timeout).readiness_response() == {"status": "not_ready"}
         assert _warnings(caplog) == [f"Health check of readiness check schema failed: {reason}"]
 
-    @pytest.mark.parametrize(("check", "reason"), FAILING_CHECKS)
-    async def test_async_path_logs_the_reason(self, check, reason, caplog):
-        assert await _failing_manager(check).readiness_response_async() == {"status": "not_ready"}
+    @pytest.mark.parametrize(("check", "reason", "timeout"), FAILING_CHECKS)
+    async def test_async_path_logs_the_reason(self, check, reason, timeout, caplog):
+        assert await _failing_manager(check, timeout).readiness_response_async() == {"status": "not_ready"}
         assert _warnings(caplog) == [f"Health check of readiness check schema failed: {reason}"]
 
     async def test_a_credential_in_the_reason_is_masked(self, caplog):
