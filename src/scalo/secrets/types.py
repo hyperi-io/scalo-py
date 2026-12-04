@@ -101,7 +101,7 @@ class CacheConfig:
 
     Default False: without a key the disk tier is skipped rather than persisting plaintext secrets, and a
     plaintext file in the cache directory is not read. Ignored once ``encryption_key`` is set. Refused at
-    construction when the app environment (APP_ENV, ENVIRONMENT, ENV) is ``production`` or ``prod``.
+    construction when :func:`scalo.config.config.is_production` holds.
     """
 
 

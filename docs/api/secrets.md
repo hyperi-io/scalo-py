@@ -88,7 +88,7 @@ Each key the `openbao` section leaves out is read from Vault's own env name, the
 | `skip_verify` | false | `VAULT_SKIP_VERIFY`: `true`, `1`, `yes` or `on` |
 | `timeout_secs` | 60, the Vault CLI's, and `0` sets no limit | `VAULT_CLIENT_TIMEOUT`: whole seconds, a trailing `s` allowed |
 
-`skip_verify` drops the server certificate check and keeps the TLS 1.3 floor, with a warning. In production, when `APP_ENV`, `ENVIRONMENT` or `ENV` is `production` or `prod`, `OpenBaoProvider` raises `ValueError` for it, as scalo-rs does. `ca_cert` is the way to trust a private CA.
+`skip_verify` drops the server certificate check and keeps the TLS 1.3 floor, with a warning. In production, when the app environment ([core-pillars/config.md](../core-pillars/config.md)) is `production` or `prod`, `OpenBaoProvider` raises `ValueError` for it, as scalo-rs does. `ca_cert` is the way to trust a private CA.
 
 With no `auth.method` the method is `token` when a token is found, else `approle` when a role id and secret id are, else `kubernetes` when a role is. scalo-rs reads the same names, and its legacy `OPENBAO_*`, `BAO_*`, `VAULT_TLS_SKIP_VERIFY` and `VAULT_CA_CERT` as well, but only when the config has no `secrets.openbao` section. A section there must be complete.
 
@@ -218,7 +218,7 @@ OpenBao answers 403 for an expired or revoked token as well as for a policy deni
 
 Two tiers: an in-process memory cache, one per `SecretsManager` instance, and a disk cache. Both expire on `ttl_secs`. On an outage (a `ProviderError` such as a refused connection, a timeout or a 5xx, or an `AuthenticationError`) the manager returns the most recent cached value from either tier while it is within `stale_grace_secs` past TTL. A `SecretNotFoundError`, `SecretPendingDeletionError` or `SecretPermissionError` is an answer about the secret itself: the manager drops the path from both tiers and raises it.
 
-The disk tier writes only when `encryption_key` is set, which seals each entry with AES-256-GCM under a key HKDF-SHA384 derives from it, or when `allow_plaintext_disk_cache` is True. Sealing needs the `cryptography` package, which no secrets extra installs (the `api` extra does), and a key set without it logs a warning and leaves the disk tier off. Without either it is off, the cache is memory-only, and a plaintext file found in the cache directory is not read. The plaintext opt-in is ignored once `encryption_key` is set, and refused at startup when the app environment (`APP_ENV`, `ENVIRONMENT`, `ENV`) is `production` or `prod`.
+The disk tier writes only when `encryption_key` is set, which seals each entry with AES-256-GCM under a key HKDF-SHA384 derives from it, or when `allow_plaintext_disk_cache` is True. Sealing needs the `cryptography` package, which no secrets extra installs (the `api` extra does), and a key set without it logs a warning and leaves the disk tier off. Without either it is off, the cache is memory-only, and a plaintext file found in the cache directory is not read. The plaintext opt-in is ignored once `encryption_key` is set, and refused at startup when the app environment is `production` or `prod`.
 
 An entry is envelope version 2, the format scalo-rs writes, so the two read each other's entries under one `encryption_key`. A version 1 entry, from before HKDF-SHA384, reads as a miss: the file is dropped and the next fetch writes version 2.
 

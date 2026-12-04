@@ -79,8 +79,10 @@ ALL configuration automatically follows this priority (highest to lowest):
     **App name** resolved from: APP_NAME env -> <PREFIX>_APP_NAME -> the
     program name (``-m`` package or script stem) -> default "app".
 
-    **App env** resolved from: APP_ENV -> ENVIRONMENT -> ENV -> "development".
-    Each candidate is trimmed; blank values are treated as unset.
+    **App env** resolved from: APP_ENV -> ENVIRONMENT -> ENV -> the loaded
+    settings' ``app_env`` key -> "development", as scalo-rs resolves it.
+    Each candidate is trimmed, and a blank value is treated as unset. The
+    settings files are picked from the three variables alone.
 
 Quick Start
 ===========
@@ -106,6 +108,7 @@ Beyond configuration, this module provides:
 See: get_mount_config(), detect_environment(), get_container_config()
 """
 
+import logging
 import os
 import re
 import sys
@@ -559,26 +562,64 @@ def get_app_name() -> str:
 APP_NAME = get_app_name()
 
 
+_log = logging.getLogger(__name__)
+
+_APP_ENV_VARS = ("APP_ENV", "ENVIRONMENT", "ENV")
+_DEFAULT_APP_ENV = "development"
+
+# Process-wide, as scalo-rs's: the default posture is logged once, whoever asks first.
+_default_app_env_warned = False
+
+
+def _non_blank(value: object) -> str | None:
+    """Return ``value`` trimmed when it is text with something left, else None."""
+    if not isinstance(value, str):
+        return None
+    return value.strip() or None
+
+
+def _app_env_from_vars() -> str | None:
+    """Return the first of APP_ENV, ENVIRONMENT and ENV that holds a value, trimmed."""
+    for name in _APP_ENV_VARS:
+        value = _non_blank(os.getenv(name))
+        if value is not None:
+            return value
+    return None
+
+
+def _app_env_from_cascade() -> str | None:
+    """Return the loaded settings' ``app_env`` key, or None before this module has built them."""
+    loaded = globals().get("settings")
+    return None if loaded is None else _non_blank(loaded.get("app_env", None))
+
+
 def get_app_env() -> str:
-    """Get application environment with proper priority.
+    """Return the application environment, resolved as scalo-rs resolves it.
 
     Priority order:
     1. APP_ENV environment variable
     2. ENVIRONMENT environment variable
     3. ENV environment variable
-    4. Default to "development"
+    4. The loaded settings' ``app_env`` key, so ``<PREFIX>_APP_ENV`` or
+       ``app_env`` in a settings file names it
+    5. Default to "development", with one warning per process
 
-    Each candidate is stripped of surrounding whitespace before use; a
-    value that is empty or whitespace-only is treated as unset and the
-    next variable in the priority order is tried instead.
+    Each candidate is stripped of surrounding whitespace before use, and a
+    value that is empty or whitespace-only is treated as unset.
     """
-    for name in ("APP_ENV", "ENVIRONMENT", "ENV"):
-        value = os.getenv(name)
-        if value is not None:
-            stripped = value.strip()
-            if stripped:
-                return stripped
-    return "development"
+    global _default_app_env_warned
+    app_env = _app_env_from_vars() or _app_env_from_cascade()
+    if app_env is not None:
+        return app_env
+    # Logged only where a handler records it, as scalo-rs logs only to a live subscriber.
+    if not _default_app_env_warned and _log.hasHandlers():
+        _default_app_env_warned = True
+        _log.warning(
+            "none of APP_ENV, ENVIRONMENT or ENV is set and the config has no app_env, so the app environment "
+            "defaults to development and production-only safety checks are disabled -- set APP_ENV=production, "
+            "or app_env: production in the config, on a production deployment"
+        )
+    return _DEFAULT_APP_ENV
 
 
 def is_production() -> bool:
@@ -590,7 +631,8 @@ def is_production() -> bool:
     return app_env.isascii() and app_env.lower() in ("production", "prod")
 
 
-APP_ENV = get_app_env()
+# The settings files are found before any settings exist, so the variables alone pick them.
+APP_ENV = _app_env_from_vars() or _DEFAULT_APP_ENV
 
 # Auto-detection settings (can be disabled via env var)
 AUTO_DETECT = control_flag("AUTO_DETECT", default=True)
@@ -990,7 +1032,7 @@ def get_config(
         _load_dotenv_layer(dotenv_cascade, dotenv_files)
 
     # Found after the .env load, so an APP_ENV that .env sets picks its settings.{env} files.
-    config_files = _discover_files(get_app_env()) if merge_existing else []
+    config_files = _discover_files(_app_env_from_vars() or _DEFAULT_APP_ENV) if merge_existing else []
 
     # Add additional files (higher priority than existing)
     if additional_files:

@@ -547,7 +547,7 @@ class TestPathNormalisation:
         assert "value" not in result
 
 
-# app environment variables, skip_verify, the verify mode, or the error production raises
+# app environment variables and settings app_env, skip_verify, the verify mode, or the error production raises
 SKIP_VERIFY_CASES = [
     ("unset, verify", {}, False, ssl.CERT_REQUIRED),
     ("unset, skip", {}, True, ssl.CERT_NONE),
@@ -558,6 +558,8 @@ SKIP_VERIFY_CASES = [
     ("ENVIRONMENT=prod, skip", {"ENVIRONMENT": "prod"}, True, "not permitted in production"),
     ("blank APP_ENV over ENV=production, skip", {"APP_ENV": " ", "ENV": "production"}, True, "not permitted"),
     ("APP_ENV=dev over ENV=production, skip", {"APP_ENV": "dev", "ENV": "production"}, True, ssl.CERT_NONE),
+    ("settings app_env production, skip", {"app_env": "production"}, True, "not permitted in production"),
+    ("APP_ENV=dev over settings production, skip", {"APP_ENV": "dev", "app_env": "production"}, True, ssl.CERT_NONE),
 ]
 
 
@@ -568,10 +570,19 @@ def test_skip_verify_is_refused_in_production_and_warns_elsewhere(
     monkeypatch, caplog, env, skip_verify, expected
 ) -> None:
     """skip_verify, scalo-rs's Vault setting, is refused in production and keeps the TLS 1.3 floor elsewhere."""
+    from scalo.config import config as config_module
+
     for name in ("APP_ENV", "ENVIRONMENT", "ENV"):
         monkeypatch.delenv(name, raising=False)
+    loaded = config_module.get_config(load_dotenv=False, merge_existing=False)
+    loaded.configure()
+    monkeypatch.setattr(config_module.settings, "_wrapped", loaded._wrapped)
     for name, value in env.items():
-        monkeypatch.setenv(name, value)
+        # The lower-case key is the loaded settings' app_env, the rest are variables.
+        if name.islower():
+            loaded.set(name, value)
+        else:
+            monkeypatch.setenv(name, value)
     config = OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN, skip_verify=skip_verify)
     if isinstance(expected, str):
         with pytest.raises(ValueError, match=expected) as raised:

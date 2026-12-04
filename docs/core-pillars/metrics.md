@@ -203,7 +203,7 @@ that takes `/v1/metrics` on the `http` protocol.
 The resource has `service.name`, `service.version`,
 `service.instance.id` and `deployment.environment.name` -- the stable
 semconv key, sourced from scalo's env detection
-(`APP_ENV` / `ENVIRONMENT` / `ENV`), so telemetry is tagged with the
+(`APP_ENV` / `ENVIRONMENT` / `ENV` / `app_env`), so telemetry is tagged with the
 tier without per-app wiring. `service.instance.id` is the first of
 `OTEL_RESOURCE_ATTRIBUTES`, `POD_NAME` and the hostname. `service.name` is
 `OTEL_SERVICE_NAME`, else the app's name as written, dashes kept.

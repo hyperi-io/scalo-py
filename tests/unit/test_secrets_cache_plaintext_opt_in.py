@@ -82,9 +82,23 @@ def test_encryption_key_wins_over_the_plaintext_opt_in(tmp_path):
     assert VALUE.hex().encode() not in cache_file.read_bytes()
 
 
-@pytest.mark.parametrize("app_env", ["production", "prod", "PRODUCTION"])
-def test_plaintext_opt_in_is_refused_in_production(tmp_path, monkeypatch, app_env):
-    monkeypatch.setenv("APP_ENV", app_env)
+@pytest.mark.parametrize(
+    ("source", "app_env"),
+    [("APP_ENV", "production"), ("APP_ENV", "prod"), ("APP_ENV", "PRODUCTION"), ("settings", "production")],
+)
+def test_plaintext_opt_in_is_refused_in_production(tmp_path, monkeypatch, source, app_env):
+    """The settings' app_env counts as the variables do, as it does in scalo-rs."""
+    from scalo.config import config as config_module
+
+    for name in ("APP_ENV", "ENVIRONMENT", "ENV"):
+        monkeypatch.delenv(name, raising=False)
+    if source == "APP_ENV":
+        monkeypatch.setenv("APP_ENV", app_env)
+    else:
+        loaded = config_module.get_config(load_dotenv=False, merge_existing=False)
+        loaded.configure()
+        loaded.set("app_env", app_env)
+        monkeypatch.setattr(config_module.settings, "_wrapped", loaded._wrapped)
 
     with pytest.raises(CacheError):
         DiskCache(CacheConfig(enabled=True, directory=str(tmp_path), allow_plaintext_disk_cache=True))
