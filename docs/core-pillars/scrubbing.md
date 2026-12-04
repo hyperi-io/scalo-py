@@ -17,7 +17,7 @@ The scrubber is [grippo](https://github.com/hyperi-io/grippo-rs), a Rust library
 | L2 credential fields | always on | the value under a credential name in a record's fields, a dict or a header pair |
 | L3 PII | `pii` | card numbers (Luhn), IBANs (mod-97), emails (literal and percent-encoded), international phone numbers, AU ABN, ACN, TFN and Medicare |
 
-There is no NLP or NER layer. Each finding becomes its rule's token: `[GITHUB_PAT_REDACTED]`, `[EMAIL_REDACTED]`, and `[CREDENTIAL_FIELD_REDACTED]` for a value masked by its name. With `hash_redaction` a secret or PII value becomes `[<RULE>_<16 hex>]`, the first 8 bytes of HMAC-SHA256 over the value, keyed by `LOG_SCRUB_HASH_KEY` or a random key per scrubber. A value masked by its name keeps the plain token.
+There is no NLP or NER layer. Each finding becomes its rule's token: `[GITHUB_PAT_REDACTED]`, `[EMAIL_REDACTED]`, and `[CREDENTIAL_FIELD_REDACTED]` for a value masked by its name. With `hash_redaction` a secret or PII value becomes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the value, keyed by `LOG_SCRUB_HASH_KEY` or a random key per scrubber. A value masked by its name keeps the plain token.
 
 L1 runs the gitleaks configuration grippo ships, and reports what gitleaks would: each rule's entropy threshold, the global allowlist and the rule's own allowlists judge the secret, so `AKIA` followed by sixteen `X` is left alone. The secret is the rule's `secretGroup`, else its first non-empty capture group, else the whole match, so the key name and quoting around it survive. A rule that reads a file path has nothing to read in log text and is left out: grippo lists those in `log_scrub_skipped_rules_total`.
 
@@ -30,7 +30,7 @@ from scalo.logger import setup
 from scalo.logger.scrub import ScrubConfig, build_scrubber
 
 scrubber = build_scrubber(ScrubConfig(
-    hash_redaction=True,    # [EMAIL_a3f5b2c4d6e8f001] lets you correlate without leaking
+    hash_redaction=True,    # [EMAIL_a3f5b2c4d6e8f0019c27e4b1d05a6f38] lets you correlate without leaking
 ))
 setup(scrubber=scrubber)
 ```

@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- grippo 0.3.0, and hashed tokens are 32 hex of HMAC-SHA384 (BEHAVIOUR CHANGE)
+
+scalo requires grippo 0.3.0. With `hash_redaction`, a value becomes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384, where it was 16 hex of HMAC-SHA256. A value logged before and after the upgrade no longer hashes to the same token. A `secrets.exclude_rules` id grippo doesn't know still warns and is left out, as before. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
+
+**Consumer adjustment** -- a search or join on hashed tokens matches the new 32-hex form, and spans the upgrade only by the plain value.
+
 ## Next release -- Config names match in ASCII case only (BEHAVIOUR CHANGE)
 
 A nested config name merges with one beneath it when the two differ in ASCII case alone, as scalo-rs merges them. `str.lower()` used to match them, so a titlecase digraph met its capital form, and the Kelvin sign met `k`. Two top-level names that Dynaconf's upper-casing makes one now log a warning naming both. See [core-pillars/config.md](core-pillars/config.md#how-layers-merge).
