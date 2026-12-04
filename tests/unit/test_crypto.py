@@ -23,7 +23,7 @@ import httpx
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa
 from cryptography.x509.oid import NameOID
 
 import scalo.crypto
@@ -33,6 +33,7 @@ from scalo.crypto import (
     OpenSslLists,
     PqcMode,
     ProfileOptions,
+    ProfileUnavailableError,
     TlsProfiles,
     openssl_supports_pqc,
     ssl_context,
@@ -90,9 +91,19 @@ def _allow_tls12(clean_tls, profile: CryptoProfile, allow: bool) -> None:
         clean_tls.set("tls", {"profiles": {profile.value: {"allow_tls12": allow}}})
 
 
-def _cert(tmp_path_factory):
-    """Write a P-384 self-signed certificate for localhost, returning (cert path, key path)."""
-    key = ec.generate_private_key(ec.SECP384R1())
+# Each certificate key the handshake tests serve, and the hash it signs with (None for ML-DSA).
+CERT_KEYS = {
+    "p384": (lambda: ec.generate_private_key(ec.SECP384R1()), hashes.SHA384()),
+    "p256": (lambda: ec.generate_private_key(ec.SECP256R1()), hashes.SHA256()),
+    "mldsa87": (mldsa.MLDSA87PrivateKey.generate, None),
+    "ed25519": (ed25519.Ed25519PrivateKey.generate, None),
+}
+
+
+def _cert(tmp_path_factory, kind: str = "p384"):
+    """Write a self-signed certificate for localhost on a ``CERT_KEYS`` key, returning (cert path, key path)."""
+    generate, digest = CERT_KEYS[kind]
+    key = generate()
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
     now = datetime.datetime.now(datetime.UTC)
     cert = (
@@ -104,7 +115,7 @@ def _cert(tmp_path_factory):
         .not_valid_before(now - datetime.timedelta(days=1))
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
-        .sign(key, hashes.SHA384())
+        .sign(key, digest)
     )
     d = tmp_path_factory.mktemp("certs")
     cf, kf = d / "srv.crt", d / "srv.key"
@@ -172,6 +183,53 @@ def _handshake(url: str, ctx: ssl.SSLContext) -> tuple[str | None, str]:
         cipher = ss.cipher()
         assert cipher is not None
         return ss.version(), cipher[0]
+
+
+@pytest.fixture(scope="module")
+def certs(tmp_path_factory):
+    """Map each ``CERT_KEYS`` kind to its (cert path, key path)."""
+    return {kind: tuple(str(path) for path in _cert(tmp_path_factory, kind)) for kind in CERT_KEYS}
+
+
+def _server_context(cert: tuple[str, str], groups: str | None = None, suites: str | None = None) -> ssl.SSLContext:
+    """A plain stdlib TLS 1.3 server context on ``cert``, with OpenSSL's groups and suites unless named."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(*cert)
+    if groups is not None:
+        ctx.set_groups(groups)
+    if suites is not None:
+        ctx.set_ciphersuites(suites)
+    return ctx
+
+
+def _pair(client: ssl.SSLContext, server: ssl.SSLContext) -> tuple[str | None, str, str | None]:
+    """Run one in-process handshake over a socket pair, returning the client's version, suite and group.
+
+    Raises:
+        ssl.SSLError: The handshake failed on the client side.
+    """
+    client_sock, server_sock = socket.socketpair()
+    client_sock.settimeout(10)
+    server_sock.settimeout(10)
+
+    def accept() -> None:
+        # The server's own failure shows as the client's alert, so it is not re-raised here.
+        try:
+            server.wrap_socket(server_sock, server_side=True).close()
+        except ssl.SSLError, OSError:
+            server_sock.close()
+
+    thread = threading.Thread(target=accept)
+    thread.start()
+    try:
+        with client.wrap_socket(client_sock, server_hostname="localhost") as tls:
+            cipher = tls.cipher()
+            assert cipher is not None
+            return tls.version(), cipher[0], tls.group()
+    finally:
+        client_sock.close()
+        thread.join(10)
 
 
 # --- scalo-rs parity: crypto_profiles_parity.json -------------------------------
@@ -406,6 +464,88 @@ def test_a_tls12_only_peer(clean_tls, tls12_server, profile, allow_tls12, expect
             _handshake(url, ctx)
     else:
         assert _handshake(url, ctx) == expected
+
+
+# client profile, server certificate, server groups (None for OpenSSL's), the group agreed or ssl.SSLError
+GROUP_CASES = [
+    ("standard leads with X25519MLKEM768", STANDARD, "p384", None, "X25519MLKEM768"),
+    ("standard to a P-256 certificate", STANDARD, "p256", None, "X25519MLKEM768"),
+    ("standard takes ML-KEM-1024", STANDARD, "p384", "MLKEM1024:secp384r1", "MLKEM1024"),
+    ("standard falls back to P-256", STANDARD, "p384", "prime256v1", "secp256r1"),
+    ("standard refuses an X25519-only server", STANDARD, "p384", "X25519", ssl.SSLError),
+    ("standard refuses an Ed25519 certificate", STANDARD, "ed25519", None, ssl.SSLError),
+    ("cnsa2 leads with MLKEM1024", CNSA2, "p384", "X25519MLKEM768:MLKEM1024:secp384r1", "MLKEM1024"),
+    ("cnsa2 takes the P-384 hybrid", CNSA2, "p384", "SecP384r1MLKEM1024:X25519", "SecP384r1MLKEM1024"),
+    ("cnsa2 falls back to P-384", CNSA2, "p384", "secp384r1", "secp384r1"),
+    ("cnsa2 refuses an X25519-only server", CNSA2, "p384", "X25519", ssl.SSLError),
+    ("cnsa2 refuses a P-256 certificate", CNSA2, "p256", None, ssl.SSLError),
+    ("cnsa2 takes an ML-DSA-87 certificate", CNSA2, "mldsa87", "MLKEM1024", "MLKEM1024"),
+    ("cnsa2-strict on ML-KEM-1024 and ML-DSA-87", CNSA2_STRICT, "mldsa87", "MLKEM1024:secp384r1", "MLKEM1024"),
+    ("cnsa2-strict refuses a P-384 certificate", CNSA2_STRICT, "p384", "MLKEM1024", ssl.SSLError),
+    ("cnsa2-strict refuses a P-384 group", CNSA2_STRICT, "mldsa87", "secp384r1", ssl.SSLError),
+]
+
+
+@pytest.mark.parametrize(
+    ("profile", "cert", "groups", "expected"), [c[1:] for c in GROUP_CASES], ids=[c[0] for c in GROUP_CASES]
+)
+def test_each_context_offers_its_profiles_groups_and_signatures(certs, profile, cert, groups, expected):
+    """A cnsa2 context sets its groups and signatures on itself, so a server outside them is refused."""
+    client = ssl_context(profile, cafile=certs[cert][0])
+    server = _server_context(certs[cert], groups)
+    if expected is ssl.SSLError:
+        with pytest.raises(ssl.SSLError):
+            _pair(client, server)
+    else:
+        assert _pair(client, server) == ("TLSv1.3", "TLS_AES_256_GCM_SHA384", expected)
+
+
+@pytest.mark.parametrize("profile", list(CryptoProfile))
+@pytest.mark.parametrize("suite", ["TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"])
+def test_every_profile_agrees_aes_256_gcm_alone(certs, profile, suite):
+    """The server offers one suite and a group and signature every profile has, so the suite alone decides."""
+    client = ssl_context(profile, cafile=certs["mldsa87"][0])
+    server = _server_context(certs["mldsa87"], "X25519MLKEM768:MLKEM1024:secp384r1", suite)
+    if suite == "TLS_AES_256_GCM_SHA384":
+        assert _pair(client, server)[:2] == ("TLSv1.3", suite)
+    else:
+        with pytest.raises(ssl.SSLError):
+            _pair(client, server)
+
+
+@pytest.mark.parametrize(
+    ("profile", "lists"),
+    [
+        (CNSA2, CNSA2.openssl_lists(False).__replace__(groups="MLKEM1024:NoSuchGroup")),
+        (CNSA2_STRICT, CNSA2_STRICT.openssl_lists(False).__replace__(sigalgs="no_such_sigalg")),
+    ],
+    ids=["groups", "sigalgs"],
+)
+def test_a_cnsa2_context_fails_closed_on_lists_openssl_refuses(profile, lists):
+    """Where OpenSSL refuses the lists, as one before 3.5 refuses ML-KEM, no context is returned."""
+    with pytest.raises(ProfileUnavailableError, match=f"TLS profile `{profile.value}` needs OpenSSL 3.5"):
+        scalo.crypto._apply_lists(ssl.create_default_context(), profile, lists)
+
+
+@pytest.mark.parametrize(
+    "lists",
+    [
+        STANDARD.openssl_lists(False).__replace__(groups="X25519MLKEM768:NoSuchGroup"),
+        STANDARD.openssl_lists(False).__replace__(sigalgs="no_such_sigalg"),
+    ],
+    ids=["groups", "sigalgs"],
+)
+def test_standard_falls_back_to_openssls_lists_with_one_warning(certs, caplog, lists):
+    """standard keeps OpenSSL's groups and signatures whole, so it still agrees X25519 with a classical server."""
+    with caplog.at_level("WARNING", logger="scalo.crypto"):
+        for _ in range(2):
+            client = ssl.create_default_context(cafile=certs["p384"][0])
+            scalo.crypto._apply_lists(client, STANDARD, lists)
+    assert [r.getMessage() for r in caplog.records if "falls back" in r.getMessage()] == [
+        f"TLS profile standard falls back to OpenSSL's groups and signature algorithms: {ssl.OPENSSL_VERSION} "
+        f"refused the profile's ({caplog.records[0].args[2]}), so connections use classical key exchange"
+    ]
+    assert _pair(client, _server_context(certs["p384"], "X25519"))[2] == "x25519"
 
 
 def test_openssl_pqc_capability_matches_runtime():
