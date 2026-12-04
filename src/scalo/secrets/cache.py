@@ -260,6 +260,11 @@ class DiskCache:
             if self._enc_key is not None and crypto is not None:
                 try:
                     data = crypto.open_envelope(self._enc_key, data, crypto.aad_for(secret_name))
+                except crypto.RetiredEnvelopeError:
+                    # An entry from before HKDF-SHA384 is expected after an upgrade, so it is no warning.
+                    logger.debug("Cache entry is a retired envelope version", extra={"secret_name": secret_name})
+                    path.unlink(missing_ok=True)
+                    return None
                 except Exception as e:
                     # Wrong key, tampered data, or a legacy (pre-AES-256)
                     # entry that won't parse: treat as a cache miss and
