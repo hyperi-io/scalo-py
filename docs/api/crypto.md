@@ -36,7 +36,7 @@ tls:
 
 A profile the section leaves out keeps its default. An unknown profile or key, a `cnsa2-strict` entry, a missing or non-bool `allow_tls12`, or `allow_tls12` on `cnsa2` raises `ValueError` when a context is minted.
 
-`ssl_context` sets the version floor, the TLS 1.2 suites and certificate checks. Its TLS 1.3 suites, groups and signature algorithms are OpenSSL's defaults.
+Each `SSLContext` takes its profile's lists on itself, through Python 3.15's `set_ciphersuites`, `set_groups`, `set_client_sigalgs` and `set_server_sigalgs`, so two profiles live side by side in one process. Every profile sets the version floor, the TLS 1.3 and 1.2 suites, and its groups and signature algorithms. OpenSSL before 3.5 refuses the ML-KEM groups. There `cnsa2` and `cnsa2-strict` fail closed, and `ssl_context` raises `ProfileUnavailableError`, while `standard` takes OpenSSL's groups and signature algorithms with one warning. `apply_groups_and_sigalgs` in `openssl_lists` is about scalo-rs's Kafka clients, which leave `standard`'s lists to OpenSSL.
 
 Certificate verification is always on. There is no setting or argument that turns it off or lowers the floor below the profile's. `cafile=` or `capath=` trusts a private CA.
 

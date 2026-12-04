@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- A TLS context sets its profile's suites, groups and signatures (BEHAVIOUR CHANGE)
+
+`ssl_context` sets TLS_AES_256_GCM_SHA384 as the one TLS 1.3 suite on every profile, where it took OpenSSL's three. Each context sets its profile's groups and signature algorithms on itself, so a `standard` client refuses a server with only X25519 or an Ed25519 certificate, and a `cnsa2` one a P-256 certificate too. Where OpenSSL refuses those lists, as one before 3.5 does, `cnsa2` and `cnsa2-strict` raise `ProfileUnavailableError`, and `standard` takes OpenSSL's lists with one warning. See [api/crypto.md](api/crypto.md).
+
+**Consumer adjustment** -- a peer with neither AES-256-GCM nor a group the profile lists needs a TLS-terminating proxy. A `cnsa2` app runs on OpenSSL 3.5 or later.
+
 ## Next release -- Three TLS profiles: `standard`, `cnsa2`, `cnsa2-strict` (BEHAVIOUR CHANGE)
 
 `CryptoProfile` is `STANDARD` (the default), `CNSA2` and `CNSA2_STRICT`, scalo-rs 2.14.67's profiles. `STRONG` and `COMMERCIAL` are gone. Every profile is TLS 1.3 only by default, and `standard` turns TLS 1.2 on with `tls.profiles.standard.allow_tls12: true`. `strong`, `commercial`, `prod` and `devtest` load as `standard`, and `highsec` as `cnsa2`, each with one warning per process. `tls.verify`, `tls.allow_weak`, `SCALO_TLS_VERIFY`, `SCALO_TLS_ALLOW_WEAK`, the `verify=` and `allow_weak=` arguments, `tls_verify_default()` and `tls_allow_weak()` are removed, and `HttpClient(verify=False)` raises `ValueError`. Certificate verification is always on. OpenBao's `skip_verify` stays, as scalo-rs's does, and `OpenBaoProvider` raises `ValueError` for it in production. See [api/crypto.md](api/crypto.md).

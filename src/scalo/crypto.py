@@ -27,6 +27,10 @@ Certificate verification is always on.
 One profile mints an :class:`ssl.SSLContext`, which httpx, aiohttp, urllib3, asyncpg and aiokafka take as
 it is, and the :class:`TlsParts` primitives (paths and strings) for libpq, librdkafka and the config
 emitters. :meth:`CryptoProfile.openssl_lists` gives the profile in OpenSSL 3.5's names.
+
+Each context takes its profile's lists, groups and signature algorithms included, through Python
+3.15's per-context setters. Where OpenSSL refuses them, as one before 3.5 does, the cnsa2 profiles fail
+closed and ``standard`` takes OpenSSL's defaults with one warning.
 """
 
 import enum
@@ -67,9 +71,9 @@ class OpenSslLists:
     """A profile in OpenSSL 3.5's names, from :meth:`CryptoProfile.openssl_lists`.
 
     Attributes:
-        apply_groups_and_sigalgs: Whether ``groups`` and ``sigalgs`` are set on OpenSSL. False for
-            ``standard``, which takes OpenSSL's defaults and so runs on an OpenSSL before 3.5. True
-            for the cnsa2 profiles, which fail closed there.
+        apply_groups_and_sigalgs: Whether scalo-rs's Kafka clients set ``groups`` and ``sigalgs`` on
+            librdkafka. False for ``standard``, which leaves them to OpenSSL there. An in-process
+            context sets them on every profile.
         min_protocol: The lowest version as OpenSSL's ``MinProtocol`` takes it, ``TLSv1.3`` or
             ``TLSv1.2``.
         tls13_ciphersuites: The TLS 1.3 suites, for OpenSSL's ``Ciphersuites``.
@@ -342,14 +346,48 @@ def openssl_supports_pqc() -> bool:
     return ssl.OPENSSL_VERSION_INFO[:3] >= (3, 5, 0)
 
 
-def _warn_pqc_once() -> None:
-    if openssl_supports_pqc():
+class ProfileUnavailableError(RuntimeError):
+    """The runtime OpenSSL can't take a fail-closed profile's groups or signature algorithms."""
+
+
+def _apply_lists(ctx: ssl.SSLContext, profile: CryptoProfile, lists: OpenSslLists) -> None:
+    """Set the profile's floor, suites, groups and signature algorithms on ``ctx``.
+
+    Raises:
+        ProfileUnavailableError: OpenSSL refused a cnsa2 profile's groups or signature algorithms.
+    """
+    ctx.minimum_version = _TLS_VERSIONS[lists.min_protocol]
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
+    ctx.set_ciphersuites(lists.tls13_ciphersuites)
+    # Narrows TLS 1.2 to the profile's ECDHE AES-256-GCM suites, a subset of the stdlib default list.
+    # nosemgrep: python.lang.security.audit.insecure-transport.ssl.no-set-ciphers.no-set-ciphers
+    ctx.set_ciphers(_TLS12_SUITES)
+    # Tried on a throwaway context first, so a refusal leaves ``ctx`` on OpenSSL's lists, not half of each.
+    try:
+        _set_groups_and_sigalgs(ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT), lists)
+    except ssl.SSLError as e:
+        if profile.fails_closed:
+            raise ProfileUnavailableError(
+                f"TLS profile `{profile.value}` needs OpenSSL 3.5 or later with groups {lists.groups} and "
+                f"signature algorithms {lists.sigalgs}, and {ssl.OPENSSL_VERSION} refused them: {e}"
+            ) from e
+        _warn_once(
+            "pqc",
+            "TLS profile %s falls back to OpenSSL's groups and signature algorithms: %s refused the profile's (%s), "
+            "so connections use classical key exchange",
+            profile.value,
+            ssl.OPENSSL_VERSION,
+            e,
+        )
         return
-    _warn_once(
-        "pqc",
-        "post-quantum TLS unavailable: OpenSSL %s < 3.5 has no ML-KEM; connections use classical key exchange",
-        ssl.OPENSSL_VERSION,
-    )
+    _set_groups_and_sigalgs(ctx, lists)
+
+
+def _set_groups_and_sigalgs(ctx: ssl.SSLContext, lists: OpenSslLists) -> None:
+    """Set the groups and signature algorithms ``lists`` names on ``ctx``, for both ends of a handshake."""
+    ctx.set_groups(lists.groups)
+    ctx.set_server_sigalgs(lists.sigalgs)
+    ctx.set_client_sigalgs(lists.sigalgs)
 
 
 def _lists(profile: CryptoProfile) -> OpenSslLists:
@@ -368,7 +406,10 @@ def ssl_context(
 ) -> ssl.SSLContext:
     """Mint a client ``ssl.SSLContext`` with the profile's posture (the object form).
 
-    Sets the version floor and the TLS 1.2 suites, and checks the peer certificate and hostname.
+    Sets the version floor, the TLS 1.3 and 1.2 suites, the groups and the signature algorithms, and
+    checks the peer certificate and hostname. Where OpenSSL refuses the groups or signature algorithms,
+    as one before 3.5 does, the cnsa2 profiles fail closed and ``standard`` takes OpenSSL's with one
+    warning.
 
     Args:
         profile: The profile.
@@ -380,15 +421,11 @@ def ssl_context(
 
     Raises:
         ValueError: The cascade's ``tls`` section is malformed.
+        ProfileUnavailableError: OpenSSL refused a cnsa2 profile's groups or signature algorithms.
     """
     lists = _lists(profile)
     ctx = ssl.create_default_context(cafile=cafile, capath=capath)
-    ctx.minimum_version = _TLS_VERSIONS[lists.min_protocol]
-    ctx.maximum_version = ssl.TLSVersion.TLSv1_3
-    # Narrows TLS 1.2 to the profile's ECDHE AES-256-GCM suites, a subset of the stdlib default list.
-    # nosemgrep: python.lang.security.audit.insecure-transport.ssl.no-set-ciphers.no-set-ciphers
-    ctx.set_ciphers(_TLS12_SUITES)
-    _warn_pqc_once()
+    _apply_lists(ctx, profile, lists)
     return ctx
 
 
@@ -454,6 +491,7 @@ __all__ = [
     "OpenSslLists",
     "PqcMode",
     "ProfileOptions",
+    "ProfileUnavailableError",
     "TlsParts",
     "TlsProfiles",
     "emit_aws_lb_ssl_policy",
