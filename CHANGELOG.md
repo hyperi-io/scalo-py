@@ -3,6 +3,37 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.17](https://github.com/hyperi-io/scalo-py/compare/v2.32.16...v2.32.17) (2026-12-04)
+
+### Bug Fixes
+
+* **cli:** escape server text in OpenAPI CLI error messages ([cf118e3](https://github.com/hyperi-io/scalo-py/commit/cf118e39b1e3ae6a101de0e86f261e5ff4d6ca85))
+* **config:** apply dynaconf_merge marks across files ([8d0cf9d](https://github.com/hyperi-io/scalo-py/commit/8d0cf9d86c42ee92879bdcb5d6ed37a57d5eade3))
+* **config:** match config names in ASCII case only ([a17d6cf](https://github.com/hyperi-io/scalo-py/commit/a17d6cf0250bfef541c5fb2566d3220ed9ce9f6f))
+* **config:** read the settings' app_env as scalo-rs does ([4288c0a](https://github.com/hyperi-io/scalo-py/commit/4288c0aceb2eb74f076d90035e7115cb0400cb7a)), closes [#248](https://github.com/hyperi-io/scalo-py/issues/248)
+* **config:** skip a directory-store table that isn't UTF-8 ([a6f8d63](https://github.com/hyperi-io/scalo-py/commit/a6f8d6306284b31d18e19b09b1afb3167539bb23))
+* **config:** stop directory-store commits going into parent repos ([e9d8e23](https://github.com/hyperi-io/scalo-py/commit/e9d8e233b97bcaf3eee32571c39faf579c948fc7))
+* **config:** treat non-UTF-8 env values as unset ([59273ca](https://github.com/hyperi-io/scalo-py/commit/59273cac03cd7954706e509b9d0d47a055dd9b45)), closes [hyperi-io/scalo-rs#729](https://github.com/hyperi-io/scalo-rs/issues/729)
+* **crypto:** add server_ssl_context for TLS listeners ([03ae93c](https://github.com/hyperi-io/scalo-py/commit/03ae93c6c53291dc2be998a66c49d70ad6c49b1a)), closes [#246](https://github.com/hyperi-io/scalo-py/issues/246)
+* **crypto:** name the TLS profiles standard, cnsa2 and cnsa2-strict ([05fe13f](https://github.com/hyperi-io/scalo-py/commit/05fe13f92825d78b543324ba00c0c0b3835b8b66))
+* **crypto:** set each profile's suites, groups and signatures per context ([7e6c0ea](https://github.com/hyperi-io/scalo-py/commit/7e6c0ea140b15b95e2d85ee0e36ff5bd17822ed3))
+* **deps:** move to grippo 0.3.0 ([5aa44fa](https://github.com/hyperi-io/scalo-py/commit/5aa44fa084c97fcc58893184ea18f6b0f7f3d365))
+* **deps:** require grippo 0.3.1 ([2a5787b](https://github.com/hyperi-io/scalo-py/commit/2a5787ba7d242754be747a0d935a460a415ffa28))
+* **deps:** vendor scalo-rs v2.14.68 ([845b71d](https://github.com/hyperi-io/scalo-py/commit/845b71d3d09f6a0f206e9db971d5130eb2505d11))
+* **expression:** count string code points in size() ([636f748](https://github.com/hyperi-io/scalo-py/commit/636f7486485f7a39440220947d9928646e478275))
+* **expression:** report a lone surrogate instead of raising ([6d23a85](https://github.com/hyperi-io/scalo-py/commit/6d23a85773d9ce857d1a5fb33d063c94b78928e9))
+* **health:** send probe bodies as scalo-rs does ([426cce1](https://github.com/hyperi-io/scalo-py/commit/426cce1e4c8616d0a5bb7064a75b2425d45d803e))
+* **http:** accept ASCII digits for Retry-After seconds ([b897081](https://github.com/hyperi-io/scalo-py/commit/b897081723239967fd1e4194eaf04d4ad88e73e6))
+* **kafka:** add scalo-rs's tls section and TLS floor to Kafka configs ([cc84924](https://github.com/hyperi-io/scalo-py/commit/cc849244b2753ac1b3f3096ad418f8a998d203ad))
+* **logger:** catch grippo scrubber build panics ([b422ade](https://github.com/hyperi-io/scalo-py/commit/b422adee71f9895a3988281c0eca6e4b28f58dcd))
+* **logger:** reject custom credential names grippo can't match ([62ab161](https://github.com/hyperi-io/scalo-py/commit/62ab161edcaf83e3a95ed0f6e8a1d2184962d959))
+* **logger:** stop a message forging text lines and CI commands ([4e5d19f](https://github.com/hyperi-io/scalo-py/commit/4e5d19f66acfd9b3455d4e74639fc9e42ee4a905))
+* **logger:** write a record with a lone surrogate to the log file ([11d7f68](https://github.com/hyperi-io/scalo-py/commit/11d7f68ebb40436c05d7058377361713cdeeb31d))
+* **metrics:** fix surrogate encoding and reject name collisions ([416b565](https://github.com/hyperi-io/scalo-py/commit/416b56504a7dd506056faa99231a57fbaddd9ee3))
+* raise minimum Python version to 3.15 ([a5a2ab2](https://github.com/hyperi-io/scalo-py/commit/a5a2ab2cf82d3973a8f0727ee709d7bbab0d4ea3))
+* **secrets:** derive the cache key with HKDF-SHA384 ([f7c4e8f](https://github.com/hyperi-io/scalo-py/commit/f7c4e8ff43eb2b184040bb3add200147440c1c5a))
+* **secrets:** drop a byte-order mark from a file: credential ([470eaad](https://github.com/hyperi-io/scalo-py/commit/470eaad496cfa5e563adef42fc996851ce9692f8))
+
 ## [2.32.16](https://github.com/hyperi-io/scalo-py/compare/v2.32.15...v2.32.16) (2026-12-02)
 
 ### Bug Fixes
