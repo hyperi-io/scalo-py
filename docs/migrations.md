@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- The secrets disk cache derives its key with HKDF-SHA384 (BEHAVIOUR CHANGE)
+
+The disk cache writes envelope version 2, keyed through HKDF-SHA384 with a new salt, as scalo-rs 2.14.67 does. A version 1 entry reads as a miss: the file is dropped and the secret fetched from its source. See [api/secrets.md](api/secrets.md#caching).
+
+**Consumer adjustment** -- none for one app. Apps that share a cache directory move to this release and scalo-rs 2.14.67 together, or each refetches what the other wrote.
+
 ## Next release -- Probe bodies are compact JSON ending in a newline (BEHAVIOUR CHANGE)
 
 `/livez` and `/readyz`, on the observability port and in `create_health_router`, answer `{"status":"ready"}` and a newline, byte for byte what scalo-rs sends, where they answered `{"status": "ready"}` with no newline. The observability port's error bodies end in a newline too. See [core-pillars/health.md](core-pillars/health.md).

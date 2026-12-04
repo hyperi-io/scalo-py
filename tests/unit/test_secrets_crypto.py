@@ -36,6 +36,38 @@ def test_opens_the_envelope_scalo_rs_sealed() -> None:
     assert opened == case["plaintext"].encode()
 
 
+def test_derives_the_key_scalo_rs_derives() -> None:
+    """HKDF-SHA384 over the v2 salt gives scalo-rs's known-answer key."""
+    case = SCALO_RS_ENVELOPE
+    assert crypto._derive_key(case["kdf_user_key"].encode()).hex() == case["kdf_key_hex"]
+    assert case["kdf_key_hex"] == "7e437b09dbb9133746c73846315dda9d465e0449cf297e700b83c98eab595ac1"
+
+
+# The version 1 envelope scalo-rs sealed under the fixture's key and slot, before HKDF-SHA384.
+RETIRED_V1 = b'{"v":1,"nonce":"e6lzvA4Se6gKh6aj","ct":"3YO8ohZ66vGVtcUY3Tv9tgEgzuCFLCA3le_fTcM"}'
+FIXTURE_CT = json.loads(SCALO_RS_ENVELOPE["envelope"])["ct"]
+
+
+@pytest.mark.parametrize(
+    ("envelope", "error", "reason"),
+    [
+        (RETIRED_V1, crypto.RetiredEnvelopeError, "envelope version 1 is retired"),
+        (b'{"v":3,"nonce":"e6lzvA4Se6gKh6aj","ct":"' + FIXTURE_CT.encode() + b'"}', CacheError, "version 3"),
+        (b'{"v":2.0,"nonce":"e6lzvA4Se6gKh6aj","ct":"' + FIXTURE_CT.encode() + b'"}', CacheError, "version 2.0"),
+        (b'{"v":true,"nonce":"e6lzvA4Se6gKh6aj","ct":"' + FIXTURE_CT.encode() + b'"}', CacheError, "version True"),
+        (b'{"v":2,"nonce":"e6lzvA4Se6g","ct":"' + FIXTURE_CT.encode() + b'"}', CacheError, "nonce length 8"),
+    ],
+    ids=["v1-retired", "v3", "float-version", "bool-version", "short-nonce"],
+)
+def test_other_versions_and_short_nonces_never_decrypt(envelope: bytes, error: type[CacheError], reason: str) -> None:
+    """A v1 envelope is retired even under the key that sealed it, and any other version is invalid."""
+    case = SCALO_RS_ENVELOPE
+    with pytest.raises(error, match=reason) as raised:
+        crypto.open_envelope(case["key"].encode(), envelope, crypto.aad_for(case["cache_key"]))
+    if error is CacheError:
+        assert not isinstance(raised.value, crypto.RetiredEnvelopeError)
+
+
 @pytest.mark.parametrize(
     ("key", "cache_key"),
     [("wrong-key", SCALO_RS_ENVELOPE["cache_key"]), (SCALO_RS_ENVELOPE["key"], "other_slot")],
@@ -52,10 +84,10 @@ def test_round_trip_recovers_plaintext() -> None:
     assert crypto.open_envelope(KEY, env, AAD) == pt
 
 
-def test_envelope_is_v1_aes256gcm_json() -> None:
+def test_envelope_is_v2_aes256gcm_json() -> None:
     env = crypto.seal(KEY, b"x", AAD)
     obj = json.loads(env)
-    assert obj["v"] == 1
+    assert obj["v"] == 2
     assert set(obj) == {"v", "nonce", "ct"}
     # 12-byte nonce, base64url-no-pad (16 chars).
     assert len(obj["nonce"]) == 16
@@ -95,7 +127,7 @@ def test_aad_domain_separation_blocks_bare_key_reuse() -> None:
 def test_unsupported_version_rejected() -> None:
     env = crypto.seal(KEY, b"data", AAD)
     obj = json.loads(env)
-    obj["v"] = 2
+    obj["v"] = 3
     with pytest.raises(CacheError):
         crypto.open_envelope(KEY, json.dumps(obj).encode(), AAD)
 
@@ -121,7 +153,7 @@ def test_nonces_are_unique_across_seals() -> None:
         seen.add(env)
 
 
-def test_looks_like_envelope_detects_v1_form() -> None:
+def test_looks_like_envelope_detects_the_envelope_form() -> None:
     env = crypto.seal(KEY, b"x", AAD)
     assert crypto.looks_like_envelope(env)
 

@@ -9,6 +9,9 @@ import pytest
 from scalo.secrets.cache import DiskCache
 from scalo.secrets.types import CacheConfig, SecretValue
 
+# The version 1 envelope scalo-rs sealed under "kat-key" for slot "kat_slot", keyed through HKDF-SHA256.
+RETIRED_ENVELOPE = b'{"v":1,"nonce":"e6lzvA4Se6gKh6aj","ct":"3YO8ohZ66vGVtcUY3Tv9tgEgzuCFLCA3le_fTcM"}'
+
 
 class TestDiskCache:
     """Tests for DiskCache.
@@ -175,7 +178,7 @@ class TestDiskCache:
         assert b"sensitive-data".hex().encode() not in raw_content
         assert b"data_hex" not in raw_content
         envelope = json.loads(raw_content.decode("utf-8"))
-        assert envelope["v"] == 1
+        assert envelope["v"] == 2
         assert "nonce" in envelope
         assert "ct" in envelope
 
@@ -208,6 +211,19 @@ class TestDiskCache:
         # Should return None (decryption fails gracefully)
         result = cache2.get("secret")
         assert result is None
+
+    def test_a_retired_envelope_reads_as_a_miss_and_is_dropped(self, tmp_path, caplog):
+        """A version 1 entry from before HKDF-SHA384 is a quiet miss, and the file goes so a fetch rewrites it."""
+        config = CacheConfig(enabled=True, directory=str(tmp_path), encryption_key=b"kat-key")
+        cache = DiskCache(config)
+        cache.set("kat_slot", SecretValue(data=b"data", fetched_at=datetime.now(UTC)))
+        path = cache._key_to_path("kat_slot")
+        path.write_bytes(RETIRED_ENVELOPE)
+        with caplog.at_level("DEBUG", logger="scalo.secrets.cache"):
+            assert cache.get("kat_slot") is None
+        assert not path.exists()
+        assert [r.levelname for r in caplog.records if "envelope" in r.getMessage()] == ["DEBUG"]
+        assert not any(r.getMessage() == "Cache decryption failed" for r in caplog.records)
 
     def test_string_encryption_key(self, tmp_path):
         """Test that string encryption keys work."""

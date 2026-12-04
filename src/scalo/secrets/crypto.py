@@ -4,10 +4,12 @@ Python twin of the scalo-rs ``secrets::crypto`` module. Both sides share
 the wire format so a cache written by one language is readable by the
 other when the ``encryption_key`` matches:
 
-- JSON envelope ``{"v":1,"nonce":<b64url-nopad 12B>,"ct":<b64url-nopad>}``
-- HKDF-SHA256 key derivation with a fixed library-domain salt + info, so
+- JSON envelope ``{"v":2,"nonce":<b64url-nopad 12B>,"ct":<b64url-nopad>}``
+- HKDF-SHA384 key derivation with a fixed library-domain salt + info, so
   any-length key material (a passphrase or a pre-existing 32-byte key
   encoded as text) normalises to a 32-byte AES-256 key.
+- A version 1 envelope, keyed through HKDF-SHA256, is never opened: the
+  cache reads it as a miss and rewrites it as version 2.
 - Domain-separated AAD bound to the cache-key name, so an envelope for
   one secret cannot be renamed into another's slot and still decrypt.
 - Random 96-bit nonce per entry (AES-GCM standard).
@@ -29,16 +31,24 @@ from .exceptions import CacheError
 # HKDF salt -- fixed per-library so two services with the same
 # encryption_key derive the same key ("same key = same cache"). Not
 # secret. Byte-identical to scalo-rs HKDF_SALT for cross-language parity.
-_HKDF_SALT = b"scalo::secrets::cache::v1::hkdf-salt-32bytes!"
+_HKDF_SALT = b"scalo::secrets::cache::v2::hkdf-salt"
 _HKDF_INFO = b"scalo secrets disk cache AES-256-GCM key"
 
-_ENVELOPE_VERSION = 1
+_ENVELOPE_VERSION = 2
+_RETIRED_VERSION = 1
 _NONCE_LEN = 12  # 96 bits -- standard for AES-GCM
 
 # AAD prefix. Domain-separates the cache AAD namespace so a future reuse
 # of seal/open for a different purpose cannot share AAD values with the
 # cache by accident. Byte-identical to scalo-rs AAD_DOMAIN.
 _AAD_DOMAIN = b"scalo:secrets-cache:v1:"
+
+
+class RetiredEnvelopeError(CacheError):
+    """A version 1 envelope, keyed through HKDF-SHA256, which is never opened."""
+
+    def __init__(self) -> None:
+        super().__init__(f"cache envelope version {_RETIRED_VERSION} is retired")
 
 
 def aad_for(cache_key: str) -> bytes:
@@ -49,12 +59,12 @@ def aad_for(cache_key: str) -> bytes:
 def _derive_key(user_key: bytes) -> bytes:
     """Derive a 32-byte AES-256-GCM key from user-supplied key material.
 
-    HKDF-SHA256 with the fixed library-domain salt + info. Mirrors the
+    HKDF-SHA384 with the fixed library-domain salt + info. Mirrors the
     Rust ``derive_key`` (IKM = the raw key bytes), so identical key
     material yields an identical derived key in both languages.
     """
     hkdf = HKDF(
-        algorithm=hashes.SHA256(),
+        algorithm=hashes.SHA384(),
         length=32,
         salt=_HKDF_SALT,
         info=_HKDF_INFO,
@@ -74,7 +84,7 @@ def _b64d(text: str) -> bytes:
 
 
 def looks_like_envelope(raw: bytes) -> bool:
-    """Cheap check that ``raw`` is a v1 AES-256-GCM envelope.
+    """Cheap check that ``raw`` is an AES-256-GCM envelope of any version.
 
     Starts with ``{`` and contains the version key. Avoids a full JSON
     parse on legacy Fernet tokens or plaintext-JSON cache entries.
@@ -111,7 +121,8 @@ def open_envelope(user_key: bytes, envelope_bytes: bytes, aad: bytes) -> bytes:
     """Open an envelope produced by :func:`seal`. Same ``aad`` required.
 
     Raises:
-        CacheError: on malformed envelope, wrong version, bad base64, or
+        RetiredEnvelopeError: on a version 1 envelope, whatever its key.
+        CacheError: on malformed envelope, a version other than 2, bad base64, or
             auth failure (wrong key / AAD / tampered ciphertext). The
             wrong-key and wrong-AAD paths return the same error -- no
             oracle.
@@ -122,10 +133,13 @@ def open_envelope(user_key: bytes, envelope_bytes: bytes, aad: bytes) -> bytes:
         raise CacheError(f"envelope parse: {exc}") from exc
 
     if not isinstance(envelope, dict) or "v" not in envelope:
-        raise CacheError("envelope parse: not a v1 envelope")
+        raise CacheError("envelope parse: not a cache envelope")
 
     version = envelope.get("v")
-    if version != _ENVELOPE_VERSION:
+    # The version is an integer, as scalo-rs's u8 field is, so true and 2.0 are refused.
+    if type(version) is int and version == _RETIRED_VERSION:
+        raise RetiredEnvelopeError
+    if type(version) is not int or version != _ENVELOPE_VERSION:
         raise CacheError(f"unsupported envelope version {version} (expected {_ENVELOPE_VERSION})")
 
     try:
@@ -144,4 +158,4 @@ def open_envelope(user_key: bytes, envelope_bytes: bytes, aad: bytes) -> bytes:
         raise CacheError("decrypt failed: wrong key, wrong AAD, or tampered data") from exc
 
 
-__all__ = ["aad_for", "looks_like_envelope", "open_envelope", "seal"]
+__all__ = ["RetiredEnvelopeError", "aad_for", "looks_like_envelope", "open_envelope", "seal"]

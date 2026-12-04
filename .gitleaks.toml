@@ -38,4 +38,6 @@ regexes = [
     '''jwt_secret_xyz789''',
     '''sk-1234567890''',
     '''sk-123_ABC-xyz''',
+    # scalo-rs's HKDF-SHA384 known answer for "correct horse battery staple", in secrets_cache_envelope.json.
+    '''7e437b09dbb9133746c73846315dda9d465e0449cf297e700b83c98eab595ac1''',
 ]
