@@ -581,6 +581,15 @@ def get_app_env() -> str:
     return "development"
 
 
+def is_production() -> bool:
+    """Return True when :func:`get_app_env` is ``production`` or ``prod`` in ASCII case, as scalo-rs decides.
+
+    Settings that are insecure by design, such as OpenBao's ``skip_verify``, are refused when this holds.
+    """
+    app_env = get_app_env()
+    return app_env.isascii() and app_env.lower() in ("production", "prod")
+
+
 APP_ENV = get_app_env()
 
 # Auto-detection settings (can be disabled via env var)

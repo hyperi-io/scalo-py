@@ -1,20 +1,23 @@
 #  Project:   scalo
 #  File:      tests/unit/test_crypto.py
-#  Purpose:   TLS profiles: names, cascade settings, valves, and real handshakes through httpx
+#  Purpose:   TLS profiles: names, cascade settings, scalo-rs parity, and real handshakes through httpx
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""The TLS profiles, exercised with REAL TLS handshakes (no mocks): P-384 self-signed HTTPS servers,
-one with TLS 1.3 and 1.2 and one with TLS 1.2 alone, and httpx consuming the scalo-minted
-ssl.SSLContext (object form) and the CA-path primitive."""
+"""The TLS profiles, checked against scalo-rs's crypto_profiles_parity.json and exercised with REAL TLS
+handshakes (no mocks): P-384 self-signed HTTPS servers, one with TLS 1.3 and 1.2 and one with TLS 1.2
+alone, and httpx consuming the scalo-minted ssl.SSLContext (object form) and the CA-path primitive."""
 
 import datetime
 import http.server
+import inspect
+import json
 import socket
 import ssl
 import threading
+from pathlib import Path
 
 import httpx
 import pytest
@@ -27,33 +30,64 @@ import scalo.crypto
 from scalo.config import get_config, settings
 from scalo.crypto import (
     CryptoProfile,
+    OpenSslLists,
     PqcMode,
     ProfileOptions,
     TlsProfiles,
     openssl_supports_pqc,
     ssl_context,
-    tls_allow_weak,
     tls_parts,
-    tls_verify_default,
 )
 
-STRONG, COMMERCIAL, CNSA2 = CryptoProfile.STRONG, CryptoProfile.COMMERCIAL, CryptoProfile.CNSA2
+STANDARD, CNSA2, CNSA2_STRICT = CryptoProfile.STANDARD, CryptoProfile.CNSA2, CryptoProfile.CNSA2_STRICT
+PARITY = json.loads((Path(__file__).parents[1] / "fixtures" / "crypto_profiles_parity.json").read_text("utf-8"))
+RULES = PARITY["rules"]
+SETTINGS_ROWS = [(case, row) for case in PARITY["cases"] for row in case["settings"]]
+
+# rustls's names for what each profile offers, as OpenSSL names them.
+RUSTLS_TO_OPENSSL = {
+    "TLS13_AES_256_GCM_SHA384": "TLS_AES_256_GCM_SHA384",
+    "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384": "ECDHE-ECDSA-AES256-GCM-SHA384",
+    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384": "ECDHE-RSA-AES256-GCM-SHA384",
+    "X25519MLKEM768": "X25519MLKEM768",
+    "secp256r1MLKEM768": "SecP256r1MLKEM768",
+    "SecP384r1MLKEM1024": "SecP384r1MLKEM1024",
+    "MLKEM1024": "MLKEM1024",
+    "secp384r1": "secp384r1",
+    "secp256r1": "prime256v1",
+    "ECDSA_NISTP384_SHA384": "ecdsa_secp384r1_sha384",
+    "ECDSA_NISTP256_SHA256": "ecdsa_secp256r1_sha256",
+    "ECDSA_NISTP521_SHA512": "ecdsa_secp521r1_sha512",
+    "RSA_PSS_SHA512": "rsa_pss_rsae_sha512",
+    "RSA_PSS_SHA384": "rsa_pss_rsae_sha384",
+    "RSA_PSS_SHA256": "rsa_pss_rsae_sha256",
+    "RSA_PKCS1_SHA512": "rsa_pkcs1_sha512",
+    "RSA_PKCS1_SHA384": "rsa_pkcs1_sha384",
+    "RSA_PKCS1_SHA256": "rsa_pkcs1_sha256",
+    "ML_DSA_44": "mldsa44",
+    "ML_DSA_65": "mldsa65",
+    "ML_DSA_87": "mldsa87",
+}
 
 
 @pytest.fixture(autouse=True)
 def clean_tls(monkeypatch):
-    """A throwaway settings store with no tls section, no deprecated env valve, and every warning re-armed.
+    """A throwaway settings store with no tls section, and every warning re-armed.
 
-    Dynaconf replays a ``set`` on the next ``reload``, an ``unset`` notwithstanding, so a ``tls.verify: false``
+    Dynaconf replays a ``set`` on the next ``reload``, an ``unset`` notwithstanding, so a ``tls.profiles``
     set on the shared store would come back for a later test.
     """
-    monkeypatch.delenv("SCALO_TLS_VERIFY", raising=False)
-    monkeypatch.delenv("SCALO_TLS_ALLOW_WEAK", raising=False)
     monkeypatch.setattr(scalo.crypto, "_warned_once", set())
     throwaway = get_config(load_dotenv=False)
     throwaway.configure()
     monkeypatch.setattr(settings, "_wrapped", throwaway._wrapped)
     return settings
+
+
+def _allow_tls12(clean_tls, profile: CryptoProfile, allow: bool) -> None:
+    """Set ``tls.profiles.<profile>.allow_tls12`` where the profile takes it."""
+    if profile.has_tls12():
+        clean_tls.set("tls", {"profiles": {profile.value: {"allow_tls12": allow}}})
 
 
 def _cert(tmp_path_factory):
@@ -140,75 +174,112 @@ def _handshake(url: str, ctx: ssl.SSLContext) -> tuple[str | None, str]:
         return ss.version(), cipher[0]
 
 
-# --- Profile names ------------------------------------------------------------
+# --- scalo-rs parity: crypto_profiles_parity.json -------------------------------
 
-# name, canonical, has_tls12, wider, pqc, default floor
-PROFILE_CASES = [
-    ("strong", STRONG, True, COMMERCIAL, PqcMode.PREFER, ssl.TLSVersion.TLSv1_2),
-    ("commercial", COMMERCIAL, True, None, PqcMode.PREFER, ssl.TLSVersion.TLSv1_2),
-    ("cnsa2", CNSA2, False, STRONG, PqcMode.REQUIRE, ssl.TLSVersion.TLSv1_3),
-    ("prod", STRONG, True, COMMERCIAL, PqcMode.PREFER, ssl.TLSVersion.TLSv1_2),
-    ("devtest", STRONG, True, COMMERCIAL, PqcMode.PREFER, ssl.TLSVersion.TLSv1_2),
-    ("highsec", CNSA2, False, STRONG, PqcMode.REQUIRE, ssl.TLSVersion.TLSv1_3),
-]
+
+def test_parity_fixture_lists_every_profile():
+    assert [case["name"] for case in PARITY["cases"]] == [profile.value for profile in CryptoProfile]
+
+
+@pytest.mark.parametrize("case", PARITY["cases"], ids=[c["name"] for c in PARITY["cases"]])
+def test_profile_matches_scalo_rs(case):
+    """Each profile's name, default, allow_tls12 rules, fail-closed stance and wider profile are scalo-rs's."""
+    profile = CryptoProfile(case["name"])
+    default = inspect.signature(ssl_context).parameters["profile"].default
+    assert (profile is default) is case["is_default"]
+    assert (profile.value == RULES["default"]) is case["is_default"]
+    assert TlsProfiles().allow_tls12(profile) is case["allow_tls12_default"] is RULES["allow_tls12_default"]
+    assert profile.has_tls12() is case["allow_tls12_settable"]
+    assert (profile.value in RULES["allow_tls12_refused"]) is not case["allow_tls12_settable"]
+    assert profile.fails_closed is case["fails_closed"]
+    wider = profile.wider()
+    assert (wider.value if wider else None) == case["wider"]
+    assert profile.pqc is (PqcMode.REQUIRE if case["fails_closed"] else PqcMode.PREFER)
 
 
 @pytest.mark.parametrize(
-    ("name", "canonical", "tls12", "wider", "pqc", "floor"), PROFILE_CASES, ids=[c[0] for c in PROFILE_CASES]
+    ("case", "row"), SETTINGS_ROWS, ids=[f"{c['name']}-tls12-{r['allow_tls12']}" for c, r in SETTINGS_ROWS]
 )
-def test_profile_names(name, canonical, tls12, wider, pqc, floor):
-    """Each name selects its profile, a deprecated one the profile closest to it, as scalo-rs defines them."""
-    profile = CryptoProfile(name)
-    assert profile.canonical is canonical
-    assert CryptoProfile.parse(name) is canonical
-    assert profile.has_tls12() is tls12
-    assert profile.wider() is wider
-    assert profile.pqc is pqc
+def test_openssl_lists_match_scalo_rs(clean_tls, case, row):
+    """openssl_lists is scalo-rs's byte for byte, and a context minted under the setting offers its versions."""
+    profile = CryptoProfile(case["name"])
+    assert profile.openssl_lists(row["allow_tls12"]) == OpenSslLists(**row["openssl_lists"])
+    _allow_tls12(clean_tls, profile, row["allow_tls12"])
+    floor = {"TLSv1.3": ssl.TLSVersion.TLSv1_3, "TLSv1.2": ssl.TLSVersion.TLSv1_2}[row["versions"][-1]]
+    ctx = ssl_context(profile)
+    assert ctx.minimum_version is floor
+    assert ctx.maximum_version is ssl.TLSVersion.TLSv1_3
     assert profile.tls_floor is floor
-    assert profile.warn_on_downgrade is (name != "devtest")
+    assert tls_parts(profile).min_version == row["versions"][-1].removeprefix("TLSv")
+
+
+@pytest.mark.parametrize("case", PARITY["cases"], ids=[c["name"] for c in PARITY["cases"]])
+def test_openssl_lists_name_what_rustls_offers(case):
+    """The OpenSSL lists are the suites, groups and signatures scalo-rs's rustls offers, in its order."""
+    profile = CryptoProfile(case["name"])
+    rustls = case["rustls"]
+    widest = profile.openssl_lists(allow_tls12=True)
+    assert widest.tls13_ciphersuites.split(":") == [RUSTLS_TO_OPENSSL[s] for s in rustls["tls13_suites"]]
+    assert [s for s in widest.tls12_ciphers.split(":") if s] == [RUSTLS_TO_OPENSSL[s] for s in rustls["tls12_suites"]]
+    assert widest.groups.split(":") == [RUSTLS_TO_OPENSSL[g] for g in rustls["groups"]]
+    assert widest.sigalgs.split(":") == [RUSTLS_TO_OPENSSL[s] for s in rustls["signatures"]]
+
+
+@pytest.mark.parametrize(("name", "loads_as"), RULES["retired"].items())
+def test_a_retired_name_loads_as_its_successor_and_warns_once(caplog, name, loads_as):
+    """The warning names the mapping, and for standard the allow_tls12 setting a TLS 1.2 peer needs."""
+    with caplog.at_level("WARNING", logger="scalo.crypto"):
+        assert CryptoProfile(name) is CryptoProfile(loads_as)
+        assert CryptoProfile.parse(name) is CryptoProfile(loads_as)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 1
+    assert messages[0].startswith(
+        f"TLS profile `{name}` is retired and loads as `{loads_as}`: name `{loads_as}` instead"
+    )
+    if loads_as == "standard":
+        assert RULES["allow_tls12_key"].replace("<name>", "standard") in messages[0]
 
 
 @pytest.mark.parametrize(
-    ("name", "reason"),
-    [("fips", "needs a FIPS 140-3 build"), ("Strong", "unknown TLS profile `Strong`"), ("", "unknown TLS profile ``")],
+    ("name", "error"),
+    [
+        ("fips", RULES["fips_error"]),
+        ("Standard", RULES["unknown_name_error"].replace("<name>", "Standard")),
+        ("", RULES["unknown_name_error"].replace("<name>", "")),
+        ("cnsa2strict", RULES["unknown_name_error"].replace("<name>", "cnsa2strict")),
+    ],
 )
-def test_parse_refuses_a_name_no_profile_has(name, reason):
-    with pytest.raises(ValueError, match=reason):
+def test_a_name_no_profile_has_raises(name, error):
+    with pytest.raises(ValueError) as raised:
         CryptoProfile.parse(name)
-
-
-def test_default_is_strong():
-    assert ssl_context().minimum_version is ssl.TLSVersion.TLSv1_2
-    assert tls_parts().min_version == "1.2"
-    assert tls_parts().curves[0] == "X25519MLKEM768"
-
-
-@pytest.mark.parametrize(("old", "new"), [("prod", "strong"), ("highsec", "cnsa2"), ("devtest", "strong")])
-def test_a_deprecated_name_warns_once(caplog, old, new):
-    with caplog.at_level("WARNING", logger="scalo.crypto"):
-        ssl_context(CryptoProfile(old))
-        tls_parts(CryptoProfile(old))
-        CryptoProfile.parse(old)
-    expected = f"TLS profile {old} is deprecated and goes in the next release: use {new}"
-    assert [r.getMessage() for r in caplog.records].count(expected) == 1
+    assert str(raised.value) == error
 
 
 # --- tls.profiles -------------------------------------------------------------
 
-STRONG_TLS13 = TlsProfiles().with_tls12(STRONG, False)
+STANDARD_TLS12 = TlsProfiles().with_tls12(STANDARD, True)
 
 TLS_PROFILES_CASES = [
     ("empty", {}, TlsProfiles()),
-    ("strong off", {"strong": {"allow_tls12": False}}, STRONG_TLS13),
-    ("strong on", {"strong": {"allow_tls12": True}}, TlsProfiles()),
-    ("commercial off", {"commercial": {"allow_tls12": False}}, TlsProfiles().with_tls12(COMMERCIAL, False)),
-    ("names any case", {"STRONG": {"Allow_TLS12": False}}, STRONG_TLS13),
+    ("standard on", {"standard": {"allow_tls12": True}}, STANDARD_TLS12),
+    ("standard off", {"standard": {"allow_tls12": False}}, TlsProfiles()),
+    ("names any case", {"STANDARD": {"Allow_TLS12": True}}, STANDARD_TLS12),
+    ("retired strong sets standard", {"strong": {"allow_tls12": True}}, STANDARD_TLS12),
+    ("retired commercial sets standard", {"commercial": {"allow_tls12": True}}, STANDARD_TLS12),
+    ("standard wins", {"standard": {"allow_tls12": False}, "strong": {"allow_tls12": True}}, TlsProfiles()),
+    (
+        "strong wins over commercial",
+        {"strong": {"allow_tls12": True}, "commercial": {"allow_tls12": False}},
+        STANDARD_TLS12,
+    ),
+    ("cnsa2 off", {"cnsa2": {"allow_tls12": False}}, TlsProfiles()),
     ("cnsa2 on", {"cnsa2": {"allow_tls12": True}}, "cnsa2 is TLS 1.3 only, so it takes no allow_tls12"),
+    ("cnsa2-strict", {"cnsa2-strict": {"allow_tls12": False}}, "unknown field `cnsa2-strict`"),
     ("unknown profile", {"highsec": {"allow_tls12": True}}, "unknown field `highsec`"),
-    ("unknown field", {"strong": {"allow_tls12": True, "min": "1.2"}}, "unknown field `min`"),
-    ("missing field", {"strong": {}}, "allow_tls12 must be true or false"),
-    ("not a bool", {"strong": {"allow_tls12": "yes"}}, "allow_tls12 must be true or false"),
-    ("not a mapping", {"strong": True}, "strong is not a mapping"),
+    ("unknown field", {"standard": {"allow_tls12": True, "min": "1.2"}}, "unknown field `min`"),
+    ("missing field", {"standard": {}}, "allow_tls12 must be true or false"),
+    ("not a bool", {"standard": {"allow_tls12": "yes"}}, "allow_tls12 must be true or false"),
+    ("not a mapping", {"standard": True}, "standard is not a mapping"),
 ]
 
 
@@ -229,63 +300,67 @@ def test_tls_profiles_section(clean_tls, raw, expected):
         assert TlsProfiles.from_cascade() == expected
 
 
+@pytest.mark.parametrize("retired", ["strong", "commercial"])
+def test_a_retired_tls_profiles_entry_warns(caplog, retired):
+    with caplog.at_level("WARNING", logger="scalo.crypto"):
+        TlsProfiles.from_mapping({retired: {"allow_tls12": True}})
+    assert f"TLS profile `{retired}` is retired and loads as `standard`" in caplog.text
+
+
 def test_tls_profiles_defaults():
     defaults = TlsProfiles()
-    assert defaults.options(STRONG) == ProfileOptions(allow_tls12=True)
-    assert defaults.options(COMMERCIAL) == ProfileOptions(allow_tls12=True)
-    assert defaults.options(CNSA2) == ProfileOptions(allow_tls12=False)
-    assert defaults.options(CryptoProfile.PROD) == defaults.options(STRONG)
-
-
-# --- The posture each profile mints ---------------------------------------------
-
-# profile, tls.profiles section, min version, a substring every TLS 1.2 suite has, groups
-POSTURE_CASES = [
-    ("strong", STRONG, None, "1.2", "AES256-GCM", ["X25519MLKEM768", "SecP256r1MLKEM768", "P-384", "X25519", "P-256"]),
-    ("strong without tls12", STRONG, {"strong": {"allow_tls12": False}}, "1.3", "AES256-GCM", None),
-    ("commercial", COMMERCIAL, None, "1.2", "ECDHE", ["X25519MLKEM768", "X25519", "P-256", "P-384"]),
-    ("commercial without tls12", COMMERCIAL, {"commercial": {"allow_tls12": False}}, "1.3", "ECDHE", None),
-    ("cnsa2", CNSA2, None, "1.3", "AES256-GCM", ["MLKEM1024", "P-384"]),
-]
-
-
-@pytest.mark.parametrize(
-    ("profile", "section", "min_version", "suite", "groups"),
-    [c[1:] for c in POSTURE_CASES],
-    ids=[c[0] for c in POSTURE_CASES],
-)
-def test_posture(clean_tls, profile, section, min_version, suite, groups):
-    if section is not None:
-        clean_tls.set("tls", {"profiles": section})
-    ctx = ssl_context(profile)
-    assert ctx.minimum_version is {"1.2": ssl.TLSVersion.TLSv1_2, "1.3": ssl.TLSVersion.TLSv1_3}[min_version]
-    assert ctx.maximum_version is ssl.TLSVersion.TLSv1_3
-    tls12 = [c["name"] for c in ctx.get_ciphers() if c["protocol"] == "TLSv1.2"]
-    assert tls12
-    assert all(suite in name for name in tls12)
-    parts = tls_parts(profile, ca_paths=["/tmp/ca.pem"])
-    assert parts.min_version == min_version
-    assert parts.ca_paths == ["/tmp/ca.pem"]
-    if groups is not None:
-        assert parts.curves == groups
-
-
-def test_commercial_offers_the_six_ecdhe_aead_suites():
-    tls12 = {c["name"] for c in ssl_context(COMMERCIAL).get_ciphers() if c["protocol"] == "TLSv1.2"}
-    assert tls12 == {
-        "ECDHE-ECDSA-AES256-GCM-SHA384",
-        "ECDHE-ECDSA-AES128-GCM-SHA256",
-        "ECDHE-ECDSA-CHACHA20-POLY1305",
-        "ECDHE-RSA-AES256-GCM-SHA384",
-        "ECDHE-RSA-AES128-GCM-SHA256",
-        "ECDHE-RSA-CHACHA20-POLY1305",
-    }
+    assert defaults.standard == defaults.cnsa2 == ProfileOptions(allow_tls12=False)
+    assert not any(defaults.allow_tls12(profile) for profile in CryptoProfile)
+    assert not STANDARD_TLS12.allow_tls12(CNSA2_STRICT)
+    with pytest.raises(ValueError, match="cnsa2-strict takes no settings"):
+        defaults.with_tls12(CNSA2_STRICT, False)
 
 
 def test_a_malformed_section_fails_the_mint(clean_tls):
     clean_tls.set("tls", {"profiles": {"cnsa2": {"allow_tls12": True}}})
     with pytest.raises(ValueError, match="cnsa2 is TLS 1.3 only"):
-        ssl_context(STRONG)
+        ssl_context(STANDARD)
+
+
+# --- The posture each profile mints ---------------------------------------------
+
+# profile, allow_tls12 on standard, TlsParts.curves
+POSTURE_CASES = [
+    ("standard", STANDARD, False, ["X25519MLKEM768", "SecP256r1MLKEM768", "MLKEM1024", "P-384", "P-256"]),
+    ("standard with tls12", STANDARD, True, ["X25519MLKEM768", "SecP256r1MLKEM768", "MLKEM1024", "P-384", "P-256"]),
+    ("cnsa2", CNSA2, False, ["MLKEM1024", "SecP384r1MLKEM1024", "P-384"]),
+    ("cnsa2-strict", CNSA2_STRICT, False, ["MLKEM1024"]),
+]
+
+
+@pytest.mark.parametrize(
+    ("profile", "tls12", "curves"), [c[1:] for c in POSTURE_CASES], ids=[c[0] for c in POSTURE_CASES]
+)
+def test_posture(clean_tls, profile, tls12, curves):
+    _allow_tls12(clean_tls, profile, tls12)
+    ctx = ssl_context(profile)
+    assert ctx.verify_mode is ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+    tls12_suites = {c["name"] for c in ctx.get_ciphers() if c["protocol"] == "TLSv1.2"}
+    assert tls12_suites == {"ECDHE-ECDSA-AES256-GCM-SHA384", "ECDHE-RSA-AES256-GCM-SHA384"}
+    parts = tls_parts(profile, ca_paths=["/tmp/ca.pem"])
+    assert parts.min_version == ("1.2" if tls12 else "1.3")
+    assert parts.curves == curves
+    assert parts.cipher_string == "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+    assert parts.ca_paths == ["/tmp/ca.pem"]
+
+
+def test_default_is_standard_tls13():
+    assert ssl_context().minimum_version is ssl.TLSVersion.TLSv1_3
+    assert tls_parts().min_version == "1.3"
+    assert tls_parts().curves[0] == "X25519MLKEM768"
+
+
+@pytest.mark.parametrize(("argument", "reader"), [("verify", "tls_verify_default"), ("allow_weak", "tls_allow_weak")])
+def test_verification_and_the_floor_have_no_off_switch(argument, reader):
+    assert argument not in inspect.signature(ssl_context).parameters
+    assert argument not in inspect.signature(tls_parts).parameters
+    assert not hasattr(scalo.crypto, reader)
 
 
 # --- Real handshakes ------------------------------------------------------------
@@ -312,20 +387,19 @@ def test_real_handshake_is_tls13_aes256(https_server):
 
 
 @pytest.mark.parametrize(
-    ("profile", "section", "expected"),
+    ("profile", "allow_tls12", "expected"),
     [
-        (STRONG, None, ("TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384")),
-        (CNSA2, None, ssl.SSLError),
-        (STRONG, {"strong": {"allow_tls12": False}}, ssl.SSLError),
-        (COMMERCIAL, None, ("TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384")),
+        (STANDARD, False, ssl.SSLError),
+        (STANDARD, True, ("TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384")),
+        (CNSA2, False, ssl.SSLError),
+        (CNSA2_STRICT, False, ssl.SSLError),
     ],
-    ids=["strong", "cnsa2 refuses", "strong without allow_tls12 refuses", "commercial"],
+    ids=["standard refuses", "standard with allow_tls12", "cnsa2 refuses", "cnsa2-strict refuses"],
 )
-def test_a_tls12_only_peer(clean_tls, tls12_server, profile, section, expected):
-    """A peer with no TLS 1.3 connects only on a profile with TLS 1.2 turned on, on that profile's suites."""
+def test_a_tls12_only_peer(clean_tls, tls12_server, profile, allow_tls12, expected):
+    """A peer with no TLS 1.3 connects only on standard with TLS 1.2 turned on, on its own suites."""
     url, ca = tls12_server
-    if section is not None:
-        clean_tls.set("tls", {"profiles": section})
+    _allow_tls12(clean_tls, profile, allow_tls12)
     ctx = ssl_context(profile, cafile=ca)
     if expected is ssl.SSLError:
         with pytest.raises(ssl.SSLError):
@@ -335,135 +409,32 @@ def test_a_tls12_only_peer(clean_tls, tls12_server, profile, section, expected):
 
 
 def test_openssl_pqc_capability_matches_runtime():
-    # PQC availability tracks OpenSSL >= 3.5. It is environment-dependent (the
-    # whole point of the capability check - CI runners on OpenSSL 3.0 report
-    # False and degrade gracefully), so assert it matches the runtime, not a
-    # fixed value.
+    # PQC availability tracks OpenSSL >= 3.5, so assert it matches the runtime, not a fixed value.
     expected = ssl.OPENSSL_VERSION_INFO[:3] >= (3, 5, 0)
     assert openssl_supports_pqc() == expected
 
 
-def test_emit_envoy_config():
+def test_emit_envoy_config(clean_tls):
     from scalo.crypto import emit_envoy_client_traffic_policy
 
-    y = emit_envoy_client_traffic_policy(COMMERCIAL)
+    _allow_tls12(clean_tls, STANDARD, True)
+    y = emit_envoy_client_traffic_policy()
     assert 'minVersion: "1.2"' in y
     assert "X25519MLKEM768" in y
     assert "ECDHE-ECDSA-AES256-GCM-SHA384" in y
-    assert 'minVersion: "1.2"' in emit_envoy_client_traffic_policy()
     assert 'minVersion: "1.3"' in emit_envoy_client_traffic_policy(CNSA2)
 
 
-def test_emit_terraform_and_aws_with_deltas():
+def test_emit_terraform_and_aws_with_deltas(clean_tls):
     from scalo.crypto import emit_aws_lb_ssl_policy, emit_terraform_tfvars
 
     assert 'tls_min_version = "1.3"' in emit_terraform_tfvars(CNSA2)
     assert emit_aws_lb_ssl_policy(CNSA2)[0] == "ELBSecurityPolicy-TLS13-1-3-2021-06"
-    name, deltas = emit_aws_lb_ssl_policy(COMMERCIAL)
+    assert emit_aws_lb_ssl_policy()[0] == "ELBSecurityPolicy-TLS13-1-3-2021-06"
+    _allow_tls12(clean_tls, STANDARD, True)
+    name, deltas = emit_aws_lb_ssl_policy()
     assert name == "ELBSecurityPolicy-TLS13-1-2-2021-06"
     assert deltas  # the bundle's shortfalls are recorded, not hidden
-
-
-# --- Escape valve 1: certificate verification (tls.verify) ----------------------
-
-
-def test_verify_on_by_default():
-    ctx = ssl_context()
-    assert ctx.verify_mode is ssl.CERT_REQUIRED
-    assert ctx.check_hostname is True
-    assert tls_verify_default() is True
-
-
-def test_verify_false_drops_cert_check_keeps_floor():
-    ctx = ssl_context(verify=False)
-    assert ctx.verify_mode is ssl.CERT_NONE
-    assert ctx.check_hostname is False
-    # the ALGORITHM floor is untouched - only the peer-cert check is dropped
-    assert ctx.minimum_version is ssl.TLSVersion.TLSv1_2
-
-
-# cascade value, deprecated env value, expected, deprecation warned
-VERIFY_CASES = [
-    (False, None, False, False),
-    ("off", None, False, False),
-    (True, "false", True, False),
-    (None, "false", False, True),
-    (None, "0", False, True),
-    (None, "true", True, True),
-    (None, None, True, False),
-]
-
-
-@pytest.mark.parametrize(("cascade", "env", "expected", "warned"), VERIFY_CASES)
-def test_verify_valve(clean_tls, monkeypatch, caplog, cascade, env, expected, warned):
-    """tls.verify sets the default, and SCALO_TLS_VERIFY still does for one release when it is unset."""
-    if cascade is not None:
-        clean_tls.set("tls", {"verify": cascade})
-    if env is not None:
-        monkeypatch.setenv("SCALO_TLS_VERIFY", env)
-    with caplog.at_level("WARNING", logger="scalo.crypto"):
-        assert tls_verify_default() is expected
-        assert (ssl_context().verify_mode is ssl.CERT_NONE) is not expected  # verify=None -> the valve
-        assert tls_parts().verify is expected
-    assert ("SCALO_TLS_VERIFY is deprecated" in caplog.text) is warned
-
-
-def test_verify_valve_refuses_a_non_bool(clean_tls):
-    clean_tls.set("tls", {"verify": "maybe"})
-    with pytest.raises(ValueError, match="tls.verify must be true or false"):
-        ssl_context()
-
-
-# --- Escape valve 2: legacy weak floor (tls.allow_weak) -------------------------
-
-
-def test_default_posture_keeps_floor_and_security_level():
-    # The weak valve is opt-in: with it unset, nothing lowers the floor, the ciphers or the security level.
-    ctx = ssl_context(COMMERCIAL)
-    assert ctx.minimum_version is ssl.TLSVersion.TLSv1_2
-    assert ctx.security_level > 0
-    assert "SECLEVEL" not in tls_parts(COMMERCIAL).cipher_string
-    assert tls_allow_weak() is False
-
-
-# cascade value, deprecated env value, expected, deprecation warned
-WEAK_CASES = [
-    (True, None, True, False),
-    ("yes", None, True, False),
-    (False, "true", False, False),
-    (None, "true", True, True),
-    (None, "on", True, True),
-    (None, "false", False, True),
-    (None, None, False, False),
-]
-
-
-@pytest.mark.parametrize(("cascade", "env", "expected", "warned"), WEAK_CASES)
-def test_allow_weak_valve(clean_tls, monkeypatch, caplog, cascade, env, expected, warned):
-    """tls.allow_weak sets the default, and SCALO_TLS_ALLOW_WEAK still does for one release when it is unset."""
-    if cascade is not None:
-        clean_tls.set("tls", {"allow_weak": cascade})
-    if env is not None:
-        monkeypatch.setenv("SCALO_TLS_ALLOW_WEAK", env)
-    with caplog.at_level("WARNING", logger="scalo.crypto"):
-        assert tls_allow_weak() is expected
-        floor = ssl_context().minimum_version
-        parts = tls_parts()
-    assert (floor is ssl.TLSVersion.TLSv1) is expected
-    assert (parts.min_version == "1.0") is expected
-    assert ("SECLEVEL=0" in parts.cipher_string) is expected
-    assert ("SCALO_TLS_ALLOW_WEAK is deprecated" in caplog.text) is warned
-
-
-def test_allow_weak_argument_drops_version_floor():
-    assert ssl_context(allow_weak=True).minimum_version is ssl.TLSVersion.TLSv1  # 1.0 for the old peer
-
-
-@pytest.mark.parametrize("profile", [CNSA2, CryptoProfile.HIGHSEC])
-def test_cnsa2_refuses_weak_floor(profile):
-    # cnsa2 is a deliberate opt-in. An env/arg must not quietly weaken it.
-    assert ssl_context(profile, allow_weak=True).minimum_version is ssl.TLSVersion.TLSv1_3
-    assert tls_parts(profile, allow_weak=True).min_version == "1.3"
 
 
 # --- scalo.http inherits the posture (real handshake, no mocks) ---------------
@@ -486,42 +457,29 @@ def test_async_http_client_verifies_against_provided_ca(https_server):
 
 
 @pytest.mark.parametrize("client_class", ["HttpClient", "AsyncHttpClient"])
-def test_http_client_verify_false_warns_as_ssl_context_does(client_class, caplog):
+def test_http_client_refuses_verify_false(client_class):
     import scalo.http
 
-    with caplog.at_level("WARNING", logger="scalo.crypto"):
+    with pytest.raises(ValueError, match="certificate verification is always on"):
         getattr(scalo.http, client_class)(verify=False)
-    assert "verification is DISABLED (HttpClient verify=False)" in caplog.text
 
 
-def test_http_client_keeps_quiet_with_verification_on(caplog):
+def test_http_client_takes_its_callers_context(https_server):
     from scalo.http import HttpClient
 
-    with caplog.at_level("WARNING", logger="scalo.crypto"):
-        HttpClient()
-    assert "DISABLED" not in caplog.text
+    url, ca = https_server
+    with HttpClient(verify=ssl_context(cafile=ca)) as client:
+        assert client.get(url).status_code == 200
 
 
-@pytest.mark.parametrize(("verify", "raised"), [(None, httpx.ConnectError), (False, httpx.HTTPStatusError)])
-def test_version_check_uses_the_scalo_tls_posture(clean_tls, https_server, verify, raised):
+def test_version_check_uses_the_scalo_tls_posture(https_server):
     from scalo.version_check.checker import VersionCheckConfig, _do_http_check
 
     url, _ = https_server
-    if verify is not None:
-        # Only scalo's ssl_context reads this valve, so the handshake gets through to the server's 501.
-        clean_tls.set("tls", {"verify": verify})
     config = VersionCheckConfig(product="scalo", current_version="1.0.0", api_url=url, send_instance_id=False)
-    with pytest.raises(raised):
+    # The server's certificate is self-signed, so the scalo context refuses it before any request.
+    with pytest.raises(httpx.ConnectError):
         _do_http_check(config)
-
-
-def test_http_client_verify_false_override(https_server):
-    from scalo.http import HttpClient
-
-    url, _ = https_server
-    # self-signed server, no CA given: explicit verify=False must be respected
-    with HttpClient(verify=False) as client:
-        assert client.get(url).status_code == 200
 
 
 def test_http_client_default_posture_rejects_untrusted(https_server):
