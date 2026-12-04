@@ -40,6 +40,23 @@ Each `SSLContext` takes its profile's lists on itself, through Python 3.15's `se
 
 Certificate verification is always on. There is no setting or argument that turns it off or lowers the floor below the profile's. `cafile=` or `capath=` trusts a private CA.
 
+A TLS listener takes a server context from `server_ssl_context`, with the names of scalo-rs's `ServerTlsConfig`. It sets the profile's floor, suites, groups and signature algorithms as `ssl_context` does, and a `cnsa2` profile fails closed the same way:
+
+```python
+from scalo.crypto import CryptoProfile, server_ssl_context
+
+ctx = server_ssl_context(
+    CryptoProfile.CNSA2,
+    cert_file="/etc/tls/server.crt",
+    key_file="/etc/tls/server.key",
+    ca_files=["/etc/tls/clients-ca.pem"],  # one path or several
+    client_auth="required",                 # none | optional | required
+)
+uvicorn.run(app, ssl_certfile="/etc/tls/server.crt", ssl_context_factory=lambda config, default: ctx)
+```
+
+`client_auth` is `none` by default. `optional` checks a client certificate when one is presented, and `required` refuses a client without one, and both raise `ValueError` with no `ca_files`. A `standard` end and a `cnsa2` end agree ML-KEM-1024 in either direction, as scalo-rs's do.
+
 `tls_parts(profile)` returns the same settings as paths and strings (`min_version`, `curves`, `cipher_string`, `ca_paths`) for a consumer that can set them, such as librdkafka's `ssl.curves.list`. The emitters `emit_envoy_client_traffic_policy`, `emit_terraform_tfvars` and `emit_aws_lb_ssl_policy` write them as infra config.
 
 Retired names load as their successors:

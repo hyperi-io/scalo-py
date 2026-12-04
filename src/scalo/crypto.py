@@ -24,9 +24,9 @@ The retired names ``strong``, ``commercial``, ``prod`` and ``devtest`` load as `
 ``highsec`` as ``cnsa2``, each with one warning per process. Any other name raises ``ValueError``.
 Certificate verification is always on.
 
-One profile mints an :class:`ssl.SSLContext`, which httpx, aiohttp, urllib3, asyncpg and aiokafka take as
-it is, and the :class:`TlsParts` primitives (paths and strings) for libpq, librdkafka and the config
-emitters. :meth:`CryptoProfile.openssl_lists` gives the profile in OpenSSL 3.5's names.
+One profile mints a client :class:`ssl.SSLContext` with :func:`ssl_context`, which httpx, aiohttp,
+urllib3, asyncpg and aiokafka take as it is, a server one with :func:`server_ssl_context`, and the
+:class:`TlsParts` primitives (paths and strings) for libpq, librdkafka and the config emitters. :meth:`CryptoProfile.openssl_lists` gives the profile in OpenSSL 3.5's names.
 
 Each context takes its profile's lists, groups and signature algorithms included, through Python
 3.15's per-context setters. Where OpenSSL refuses them, as one before 3.5 does, the cnsa2 profiles fail
@@ -35,8 +35,9 @@ closed and ``standard`` takes OpenSSL's defaults with one warning.
 
 import enum
 import logging
+import os
 import ssl
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -429,6 +430,56 @@ def ssl_context(
     return ctx
 
 
+_CLIENT_AUTH = {"none": ssl.CERT_NONE, "optional": ssl.CERT_OPTIONAL, "required": ssl.CERT_REQUIRED}
+
+
+def server_ssl_context(
+    profile: CryptoProfile = CryptoProfile.STANDARD,
+    *,
+    cert_file: str | os.PathLike[str],
+    key_file: str | os.PathLike[str],
+    ca_files: str | os.PathLike[str] | Iterable[str | os.PathLike[str]] = (),
+    client_auth: str = "none",
+) -> ssl.SSLContext:
+    """Mint a server ``ssl.SSLContext`` with the profile's posture, for a TLS listener such as uvicorn's.
+
+    The names are scalo-rs's ``ServerTlsConfig``. The profile's floor, suites, groups and signature
+    algorithms apply as :func:`ssl_context` applies them, and a cnsa2 profile fails closed.
+
+    Args:
+        profile: The profile.
+        cert_file: PEM certificate chain, leaf first.
+        key_file: PEM private key.
+        ca_files: PEM CA files client certificates must chain to, one path or several.
+        client_auth: ``none`` asks for no client certificate, ``optional`` checks one when presented,
+            and ``required`` refuses a client without one.
+
+    Returns:
+        The context.
+
+    Raises:
+        ValueError: An unknown ``client_auth``, ``optional`` or ``required`` with no ``ca_files``, or a
+            malformed ``tls`` cascade section.
+        ProfileUnavailableError: OpenSSL refused a cnsa2 profile's groups or signature algorithms.
+        OSError: A certificate, key or CA file can't be read.
+        ssl.SSLError: A certificate, key or CA file doesn't parse, or the key doesn't match.
+    """
+    verify_mode = _CLIENT_AUTH.get(client_auth)
+    if verify_mode is None:
+        raise ValueError(f"TLS: client_auth `{client_auth}`: expected none, optional or required")
+    cas = [ca_files] if isinstance(ca_files, str | os.PathLike) else list(ca_files)
+    if verify_mode is not ssl.CERT_NONE and not cas:
+        raise ValueError(f"TLS: client_auth `{client_auth}` needs `ca_files`")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    _apply_lists(ctx, profile, _lists(profile))
+    ctx.load_cert_chain(cert_file, key_file)
+    if verify_mode is not ssl.CERT_NONE:
+        for ca in cas:
+            ctx.load_verify_locations(cafile=ca)
+        ctx.verify_mode = verify_mode
+    return ctx
+
+
 def tls_parts(profile: CryptoProfile = CryptoProfile.STANDARD, *, ca_paths: list[str] | None = None) -> TlsParts:
     """Emit the primitives form for path- and string-based consumers.
 
@@ -498,6 +549,7 @@ __all__ = [
     "emit_envoy_client_traffic_policy",
     "emit_terraform_tfvars",
     "openssl_supports_pqc",
+    "server_ssl_context",
     "ssl_context",
     "tls_parts",
     "warn_if_downgraded",
