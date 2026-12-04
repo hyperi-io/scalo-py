@@ -12,7 +12,7 @@ release:
 # against offline, and the rules corpus both implementations are tested on.
 vendor:
   - source: hyperi-io/scalo-rs
-    ref: 1f7f2102ecbf04b1e551898bf83c4c0dcb8d4b59
+    ref: 26ece099669dbae72455d76a7c688bb3015b0f59
     files:
       charts/scalo-service/schema/deployment-contract.v4.schema.json: src/scalo/deployment/data/contract.schema.json
       tests/fixtures/rules_corpus.json: tests/fixtures/rules_corpus.json
