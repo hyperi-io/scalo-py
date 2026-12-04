@@ -213,4 +213,12 @@ use scalo::expression::evaluate;
 evaluate("amount > threshold", &ctx)?  // also true
 ```
 
-Both parse and evaluate with the same `cel` crate.
+scalo-py evaluates through common-expression-language 0.10, which bundles an older `cel` crate than scalo-rs's 0.16. They agree on everything above, `size()` code points included, except these:
+
+| Expression | scalo-rs | scalo-py |
+|---|---|---|
+| `double('NaN') < 1.0`, or any ordering with NaN | `false` | `TypeError` (no such overload) |
+| `{'a': 1}.all(k, v, v > 0)`, a two-variable comprehension | evaluates | `RuntimeError` (undefined variable) |
+| `has(_table)`, `has()` on a bare name | evaluates | `ExpressionError` (invalid argument to `has()`) |
+
+`has()` on a field, such as `has(metadata.source)`, works in both.
