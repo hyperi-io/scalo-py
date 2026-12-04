@@ -12,6 +12,10 @@ The runtime layer for Python control-plane services: config, logging, metrics, h
 
 It comes wired together, and follows the same config and logging conventions as scalo-rs, its Rust sister library.
 
+![scalo for Python showing structured logs, a config cascade, Prometheus metrics, a deployment contract and redacted secrets](https://hyperi.io/wp-content/uploads/capture/scalo-py.4cec81aa.gif)
+
+More at <https://hyperi.io/open-source/scalo-py/>.
+
 ## What it gives you
 
 - A seven-layer config cascade, from CLI flags and env vars down to YAML and defaults, that reads the same in a laptop shell and a Kubernetes pod.
