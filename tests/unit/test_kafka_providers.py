@@ -75,7 +75,7 @@ class TestProviderConfig:
         assert cfg["sasl.mechanisms"] == "SCRAM-SHA-512"
 
     def test_no_tls_listener_builds_scram_over_plaintext(self):
-        cfg = provider_config("strimzi-no-tls", "b:9092", "u", "p", verify_ssl=False)
+        cfg = provider_config("strimzi-no-tls", "b:9092", "u", "p")
         assert cfg["security.protocol"] == "SASL_PLAINTEXT"
         assert cfg["sasl.mechanisms"] == "SCRAM-SHA-512"
         assert "enable.ssl.certificate.verification" not in cfg
@@ -85,10 +85,6 @@ class TestProviderConfig:
         assert cfg["security.protocol"] == "PLAINTEXT"
         assert "sasl.mechanisms" not in cfg
         assert "sasl.username" not in cfg
-
-    def test_verify_ssl_false_disables_verification(self):
-        cfg = provider_config("confluent-cloud", "b:9092", "u", "p", verify_ssl=False)
-        assert cfg["enable.ssl.certificate.verification"] == "false"
 
 
 class TestVanillaCoreTlsFloor:

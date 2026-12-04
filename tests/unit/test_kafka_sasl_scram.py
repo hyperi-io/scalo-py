@@ -40,13 +40,9 @@ class TestExternalSaslScram:
         cfg = external_sasl_scram("kafka:9093", "u", "p", mechanism="SCRAM-SHA-256")
         assert cfg["sasl.mechanisms"] == "SCRAM-SHA-256"
 
-    def test_verify_ssl_true_omits_disable_flag(self):
-        cfg = external_sasl_scram("kafka:9093", "u", "p", verify_ssl=True)
+    def test_certificate_verification_stays_on(self):
+        cfg = external_sasl_scram("kafka:9093", "u", "p")
         assert "enable.ssl.certificate.verification" not in cfg
-
-    def test_verify_ssl_false_disables_verification(self):
-        cfg = external_sasl_scram("kafka:9093", "u", "p", verify_ssl=False)
-        assert cfg["enable.ssl.certificate.verification"] == "false"
 
     def test_merges_with_producer_defaults(self):
         base = external_sasl_scram("kafka:9093", "u", "p")

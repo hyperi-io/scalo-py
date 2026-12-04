@@ -13,6 +13,7 @@ TDD approach: Write failing tests first, then implement to make them pass.
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 from confluent_kafka import TopicPartition
@@ -217,15 +218,6 @@ class TestConfigMerge:
         assert "retries" not in merged
         assert merged["request.required.acks"] == "1"
 
-    def test_verify_ssl_false_sets_librdkafka_config(self):
-        """verify_ssl=False should set librdkafka SSL verification config."""
-        from scalo.kafka.config import PRODUCER_DEFAULTS, merge_config
-
-        user_config = {"bootstrap.servers": "localhost:9092"}
-        merged = merge_config(user_config, PRODUCER_DEFAULTS, verify_ssl=False)
-
-        assert merged["enable.ssl.certificate.verification"] == "false"
-
     def test_verify_ssl_true_by_default(self):
         """SSL verification should be enabled by default (not set explicitly)."""
         from scalo.kafka.config import PRODUCER_DEFAULTS, merge_config
@@ -235,6 +227,267 @@ class TestConfigMerge:
 
         # Should not be set, letting librdkafka use its default (true)
         assert "enable.ssl.certificate.verification" not in merged
+
+
+# =============================================================================
+# The tls section
+# =============================================================================
+
+_PARITY = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "crypto_profiles_parity.json").read_text(encoding="utf-8")
+)
+_KAFKA_ROWS = [(case, row) for case in _PARITY["cases"] for row in case["settings"]]
+_STANDARD_SUITES = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+_CA_ONE = "-----BEGIN CERTIFICATE-----\nONE\n-----END CERTIFICATE-----\n"
+_CA_TWO = "-----BEGIN CERTIFICATE-----\nTWO\n-----END CERTIFICATE-----\n"
+
+
+@pytest.fixture
+def clean_settings(monkeypatch):
+    """A throwaway settings store with no kafka or tls section, and no CA variables."""
+    import scalo.crypto
+    from scalo.config import get_config, settings
+
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.setattr(scalo.crypto, "_warned_once", set())
+    throwaway = get_config(load_dotenv=False, merge_existing=False)
+    throwaway.configure()
+    monkeypatch.setattr(settings, "_wrapped", throwaway._wrapped)
+    return settings
+
+
+@pytest.fixture
+def ca_files(tmp_path):
+    """Two CA PEM files, returned as their paths."""
+    one, two = tmp_path / "one.pem", tmp_path / "two.pem"
+    one.write_text(_CA_ONE, encoding="utf-8")
+    two.write_text(_CA_TWO, encoding="utf-8")
+    return str(one), str(two)
+
+
+def _merged(user_config: dict) -> dict:
+    from scalo.kafka.config import ADMIN_DEFAULTS, merge_config
+
+    return merge_config({"bootstrap.servers": "localhost:9092", **user_config}, ADMIN_DEFAULTS)
+
+
+def _ssl(merged: dict) -> dict:
+    return {key: value for key, value in merged.items() if key.startswith("ssl.")}
+
+
+@pytest.mark.parametrize(
+    ("case", "row"), _KAFKA_ROWS, ids=[f"{c['name']}-tls12-{r['allow_tls12']}" for c, r in _KAFKA_ROWS]
+)
+def test_kafka_sets_the_lists_scalo_rs_sets(clean_settings, case, row):
+    """Each row's Kafka lists, with null where Kafka leaves the list to OpenSSL, are scalo-rs's."""
+    if case["allow_tls12_settable"]:
+        clean_settings.set("tls", {"profiles": {case["name"]: {"allow_tls12": row["allow_tls12"]}}})
+    merged = _merged({"security.protocol": "SSL", "tls": {"profile": case["name"]}})
+    for key, expected in row["kafka"].items():
+        assert merged.get(key) == expected, key
+
+
+# security.protocol, the tls section (a callable of the CA paths), the env, the ssl.* keys merged
+_SSL_PROPERTY_CASES = [
+    ("plaintext sets nothing", "PLAINTEXT", None, {}, {}),
+    ("ssl takes probe", "SSL", None, {}, {"ssl.ca.location": "probe", "ssl.cipher.suites": _STANDARD_SUITES}),
+    (
+        "sasl_ssl any case",
+        " sasl_SSL ",
+        None,
+        {},
+        {"ssl.ca.location": "probe", "ssl.cipher.suites": _STANDARD_SUITES},
+    ),
+    (
+        "SSL_CERT_FILE",
+        "SSL",
+        None,
+        {"SSL_CERT_FILE": "/etc/ca.pem", "SSL_CERT_DIR": "/etc/certs"},
+        {"ssl.ca.location": "/etc/ca.pem", "ssl.cipher.suites": _STANDARD_SUITES},
+    ),
+    (
+        "blank SSL_CERT_FILE, SSL_CERT_DIR",
+        "SSL",
+        None,
+        {"SSL_CERT_FILE": " ", "SSL_CERT_DIR": "/etc/certs"},
+        {"ssl.ca.location": "/etc/certs", "ssl.cipher.suites": _STANDARD_SUITES},
+    ),
+    (
+        "bundle of one",
+        "SSL",
+        lambda one, _two: {"trust": "bundle", "ca_paths": one},
+        {},
+        {"ssl.ca.location": "<one>", "ssl.cipher.suites": _STANDARD_SUITES},
+    ),
+    (
+        "bundle of two",
+        "SSL",
+        lambda one, two: {"trust": "bundle", "ca_paths": [one, two]},
+        {},
+        {"ssl.ca.pem": _CA_ONE + "\n" + _CA_TWO + "\n", "ssl.cipher.suites": _STANDARD_SUITES},
+    ),
+    (
+        "unreadable CA named",
+        "SSL",
+        lambda one, two: {"trust": "bundle", "ca_paths": [one, two + ".missing"]},
+        {},
+        {"ssl.ca.location": "<two>.missing", "ssl.cipher.suites": _STANDARD_SUITES},
+    ),
+    (
+        "client identity on plaintext",
+        "PLAINTEXT",
+        lambda one, two: {"client_cert_path": one, "client_key_path": two},
+        {},
+        {"ssl.certificate.location": "<one>", "ssl.key.location": "<two>"},
+    ),
+    (
+        "retired highsec loads as cnsa2",
+        "SSL",
+        lambda one, _two: {"PROFILE": "highsec", "trust": "bundle", "ca_paths": [one]},
+        {},
+        {
+            "ssl.ca.location": "<one>",
+            "ssl.cipher.suites": _STANDARD_SUITES,
+            "ssl.curves.list": "MLKEM1024:SecP384r1MLKEM1024:secp384r1",
+            "ssl.sigalgs.list": "ecdsa_secp384r1_sha384:mldsa87",
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("protocol", "tls", "env", "expected"),
+    [c[1:] for c in _SSL_PROPERTY_CASES],
+    ids=[c[0] for c in _SSL_PROPERTY_CASES],
+)
+def test_the_tls_section_becomes_librdkafkas_ssl_properties(
+    clean_settings, monkeypatch, ca_files, protocol, tls, env, expected
+):
+    """CA files, identity and the profile's lists land on librdkafka's keys as scalo-rs sets them."""
+    one, two = ca_files
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    user = {"security.protocol": protocol} | ({} if tls is None else {"tls": tls(one, two)})
+    expected = {key: value.replace("<one>", one).replace("<two>", two) for key, value in expected.items()}
+    merged = _merged(user)
+    assert _ssl(merged) == expected
+    assert "tls" not in merged
+    assert "enable.ssl.certificate.verification" not in merged
+
+
+def test_native_trust_puts_the_os_store_before_the_files(clean_settings, ca_files):
+    import ssl
+
+    one, two = ca_files
+    merged = _merged({"security.protocol": "SSL", "tls": {"ca_paths": [one, two]}})
+    store = ssl.create_default_context().get_ca_certs(binary_form=True)
+    os_pem = "".join(ssl.DER_cert_to_PEM_cert(der) for der in store)
+    assert merged["ssl.ca.pem"] == os_pem + _CA_ONE + "\n" + _CA_TWO + "\n"
+    assert "ssl.ca.location" not in merged
+
+
+def test_a_raw_ssl_key_wins_over_the_tls_section(clean_settings, ca_files):
+    merged = _merged(
+        {
+            "security.protocol": "SSL",
+            "ssl.cipher.suites": "ECDHE-RSA-AES256-GCM-SHA384",
+            "ssl.ca.location": "/raw/ca.pem",
+            "tls": {"profile": "cnsa2", "trust": "bundle", "ca_paths": ca_files[0]},
+        }
+    )
+    assert merged["ssl.cipher.suites"] == "ECDHE-RSA-AES256-GCM-SHA384"
+    assert merged["ssl.ca.location"] == "/raw/ca.pem"
+    assert merged["ssl.curves.list"] == "MLKEM1024:SecP384r1MLKEM1024:secp384r1"
+
+
+@pytest.mark.parametrize("source", ["settings file", "prefixed env"])
+def test_the_cascade_kafka_tls_section_applies_when_the_config_has_none(clean_settings, monkeypatch, tmp_path, source):
+    from scalo.config import get_config, settings
+
+    if source == "settings file":
+        clean_settings.set("kafka", {"tls": {"profile": "cnsa2"}})
+    else:
+        monkeypatch.setenv("DFE_KAFKA__TLS__PROFILE", "cnsa2")
+        loaded = get_config(env_prefix="DFE", load_dotenv=False, merge_existing=False)
+        loaded.configure()
+        monkeypatch.setattr(settings, "_wrapped", loaded._wrapped)
+    assert _merged({"security.protocol": "SSL"})["ssl.sigalgs.list"] == "ecdsa_secp384r1_sha384:mldsa87"
+    assert "ssl.sigalgs.list" not in _merged({"security.protocol": "SSL", "tls": {}})
+
+
+# the tls section, or a tls.profiles cascade section under "profiles", and the refusal
+_TLS_REFUSALS = [
+    ({"ca_path": "/ca.pem"}, "`ca_path` is removed: set ca_paths, one path or a list (docs/migrations.md)"),
+    ({"native_roots": True}, "`native_roots` is removed: set trust: native, or trust: bundle"),
+    ({"extra_roots": ["/ca.pem"]}, "`extra_roots` is removed: set ca_paths"),
+    ({"exclusive": True}, "`exclusive` is removed: set trust: bundle"),
+    ({"domain": "kafka"}, "`domain` is removed: set server_name"),
+    ({"client_cert": "/c.pem"}, "`client_cert` is removed: set client_cert_path"),
+    ({"client_key": "/k.pem"}, "`client_key` is removed: set client_key_path"),
+    ({"skip_verify": True}, "unknown field `skip_verify`"),
+    ({"pin_sha256": ["abc"]}, "tls.pin_sha256 is not taken: librdkafka checks the broker's chain and name"),
+    ({"server_name": "kafka"}, "tls.server_name is not taken: librdkafka checks each broker's own name"),
+    ({"key_share": "classical"}, "tls.key_share classical is not taken"),
+    ({"key_share": "hybrid"}, "tls.key_share: unknown `hybrid`, expected profile or classical"),
+    ({"profile": "strongest"}, "tls.profile: unknown TLS profile `strongest`"),
+    ({"profile": "fips"}, "tls.profile: TLS profile `fips` needs a FIPS 140-3 build"),
+    ({"trust": "system"}, "tls.trust: unknown `system`, expected native, platform or bundle"),
+    ({"trust": "platform"}, "tls.trust platform is Windows only for Kafka"),
+    ({"trust": "bundle"}, "tls.trust bundle needs a CA file in ca_paths"),
+    ({"client_cert_path": "/c.pem"}, "mutual TLS needs both client_cert_path and client_key_path"),
+    ({"client_key_path": "/k.pem"}, "mutual TLS needs both client_cert_path and client_key_path"),
+    ("not a mapping", "kafka: tls is not a mapping"),
+    ({"profiles": {"cnsa2": {"allow_tls12": True}}}, "kafka: TLS profiles: cnsa2 is TLS 1.3 only"),
+]
+
+
+@pytest.mark.parametrize(("tls", "refusal"), _TLS_REFUSALS, ids=[r[1][:48] for r in _TLS_REFUSALS])
+def test_a_tls_section_librdkafka_cant_honour_is_refused(clean_settings, tls, refusal):
+    """Every client refuses it, whatever its protocol, with scalo-rs's validate_tls wording."""
+    if isinstance(tls, dict) and "profiles" in tls:
+        clean_settings.set("tls", tls)
+        tls = {}
+    with pytest.raises(ValueError, match="^kafka: ") as raised:
+        _merged({"security.protocol": "PLAINTEXT", "tls": tls})
+    assert refusal in str(raised.value)
+
+
+def test_no_scalo_kafka_entry_point_takes_verify_ssl():
+    """Certificate verification is always on, as scalo-rs's removed ssl_skip_verify leaves it."""
+    import inspect
+    from annotationlib import Format
+
+    from scalo.kafka import config, providers
+
+    FORWARDREF = Format.FORWARDREF
+    from scalo.kafka.admin import KafkaAdmin
+    from scalo.kafka.async_client import AsyncKafkaClient
+    from scalo.kafka.async_consumer import AsyncKafkaConsumer
+    from scalo.kafka.async_producer import AsyncKafkaProducer
+    from scalo.kafka.client import KafkaClient
+    from scalo.kafka.consumer import KafkaConsumer
+    from scalo.kafka.producer import KafkaProducer
+    from scalo.kafka.readonly import ReadOnlyKafkaClient
+
+    entry_points = [
+        config.merge_config,
+        config.get_default_config,
+        config.external_sasl_scram,
+        config._offset_query_consumer_config,
+        providers.provider_config,
+        KafkaAdmin,
+        AsyncKafkaClient,
+        AsyncKafkaConsumer,
+        AsyncKafkaProducer,
+        KafkaClient,
+        KafkaConsumer,
+        KafkaProducer,
+        ReadOnlyKafkaClient,
+    ]
+    # FORWARDREF, because the consumers annotate metrics with a name imported only for type checking.
+    takes = [f for f in entry_points if "verify_ssl" in inspect.signature(f, annotation_format=FORWARDREF).parameters]
+    assert takes == []
 
 
 import os
@@ -514,15 +767,6 @@ class TestKafkaClientInit:
         call_config = mock_admin_client.call_args[0][0]
         # Should have admin defaults applied
         assert call_config["request.timeout.ms"] == ADMIN_DEFAULTS["request.timeout.ms"]
-
-    def test_client_init_verify_ssl_false(self, mock_admin_client):
-        """Client should support verify_ssl=False."""
-        from scalo.kafka.client import KafkaClient
-
-        KafkaClient("localhost:9092", verify_ssl=False)
-
-        call_config = mock_admin_client.call_args[0][0]
-        assert call_config["enable.ssl.certificate.verification"] == "false"
 
     def test_client_context_manager(self, mock_admin_client):
         """Client should work as context manager."""
@@ -977,15 +1221,6 @@ class TestKafkaConsumerInit:
         call_config = mock_consumer.call_args[0][0]
         assert call_config["auto.offset.reset"] == CONSUMER_DEFAULTS["auto.offset.reset"]
         assert call_config["enable.auto.commit"] == CONSUMER_DEFAULTS["enable.auto.commit"]
-
-    def test_consumer_init_verify_ssl_false(self, mock_consumer):
-        """Consumer should support verify_ssl=False."""
-        from scalo.kafka.consumer import KafkaConsumer
-
-        KafkaConsumer("localhost:9092", "my-group", verify_ssl=False)
-
-        call_config = mock_consumer.call_args[0][0]
-        assert call_config["enable.ssl.certificate.verification"] == "false"
 
     def test_consumer_context_manager(self, mock_consumer):
         """Consumer should work as context manager."""
@@ -1600,15 +1835,6 @@ class TestKafkaProducerInit:
         assert call_config["acks"] == PRODUCER_DEFAULTS["acks"]
         assert call_config["retries"] == PRODUCER_DEFAULTS["retries"]
         assert call_config["compression.type"] == PRODUCER_DEFAULTS["compression.type"]
-
-    def test_producer_init_verify_ssl_false(self, mock_producer):
-        """Producer should support verify_ssl=False."""
-        from scalo.kafka.producer import KafkaProducer
-
-        KafkaProducer("localhost:9092", verify_ssl=False)
-
-        call_config = mock_producer.call_args[0][0]
-        assert call_config["enable.ssl.certificate.verification"] == "false"
 
     def test_producer_context_manager(self, mock_producer):
         """Producer should work as context manager."""

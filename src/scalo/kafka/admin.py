@@ -33,6 +33,8 @@ from confluent_kafka.admin import (
     ResourceType,
 )
 
+from scalo.kafka.openssl_floor import build_client
+
 from .config import ADMIN_DEFAULTS, _topic_missing, broker_call, merge_config
 
 
@@ -50,7 +52,6 @@ class KafkaAdmin:
 
     Args:
         config: Either bootstrap.servers string or full config dict
-        verify_ssl: If False, disable SSL certificate verification
 
     Example:
         admin = KafkaAdmin("localhost:9092")
@@ -72,14 +73,13 @@ class KafkaAdmin:
     def __init__(
         self,
         config: str | dict[str, Any],
-        verify_ssl: bool = True,
     ):
         # Normalize config to dict
         if isinstance(config, str):
             config = {"bootstrap.servers": config}
 
-        self._config = merge_config(config, ADMIN_DEFAULTS, verify_ssl=verify_ssl)
-        self._admin = AdminClient(self._config)
+        self._config = merge_config(config, ADMIN_DEFAULTS)
+        self._admin = build_client(AdminClient, self._config)
 
     def __repr__(self) -> str:
         from .config import mask_credentials
@@ -340,7 +340,7 @@ class KafkaAdmin:
         consumer_config = self._config.copy()
         consumer_config["group.id"] = group_id
         consumer_config["enable.auto.commit"] = False
-        consumer = Consumer(consumer_config)
+        consumer = build_client(Consumer, consumer_config)
 
         try:
             # Create TopicPartitions with target timestamp
@@ -436,7 +436,7 @@ class KafkaAdmin:
         consumer_config = self._config.copy()
         consumer_config["group.id"] = group_id
         consumer_config["enable.auto.commit"] = False
-        consumer = Consumer(consumer_config)
+        consumer = build_client(Consumer, consumer_config)
 
         try:
             new_offsets = {}
@@ -491,7 +491,7 @@ class KafkaAdmin:
         consumer_config = self._config.copy()
         consumer_config["group.id"] = group_id
         consumer_config["enable.auto.commit"] = False
-        consumer = Consumer(consumer_config)
+        consumer = build_client(Consumer, consumer_config)
 
         try:
             new_offsets = {}

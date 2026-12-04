@@ -108,7 +108,7 @@ def kafka_config(shared_kafka) -> dict:
     from scalo.kafka.config import ADMIN_DEFAULTS, merge_config
 
     config = {**shared_kafka.client_config, "client.id": shared_kafka.group_name("client")}
-    return merge_config(config, ADMIN_DEFAULTS, verify_ssl=False)
+    return merge_config(config, ADMIN_DEFAULTS)
 
 
 @pytest.fixture(scope="session")

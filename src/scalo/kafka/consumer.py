@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any, Iterator
 
 from confluent_kafka import Consumer, KafkaError, KafkaException, TopicPartition
 
+from scalo.kafka.openssl_floor import build_client
+
 from .config import CONSUMER_DEFAULTS, broker_call, call_timeout, merge_config
 from .types import Message
 
@@ -308,7 +310,6 @@ class KafkaConsumer:
     Args:
         config: Either bootstrap.servers string or full config dict
         group_id: Consumer group ID (required)
-        verify_ssl: If False, disable SSL certificate verification
         metrics: A manager to write ``consumer_lag``,
             ``consumer_partitions_assigned`` and ``consumer_rebalance_total``
             to, labelled ``group_id``, once ``subscribe`` has given the
@@ -327,7 +328,7 @@ class KafkaConsumer:
         self,
         config: str | dict[str, Any],
         group_id: str,
-        verify_ssl: bool = True,
+        *,
         metrics: MetricsManager | None = None,
     ):
         # Normalize config to dict
@@ -339,7 +340,7 @@ class KafkaConsumer:
         config["group.id"] = group_id
 
         # Merge with defaults
-        self._config = merge_config(config, CONSUMER_DEFAULTS, verify_ssl=verify_ssl)
+        self._config = merge_config(config, CONSUMER_DEFAULTS)
         self._timeout = call_timeout(self._config)
         # Offsets are stored as messages are handed over (see _hand_over), unless the caller chose librdkafka's store.
         self._stores_offsets = "enable.auto.offset.store" not in config
@@ -347,7 +348,7 @@ class KafkaConsumer:
             self._config["enable.auto.offset.store"] = False
         self._group_series = _GroupSeries.attach(metrics, group_id, self._config)
 
-        self._consumer = Consumer(self._config)
+        self._consumer = build_client(Consumer, self._config)
         self._closed = False
 
     def __repr__(self) -> str:

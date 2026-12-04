@@ -62,13 +62,13 @@ class TestOffsetQueryConsumerConfig:
         ],
     )
     def test_group_id_falls_under_the_granted_prefix(self, identity, expected):
-        built = _offset_query_consumer_config({"bootstrap.servers": _NO_BROKER, **identity}, verify_ssl=True)
+        built = _offset_query_consumer_config({"bootstrap.servers": _NO_BROKER, **identity})
         assert built["group.id"] == expected
         assert built["group.id"].startswith(_GRANTED_PREFIX)
 
     def test_callers_own_group_is_the_anchor_not_the_id(self):
         # The caller's group belongs to its real consumers; the offset-query consumer stays out of it.
-        built = _offset_query_consumer_config({"group.id": "dfe-engine"}, verify_ssl=True)
+        built = _offset_query_consumer_config({"group.id": "dfe-engine"})
         assert built["group.id"] != "dfe-engine"
 
     def test_inherits_the_callers_auth_and_consumer_defaults(self):
@@ -80,23 +80,19 @@ class TestOffsetQueryConsumerConfig:
             "sasl.password": "not-a-real-password",
             "client.id": "dfe-engine",
         }
-        built = _offset_query_consumer_config(user_config, verify_ssl=True)
+        built = _offset_query_consumer_config(user_config)
         assert built["security.protocol"] == "SASL_SSL"
         assert built["sasl.username"] == "svc-engine"
         assert built["enable.auto.commit"] is False
         assert "enable.ssl.certificate.verification" not in built
 
-    def test_verify_ssl_false_disables_verification(self):
-        built = _offset_query_consumer_config({"client.id": "dfe-engine"}, verify_ssl=False)
-        assert built["enable.ssl.certificate.verification"] == "false"
-
     def test_leaves_the_callers_config_untouched(self):
         user_config = {"bootstrap.servers": _NO_BROKER, "group.id": "dfe-engine"}
-        _offset_query_consumer_config(user_config, verify_ssl=True)
+        _offset_query_consumer_config(user_config)
         assert user_config == {"bootstrap.servers": _NO_BROKER, "group.id": "dfe-engine"}
 
     def test_librdkafka_builds_a_consumer_from_it(self):
-        consumer = Consumer(_offset_query_consumer_config({"bootstrap.servers": _NO_BROKER}, verify_ssl=True))
+        consumer = Consumer(_offset_query_consumer_config({"bootstrap.servers": _NO_BROKER}))
         consumer.close()
 
 
@@ -106,7 +102,7 @@ class TestClientsKeepTheCallersIdentity:
     @pytest.mark.parametrize("client_class", [KafkaClient, AsyncKafkaClient, ReadOnlyKafkaClient])
     def test_offset_query_group_derives_from_the_client_config(self, client_class):
         client = client_class({"bootstrap.servers": _NO_BROKER, "client.id": "dfe-engine"})
-        built = _offset_query_consumer_config(client._user_config, client._verify_ssl)
+        built = _offset_query_consumer_config(client._user_config)
         assert built["group.id"] == "dfe-engine-admin"
 
 

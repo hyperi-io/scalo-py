@@ -32,9 +32,18 @@ def _config_with_creds() -> dict:
 
 
 @pytest.fixture
-def patched():
+def patched(monkeypatch, tmp_path):
     """Patch all confluent_kafka client constructors so we can instantiate
-    without a real broker."""
+    without a real broker.
+
+    An operator's OPENSSL_CONF owns the TLS floor, so no floor self-test runs in this shared process.
+    """
+    import scalo.kafka.openssl_floor
+
+    operator = tmp_path / "openssl.cnf"
+    operator.write_text("# the operator's\n", encoding="utf-8")
+    monkeypatch.setenv("OPENSSL_CONF", str(operator))
+    monkeypatch.setattr(scalo.kafka.openssl_floor, "_held", None)
     with (
         patch("scalo.kafka.client.AdminClient", return_value=MagicMock()),
         patch("scalo.kafka.producer.Producer", return_value=MagicMock()),

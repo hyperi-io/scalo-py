@@ -26,6 +26,8 @@ from typing import Any
 
 from confluent_kafka import KafkaError, Message, Producer
 
+from scalo.kafka.openssl_floor import build_client
+
 from ..concurrency import run_blocking
 from .config import PRODUCER_DEFAULTS, merge_config
 
@@ -49,7 +51,6 @@ class AsyncKafkaProducer:
 
     Args:
         config: Either bootstrap.servers string or full config dict
-        verify_ssl: If False, disable SSL certificate verification
 
     Example:
         async with AsyncKafkaProducer("localhost:9092") as producer:
@@ -61,13 +62,12 @@ class AsyncKafkaProducer:
     def __init__(
         self,
         config: str | dict[str, Any],
-        verify_ssl: bool = True,
     ):
         if isinstance(config, str):
             config = {"bootstrap.servers": config}
 
-        self._config = merge_config(config, PRODUCER_DEFAULTS, verify_ssl=verify_ssl)
-        self._producer = Producer(self._config)
+        self._config = merge_config(config, PRODUCER_DEFAULTS)
+        self._producer = build_client(Producer, self._config)
 
     def __repr__(self) -> str:
         from .config import mask_credentials

@@ -18,6 +18,8 @@ from typing import Any
 from confluent_kafka import TopicPartition
 from confluent_kafka.admin import AdminClient
 
+from scalo.kafka.openssl_floor import build_client
+
 from ..concurrency import run_blocking
 from .config import (
     ADMIN_DEFAULTS,
@@ -37,7 +39,6 @@ class AsyncKafkaClient:
 
     Args:
         config: Either bootstrap.servers string or full config dict
-        verify_ssl: If False, disable SSL certificate verification
 
     Example:
         async with AsyncKafkaClient("localhost:9092") as client:
@@ -49,18 +50,16 @@ class AsyncKafkaClient:
     def __init__(
         self,
         config: str | dict[str, Any],
-        verify_ssl: bool = True,
     ):
         # Normalize config to dict
         if isinstance(config, str):
             config = {"bootstrap.servers": config}
 
         self._user_config = config.copy()
-        self._config = merge_config(config, ADMIN_DEFAULTS, verify_ssl=verify_ssl)
-        self._verify_ssl = verify_ssl
+        self._config = merge_config(config, ADMIN_DEFAULTS)
         self._timeout = call_timeout(self._config)
 
-        self._admin = AdminClient(self._config)
+        self._admin = build_client(AdminClient, self._config)
 
     def __repr__(self) -> str:
         from .config import mask_credentials
@@ -121,7 +120,7 @@ class AsyncKafkaClient:
 
         topic_meta = metadata.topics[topic]
 
-        consumer = Consumer(_offset_query_consumer_config(self._user_config, self._verify_ssl))
+        consumer = build_client(Consumer, _offset_query_consumer_config(self._user_config))
         try:
             partitions = []
             for partition_id, partition_meta in topic_meta.partitions.items():
@@ -162,7 +161,7 @@ class AsyncKafkaClient:
 
         partition_ids = list(metadata.topics[topic].partitions.keys())
 
-        consumer = Consumer(_offset_query_consumer_config(self._user_config, self._verify_ssl))
+        consumer = build_client(Consumer, _offset_query_consumer_config(self._user_config))
         try:
             watermarks = {}
             for partition_id in partition_ids:
