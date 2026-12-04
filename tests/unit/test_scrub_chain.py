@@ -152,19 +152,22 @@ class TestLayeredScrubberHash:
             s.scrub(f"to {address}") for address in ("a@example.com", "a@example.com", "b@example.com")
         )
         assert first == again != other
-        assert re.fullmatch(r"to \[EMAIL_[0-9a-f]{16}\]", first)
+        assert re.fullmatch(r"to \[EMAIL_[0-9a-f]{32}\]", first)
 
     @pytest.mark.parametrize(
         ("key", "expected"),
-        [("fleet-key", "[EMAIL_a8a30ba0507c619c]"), ("x" * 200, "[EMAIL_cf3f1d8a636a15d6]")],
+        [
+            ("fleet-key", "[EMAIL_9743fab4ac082f3864e0dbb56f8a2115]"),
+            ("x" * 200, "[EMAIL_2639fb8ba04dbc722f378b163b660d7e]"),
+        ],
     )
     def test_known_answers_from_the_configured_key(self, monkeypatch, key, expected):
         monkeypatch.setenv("LOG_SCRUB_HASH_KEY", key)
         assert LayeredScrubber(ScrubConfig(hash_redaction=True)).scrub("alice@example.com") == expected
 
     @pytest.mark.parametrize("key", [b"", b"fleet-key", b"x" * 200])
-    def test_the_hash_is_hmac_sha256_of_the_value_truncated_to_16_hex(self, key):
-        digest = hmac.new(key, b"alice@example.com", hashlib.sha256).hexdigest()[:16]
+    def test_the_hash_is_hmac_sha384_of_the_value_truncated_to_32_hex(self, key):
+        digest = hmac.new(key, b"alice@example.com", hashlib.sha384).hexdigest()[:32]
         hashed = grippo.Scrubber(layers=["pii"], redaction="hash", hash_key=key)
         assert hashed.scrub_text("alice@example.com")[0] == f"[EMAIL_{digest}]"
 

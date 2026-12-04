@@ -106,8 +106,11 @@ class LayeredScrubber:
         if secrets_config.patterns in _REMOVED_SELECTORS:
             raise ValueError(f"secrets patterns={secrets_config.patterns!r} was removed; use 'gitleaks' or 'minimal'.")
         self._secrets_on = secrets_config.enabled and secrets_config.patterns != "off"
+        # The excluded rules grippo knows. It refuses an unknown id, which warns here instead.
+        self._excluded: list[str] = []
         if self._secrets_on and secrets_config.exclude_rules:
             unknown = _rules_unknown(secrets_config.exclude_rules)
+            self._excluded = sorted(set(secrets_config.exclude_rules) - set(unknown))
             if unknown:
                 warnings.warn(
                     f"exclude_rules names rule(s) the gitleaks rule set does not carry: {', '.join(unknown)}. "
@@ -140,7 +143,7 @@ class LayeredScrubber:
         only: list[str] | None = None
         if self._secrets_on:
             layers.append("secret")
-            without.extend(sorted(config.secrets.exclude_rules))
+            without.extend(self._excluded)
             if config.secrets.patterns == "minimal":
                 only = list(MINIMAL_RULES)
         if config.fields.enabled:
@@ -188,8 +191,9 @@ class LayeredScrubber:
         # Imported here because importlib.metadata costs more than the rest of this module's import.
         from importlib.metadata import version
 
-        for rule, _reason in scrubber.skipped():
-            self._metrics.set_skipped("secret", rule)
+        for name, kind, _reason in scrubber.skipped():
+            if kind == "rule":
+                self._metrics.set_skipped("secret", name)
         self._metrics.set_pattern_version("grippo", version("grippo"))
 
     def _count(self, report: grippo.Report) -> None:
