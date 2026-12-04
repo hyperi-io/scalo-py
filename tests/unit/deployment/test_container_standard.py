@@ -207,13 +207,12 @@ class TestBuilderImageContractField:
         assert c.effective_builder_image() == "internal/uv:pinned"
         assert "FROM internal/uv:pinned AS builder" in generate_builder_stage(c)
 
-    def test_builder_trails_runtime_by_one_debian_release(self):
-        # glibc(runtime) >= glibc(build): a binary built against older glibc
-        # runs on newer, never the reverse. Holding the builder on bookworm
-        # while the runtime is trixie keeps the safe direction.
+    def test_builder_names_the_runtime_debian_release(self):
+        # glibc(runtime) >= glibc(build): naming trixie keeps the builder from
+        # moving past the trixie-based runtime.
         c = py_contract()
-        assert "bookworm" in c.effective_builder_image()
-        assert "slim" in c.effective_base_image()
+        assert c.effective_builder_image().endswith("-trixie-slim")
+        assert c.effective_base_image().endswith("-slim")
 
 
 class TestSingleSourcedImageDefaults:

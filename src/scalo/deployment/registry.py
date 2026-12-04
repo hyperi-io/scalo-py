@@ -17,13 +17,13 @@ Cascade keys::
 
     deployment:
       image_registry: registry.example.com/team          # no default -- required
-      base_image: python:3.14-slim                       # default: python:3.14-slim
+      base_image: python:3.15-slim                       # default: python:3.15-slim
 
 There is no default registry: where an organisation pushes its images is not
 something a library can guess, and a guess sends images to someone else's.
 """
 
-DEFAULT_PYTHON_VERSION = "3.14"
+DEFAULT_PYTHON_VERSION = "3.15"
 """Default Python version driving both the runtime base and builder images.
 
 The single source for the version -- ``DeploymentContract.python_version``
@@ -55,15 +55,15 @@ def default_base_image(python_version: str = DEFAULT_PYTHON_VERSION) -> str:
 def default_builder_image(python_version: str = DEFAULT_PYTHON_VERSION) -> str:
     """Default Astral uv builder image.
 
-    Deliberately held on ``-bookworm-slim`` (Debian 12) while the runtime is
-    ``-slim`` (Debian 13). The rule is ``glibc(runtime) >= glibc(build)``: a
-    binary built against older glibc runs on newer, not the reverse. Keeping
-    the builder explicitly one release behind means the safe direction holds
-    even if Astral repoints its tags -- if these ever invert, the failure is
-    ``version 'GLIBC_x.yz' not found`` at container exec, in the target
-    environment rather than at build time.
+    Pinned to ``-trixie-slim`` (Debian 13), the release the ``-slim`` runtime
+    is on, as Astral publishes no bookworm image for Python 3.15. The rule is
+    ``glibc(runtime) >= glibc(build)``: a binary built against older glibc runs
+    on newer, not the reverse. Naming the builder's release keeps it from
+    moving past the runtime if Astral repoints its tags -- if these ever invert,
+    the failure is ``version 'GLIBC_x.yz' not found`` at container exec, in the
+    target environment rather than at build time.
     """
-    return f"ghcr.io/astral-sh/uv:python{python_version}-bookworm-slim"
+    return f"ghcr.io/astral-sh/uv:python{python_version}-trixie-slim"
 
 
 DEFAULT_BASE_IMAGE = default_base_image()

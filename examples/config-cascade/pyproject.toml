@@ -10,7 +10,7 @@
 name = "config-cascade-example"
 version = "0.1.0"
 description = "Example demonstrating scalo 7-layer configuration cascade"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "scalo>=2.31.0",
 ]

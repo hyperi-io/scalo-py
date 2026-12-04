@@ -10,7 +10,7 @@
 name = "kafka-producer-consumer-example"
 version = "0.1.0"
 description = "Example demonstrating scalo Kafka producer and consumer"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "scalo>=2.31.0",
     "confluent-kafka>=2.15.1",

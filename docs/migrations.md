@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Python 3.15 is the minimum (BEHAVIOUR CHANGE)
+
+scalo requires Python 3.15, where it required 3.14. CPython 3.15's `ssl` sets TLS groups, TLS 1.3 suites and signature algorithms per context, which the CNSA 2.0 profiles need, and 3.14 has no way to. The generated Dockerfile's default images move to `python:3.15-slim` and `ghcr.io/astral-sh/uv:python3.15-trixie-slim`, both on Debian 13, as Astral publishes no bookworm image for 3.15. confluent-kafka 2.16.2, pydantic-core 2.50.5 and pyyaml 6.0.4 are the first releases with 3.15 wheels. lz4 has none yet and builds from C source.
+
+**Consumer adjustment** -- set `requires-python = ">=3.15"`, move CI and images to 3.15, and regenerate a committed `Dockerfile`.
+
 ## Next release -- The config cascade merges and picks its files as scalo-rs does (BEHAVIOUR CHANGE)
 
 A list in a later layer replaces the list beneath it, where it was appended. Across files and env vars, `defaults.yaml` `[1, 2]`, `settings.yaml` `[3]` and `MYAPP_LST='[9]'` give `[9]`, where they gave `[1, 2, 3, 9]`. The module-level `settings` merges a mapping key by key, as `get_config()` does, where a later file replaced the whole mapping. It also reads `<PREFIX>__A__B` as `a.b`. `env_raw=True` keeps an `@` token as text, so `@int 5` reads back as `"@int 5"`. See [core-pillars/config.md](core-pillars/config.md#how-layers-merge).

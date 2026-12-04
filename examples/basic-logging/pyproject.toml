@@ -10,7 +10,7 @@
 name = "basic-logging-example"
 version = "0.1.0"
 description = "Example demonstrating scalo structured logging"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     "scalo>=2.31.0",
 ]
