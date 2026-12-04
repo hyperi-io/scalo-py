@@ -54,6 +54,8 @@ jobs:
       from-head: ${{ inputs.from-head || '' }}
       bump: ${{ inputs.bump || 'auto' }}
       test-tier: ${{ inputs.test-tier || 'core' }}
+      # test_vendor_freshness reads private scalo-rs's releases through this read-only org token.
+      test-github-token: org
     # The secrets python-ci.yml declares, so the called workflow gets nothing else.
     secrets:
       ALERT_BRIDGE_TOKEN: ${{ secrets.ALERT_BRIDGE_TOKEN }}
