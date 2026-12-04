@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- `server_ssl_context` for TLS listeners (additive)
+
+`scalo.crypto.server_ssl_context(profile, *, cert_file, key_file, ca_files=(), client_auth="none")` mints a server context on a TLS profile, for uvicorn's `ssl_context_factory` or any other listener. See [api/crypto.md](api/crypto.md).
+
+**Consumer adjustment** -- none.
+
 ## Next release -- A TLS context sets its profile's suites, groups and signatures (BEHAVIOUR CHANGE)
 
 `ssl_context` sets TLS_AES_256_GCM_SHA384 as the one TLS 1.3 suite on every profile, where it took OpenSSL's three. Each context sets its profile's groups and signature algorithms on itself, so a `standard` client refuses a server with only X25519 or an Ed25519 certificate, and a `cnsa2` one a P-256 certificate too. Where OpenSSL refuses those lists, as one before 3.5 does, `cnsa2` and `cnsa2-strict` raise `ProfileUnavailableError`, and `standard` takes OpenSSL's lists with one warning. See [api/crypto.md](api/crypto.md).

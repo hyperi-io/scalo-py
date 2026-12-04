@@ -206,8 +206,11 @@ def _server_context(cert: tuple[str, str], groups: str | None = None, suites: st
 def _pair(client: ssl.SSLContext, server: ssl.SSLContext) -> tuple[str | None, str, str | None]:
     """Run one in-process handshake over a socket pair, returning the client's version, suite and group.
 
+    The client reads one byte the server sends, because a TLS 1.3 server refuses a client certificate
+    after the client's handshake has returned.
+
     Raises:
-        ssl.SSLError: The handshake failed on the client side.
+        ssl.SSLError: The handshake failed, or the server refused the client after it.
     """
     client_sock, server_sock = socket.socketpair()
     client_sock.settimeout(10)
@@ -216,7 +219,8 @@ def _pair(client: ssl.SSLContext, server: ssl.SSLContext) -> tuple[str | None, s
     def accept() -> None:
         # The server's own failure shows as the client's alert, so it is not re-raised here.
         try:
-            server.wrap_socket(server_sock, server_side=True).close()
+            with server.wrap_socket(server_sock, server_side=True) as tls:
+                tls.sendall(b"k")
         except ssl.SSLError, OSError:
             server_sock.close()
 
@@ -224,6 +228,8 @@ def _pair(client: ssl.SSLContext, server: ssl.SSLContext) -> tuple[str | None, s
     thread.start()
     try:
         with client.wrap_socket(client_sock, server_hostname="localhost") as tls:
+            if tls.recv(1) != b"k":
+                raise ssl.SSLError("the server closed the connection without a byte")
             cipher = tls.cipher()
             assert cipher is not None
             return tls.version(), cipher[0], tls.group()
@@ -546,6 +552,160 @@ def test_standard_falls_back_to_openssls_lists_with_one_warning(certs, caplog, l
         f"refused the profile's ({caplog.records[0].args[2]}), so connections use classical key exchange"
     ]
     assert _pair(client, _server_context(certs["p384"], "X25519"))[2] == "x25519"
+
+
+# --- server_ssl_context ----------------------------------------------------------
+
+# server profile, its certificate, client profile, the group agreed
+SERVER_CASES = [
+    ("standard", STANDARD, "p384", STANDARD, "X25519MLKEM768"),
+    ("cnsa2", CNSA2, "p384", CNSA2, "MLKEM1024"),
+    ("cnsa2-strict", CNSA2_STRICT, "mldsa87", CNSA2_STRICT, "MLKEM1024"),
+    ("cnsa2 server, cnsa2-strict client", CNSA2, "mldsa87", CNSA2_STRICT, "MLKEM1024"),
+    ("cnsa2-strict server, cnsa2 client", CNSA2_STRICT, "mldsa87", CNSA2, "MLKEM1024"),
+    ("cnsa2 server, standard client", CNSA2, "p384", STANDARD, "MLKEM1024"),
+    ("standard server, cnsa2 client", STANDARD, "p384", CNSA2, "MLKEM1024"),
+]
+
+
+@pytest.mark.parametrize(
+    ("server_profile", "cert", "client_profile", "group"),
+    [c[1:] for c in SERVER_CASES],
+    ids=[c[0] for c in SERVER_CASES],
+)
+def test_server_context_handshakes_on_each_profile(certs, server_profile, cert, client_profile, group):
+    """Every pair agrees ML-KEM-1024 or X25519MLKEM768 on AES-256-GCM, as scalo-rs's profile matrix does."""
+    server = scalo.crypto.server_ssl_context(server_profile, cert_file=certs[cert][0], key_file=certs[cert][1])
+    assert server.minimum_version is ssl.TLSVersion.TLSv1_3
+    assert server.verify_mode is ssl.CERT_NONE
+    client = ssl_context(client_profile, cafile=certs[cert][0])
+    assert _pair(client, server) == ("TLSv1.3", "TLS_AES_256_GCM_SHA384", group)
+
+
+# client groups, the server's certificate, whether the cnsa2 server agrees
+@pytest.mark.parametrize(
+    ("groups", "cert", "agrees"),
+    [("X25519", "p384", False), ("X25519MLKEM768:prime256v1", "p384", False), ("secp384r1", "p384", True)],
+    ids=["x25519-only", "x25519mlkem768-and-p256", "p384"],
+)
+def test_a_cnsa2_server_refuses_a_client_without_its_groups(certs, groups, cert, agrees):
+    server = scalo.crypto.server_ssl_context(CNSA2, cert_file=certs[cert][0], key_file=certs[cert][1])
+    client = ssl.create_default_context(cafile=certs[cert][0])
+    client.set_groups(groups)
+    if agrees:
+        assert _pair(client, server)[2] == groups
+    else:
+        with pytest.raises(ssl.SSLError):
+            _pair(client, server)
+
+
+def test_a_standard_server_takes_tls12_only_with_allow_tls12(clean_tls, certs):
+    client = ssl.create_default_context(cafile=certs["p384"][0])
+    client.maximum_version = ssl.TLSVersion.TLSv1_2
+    cert_file, key_file = certs["p384"]
+    with pytest.raises(ssl.SSLError):
+        _pair(client, scalo.crypto.server_ssl_context(cert_file=cert_file, key_file=key_file))
+    _allow_tls12(clean_tls, STANDARD, True)
+    server = scalo.crypto.server_ssl_context(cert_file=cert_file, key_file=key_file)
+    assert _pair(client, server)[:2] == ("TLSv1.2", "ECDHE-ECDSA-AES256-GCM-SHA384")
+
+
+# client_auth, whether the client presents its certificate, whether the server takes it
+CLIENT_AUTH_CASES = [
+    ("none", False, True),
+    ("optional", False, True),
+    ("optional", True, True),
+    ("required", True, True),
+    ("required", False, False),
+]
+
+
+@pytest.mark.parametrize(
+    ("client_auth", "presents", "accepted"),
+    CLIENT_AUTH_CASES,
+    ids=[f"{mode}-{'cert' if presents else 'no-cert'}" for mode, presents, _ in CLIENT_AUTH_CASES],
+)
+@pytest.mark.parametrize("profile", [STANDARD, CNSA2])
+def test_server_client_auth(certs, tmp_path_factory, profile, client_auth, presents, accepted):
+    """client_auth reads as scalo-rs's ServerTlsConfig reads it, the client CA as one path."""
+    client_cert, client_key = (str(path) for path in _cert(tmp_path_factory, "p384"))
+    server = scalo.crypto.server_ssl_context(
+        profile,
+        cert_file=certs["p384"][0],
+        key_file=certs["p384"][1],
+        ca_files=client_cert if client_auth != "none" else (),
+        client_auth=client_auth,
+    )
+    client = ssl_context(profile, cafile=certs["p384"][0])
+    if presents:
+        client.load_cert_chain(client_cert, client_key)
+    if accepted:
+        assert _pair(client, server)[0] == "TLSv1.3"
+    else:
+        with pytest.raises(ssl.SSLError):
+            _pair(client, server)
+
+
+@pytest.mark.parametrize(
+    ("ca_files", "client_auth", "error"),
+    [
+        ((), "required", "client_auth `required` needs `ca_files`"),
+        ([], "optional", "client_auth `optional` needs `ca_files`"),
+        ((), "require", "client_auth `require`: expected none, optional or required"),
+        ((), "", "client_auth ``: expected none, optional or required"),
+    ],
+)
+def test_server_context_refuses_client_auth_it_cannot_check(certs, ca_files, client_auth, error):
+    with pytest.raises(ValueError) as raised:
+        scalo.crypto.server_ssl_context(
+            cert_file=certs["p384"][0], key_file=certs["p384"][1], ca_files=ca_files, client_auth=client_auth
+        )
+    assert str(raised.value) == f"TLS: {error}"
+
+
+@pytest.mark.parametrize(("profile", "cert"), [(STANDARD, "p384"), (CNSA2, "p384"), (CNSA2_STRICT, "mldsa87")])
+def test_uvicorn_serves_tls_from_server_ssl_context(certs, profile, cert):
+    """uvicorn takes the context through ssl_context_factory, and an httpx client on the same profile reads from it."""
+    import time
+
+    import uvicorn
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    cert_file, key_file = certs[cert]
+    config = uvicorn.Config(
+        app,
+        host="127.0.0.1",
+        port=0,
+        # No log config or level, so uvicorn leaves the process's logging as the other tests expect it.
+        log_config=None,
+        lifespan="off",
+        ssl_certfile=cert_file,
+        ssl_context_factory=lambda _config, _default: scalo.crypto.server_ssl_context(
+            profile, cert_file=cert_file, key_file=key_file
+        ),
+    )
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started:
+        assert time.monotonic() < deadline, "uvicorn did not start"
+        time.sleep(0.01)
+    try:
+        port = server.servers[0].sockets[0].getsockname()[1]
+        response = httpx.get(f"https://localhost:{port}/", verify=ssl_context(profile, cafile=cert_file))
+        assert (response.status_code, response.text) == (200, "ok")
+    finally:
+        server.should_exit = True
+        thread.join(10)
+
+
+def test_server_context_refuses_a_key_that_is_not_the_certificates(certs):
+    with pytest.raises(ssl.SSLError):
+        scalo.crypto.server_ssl_context(cert_file=certs["p384"][0], key_file=certs["p256"][1])
 
 
 def test_openssl_pqc_capability_matches_runtime():
