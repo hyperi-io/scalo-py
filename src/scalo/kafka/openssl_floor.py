@@ -44,8 +44,6 @@ FIRST_LINE = "# scalo: the TLS floor and TLS 1.3 suites for Kafka clients, rewri
 # How long the self-test waits for each loopback handshake.
 _SELF_TEST_SECONDS = 2.0
 
-_STRENGTH = {CryptoProfile.STANDARD: 0, CryptoProfile.CNSA2: 1, CryptoProfile.CNSA2_STRICT: 2}
-
 
 def config_text(profile: CryptoProfile, tls12: bool) -> str:
     """Return the OpenSSL config setting ``profile``'s floor, scalo-rs's file byte for byte.
@@ -88,10 +86,15 @@ class Floor:
     tls12: bool
 
     def stronger_than(self, other: Floor) -> bool:
-        """Return whether this floor refuses something ``other`` allows."""
-        if _STRENGTH[self.profile] != _STRENGTH[other.profile]:
-            return _STRENGTH[self.profile] > _STRENGTH[other.profile]
-        return other.tls12 and not self.tls12
+        """Return whether this floor's file raises ``other``'s MinProtocol or changes its TLS 1.3 Ciphersuites.
+
+        Groups and signature algorithms don't count: each client sets its own in ``ssl.curves.list`` and
+        ``ssl.sigalgs.list``, which override the file's.
+        """
+        mine = self.profile.openssl_lists(self.tls12)
+        theirs = other.profile.openssl_lists(other.tls12)
+        raises_min = mine.min_protocol == "TLSv1.3" and theirs.min_protocol == "TLSv1.2"
+        return raises_min or mine.tls13_ciphersuites != theirs.tls13_ciphersuites
 
     def __str__(self) -> str:
         return f"{self.profile.value}{' with TLS 1.2' if self.tls12 else ''}"
@@ -125,8 +128,8 @@ def build_client[T](factory: Callable[[Any], T], config: dict[str, Any]) -> T:
 def apply(floor: Floor) -> None:
     """Set ``floor`` for librdkafka's OpenSSL, once per process.
 
-    A later client asking for the same or a weaker floor keeps the first one, with a warning when it
-    differs, as in scalo-rs.
+    A later client whose floor raises neither MinProtocol nor changes the TLS 1.3 Ciphersuites keeps the
+    first one, with a warning when it differs, as in scalo-rs.
 
     Raises:
         ProfileUnavailableError: See :func:`build_client`.
@@ -140,8 +143,9 @@ def apply(floor: Floor) -> None:
         held = _held
     if floor.stronger_than(held):
         raise ProfileUnavailableError(
-            f"kafka: this client's TLS profile {floor} needs a stronger floor than the {held} the process's first "
-            "Kafka TLS client set, and OpenSSL takes one floor per process: give every Kafka client one profile"
+            f"kafka: this client's TLS profile {floor} needs a higher TLS version floor or other TLS 1.3 suites than "
+            f"the {held} the process's first Kafka TLS client set, and OpenSSL takes one floor per process: "
+            "build that client first"
         )
     if floor != held:
         logger.warning(

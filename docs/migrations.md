@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- A Kafka client on a profile with other groups shares the TLS floor (BEHAVIOUR CHANGE)
+
+A later Kafka TLS client raises `ProfileUnavailableError` only when its floor would raise the first client's `MinProtocol` or change its TLS 1.3 `Ciphersuites`. A `cnsa2` or `cnsa2-strict` client after a `standard` one is built, with a warning, and offers its own groups and signature algorithms through `ssl.curves.list` and `ssl.sigalgs.list`. See [transport/kafka.md](transport/kafka.md#tls).
+
+**Consumer adjustment** -- none. A client with TLS 1.2 off still raises after a first client with it on, so build the TLS 1.3-only client first.
+
 ## Next release -- Kafka has scalo-rs's `tls` section and TLS floor, and `verify_ssl` is gone (BEHAVIOUR CHANGE)
 
 A Kafka config's `tls` section, or the cascade's `kafka.tls`, sets the profile, trust, CA files and client identity, as in scalo-rs. Over `ssl` or `sasl_ssl` every client sets `ssl.cipher.suites` to the profile's AES-256-GCM suites, the cnsa2 profiles set `ssl.curves.list` and `ssl.sigalgs.list`, and a client with no CA named trusts `SSL_CERT_FILE`, `SSL_CERT_DIR` or librdkafka's `probe`. The first TLS client sets the profile's version floor and TLS 1.3 suites through a scoped `OPENSSL_CONF` file, and a self-test fails it closed with `ProfileUnavailableError` when librdkafka ignores the floor. The `verify_ssl` argument is gone from every client, `merge_config`, `get_default_config`, `external_sasl_scram` and `provider_config`, and `metrics` is keyword-only on `KafkaConsumer` and `AsyncKafkaConsumer`. See [transport/kafka.md](transport/kafka.md#tls).
