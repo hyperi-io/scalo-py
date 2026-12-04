@@ -234,7 +234,7 @@ librdkafka has no setting for the version floor or the TLS 1.3 suites, so they r
 
 A self-test then proves the floor, once per process: librdkafka must reach a loopback server the profile allows, and be refused by one offering TLS 1.2 and one offering TLS 1.3 with AES-128-GCM alone. If it isn't, the client raises `ProfileUnavailableError`, whatever the profile. It takes about 0.2 s.
 
-OpenSSL takes one floor per process. A later client on the same or a weaker profile keeps it, with a warning, and one on a stronger profile raises (`standard` < `cnsa2` < `cnsa2-strict`, and TLS 1.2 off is stronger than on). Any Kafka client built before the first TLS one, a plaintext one included, starts librdkafka's OpenSSL without the floor, so the TLS client then fails closed: build TLS clients first. A config from `merge_config` passed to confluent-kafka directly gets no floor.
+OpenSSL takes one floor per process. A later client raises only when its floor would raise `MinProtocol` (TLS 1.2 off after on) or change the TLS 1.3 `Ciphersuites`, and keeps the first floor, with a warning, otherwise. Groups and signature algorithms don't count, because each client's `ssl.curves.list` and `ssl.sigalgs.list` override the file's, so a `cnsa2` client after a `standard` one still offers only `cnsa2`'s groups. Any Kafka client built before the first TLS one, a plaintext one included, starts librdkafka's OpenSSL without the floor, so the TLS client then fails closed: build TLS clients first. A config from `merge_config` passed to confluent-kafka directly gets no floor.
 
 ## Internal consumer groups and broker ACLs
 

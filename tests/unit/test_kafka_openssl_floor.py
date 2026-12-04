@@ -44,8 +44,12 @@ STRENGTH_CASES = [
     (Floor(STANDARD, True), Floor(STANDARD, False), True),
     (Floor(STANDARD, False), Floor(STANDARD, True), False),
     (Floor(STANDARD, True), Floor(CNSA2, False), True),
+    (Floor(STANDARD, True), Floor(STRICT, False), True),
+    (Floor(STANDARD, False), Floor(CNSA2, False), False),
+    (Floor(STANDARD, False), Floor(STRICT, False), False),
     (Floor(CNSA2, False), Floor(STANDARD, False), False),
-    (Floor(CNSA2, False), Floor(STRICT, False), True),
+    (Floor(CNSA2, False), Floor(STANDARD, True), False),
+    (Floor(CNSA2, False), Floor(STRICT, False), False),
     (Floor(STRICT, False), Floor(CNSA2, False), False),
 ]
 
@@ -53,7 +57,7 @@ STRENGTH_CASES = [
 @pytest.mark.parametrize(
     ("held", "later", "stronger"), STRENGTH_CASES, ids=[f"{h}-then-{l}" for h, l, _ in STRENGTH_CASES]
 )
-def test_profile_strength_orders_standard_cnsa2_cnsa2_strict(held, later, stronger):
+def test_only_a_higher_minprotocol_or_other_tls13_suites_is_stronger(held, later, stronger):
     assert later.stronger_than(held) is stronger
 
 
@@ -184,8 +188,8 @@ def test_a_plaintext_client_built_first_makes_the_tls_client_fail_closed(tmp_pat
 
 # first profile, later profiles, what each later client gets, the warning logged
 ONE_FLOOR_CASES = [
-    ("standard", ["cnsa2"], ["needs a stronger floor than the standard"], None),
-    ("cnsa2", ["cnsa2-strict"], ["needs a stronger floor than the cnsa2"], None),
+    ("standard", ["cnsa2"], ["built"], "this client on cnsa2 keeps the first Kafka client's standard"),
+    ("cnsa2", ["cnsa2-strict"], ["built"], "this client on cnsa2-strict keeps the first Kafka client's cnsa2"),
     (
         "cnsa2",
         ["standard", "cnsa2"],
@@ -205,6 +209,83 @@ def test_one_floor_per_process(tmp_path, first, later, outcomes, warning):
     assert warnings == (
         [] if warning is None else [f"WARNING kafka: OpenSSL takes one TLS floor per process, so {warning}"]
     )
+
+
+_OVERRIDE_PROBE = r'''
+import datetime, ipaddress, json, socket, ssl, sys, tempfile, threading
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from scalo.crypto import CryptoProfile, server_ssl_context
+from scalo.kafka import KafkaProducer
+
+work = Path(tempfile.mkdtemp())
+key = ec.generate_private_key(ec.SECP384R1())
+name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "broker")])
+now = datetime.datetime.now(datetime.UTC)
+cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(1).not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+        .sign(key, hashes.SHA384()))
+(work / "c").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+(work / "k").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+
+
+def agreed(groups):
+    """Return the group a standard-profile server offering only ``groups`` agreed with a cnsa2 client, or None."""
+    server = server_ssl_context(CryptoProfile.STANDARD, cert_file=work / "c", key_file=work / "k")
+    server.set_groups(groups)
+    seen = []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+
+        def accept():
+            conn, _ = listener.accept()
+            conn.settimeout(5)
+            try:
+                with server.wrap_socket(conn, server_side=True) as tls:
+                    seen.append(tls.group())
+            except (ssl.SSLError, OSError):
+                seen.append(None)
+
+        thread = threading.Thread(target=accept, daemon=True)
+        thread.start()
+        tls = {"profile": "cnsa2", "trust": "bundle", "ca_paths": str(work / "c")}
+        bootstrap = f"127.0.0.1:{listener.getsockname()[1]}"
+        producer = KafkaProducer({"bootstrap.servers": bootstrap, "security.protocol": "SSL", "tls": tls})
+        thread.join(6)
+        del producer
+    return seen[0] if seen else "no connection"
+
+
+KafkaProducer({"bootstrap.servers": "127.0.0.1:1", "security.protocol": "SSL", "tls": {"profile": "standard"}})
+print(json.dumps({"x25519": agreed(sys.argv[1]), "mlkem1024": agreed(sys.argv[2])}))
+'''
+
+
+def test_a_cnsa2_client_on_a_standard_floor_keeps_its_own_groups(tmp_path):
+    """ssl.curves.list overrides the floor file's groups, so the cnsa2 client refuses X25519 and agrees ML-KEM-1024."""
+    env = {key: value for key, value in os.environ.items() if key != "OPENSSL_CONF"}
+    env["PYTHONPATH"] = str(_SRC)
+    env["APP_ENV"] = "test"
+    result = subprocess.run(
+        [sys.executable, "-c", _OVERRIDE_PROBE, "X25519", "MLKEM1024"],
+        capture_output=True,
+        check=False,
+        cwd=tmp_path,
+        encoding="utf-8",
+        env=env,
+        errors="replace",
+        timeout=120,
+    )
+    assert result.returncode == 0, f"the probe failed:\n{result.stderr}"
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == {"x25519": None, "mlkem1024": "MLKEM1024"}
 
 
 def test_an_operators_openssl_conf_is_left_alone(tmp_path):
