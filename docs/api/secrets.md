@@ -88,6 +88,8 @@ Each key the `openbao` section leaves out is read from Vault's own env name, the
 | `skip_verify` | false | `VAULT_SKIP_VERIFY`: `true`, `1`, `yes` or `on` |
 | `timeout_secs` | 60, the Vault CLI's, and `0` sets no limit | `VAULT_CLIENT_TIMEOUT`: whole seconds, a trailing `s` allowed |
 
+`skip_verify` drops the server certificate check and keeps the TLS 1.3 floor, with a warning. In production, when `APP_ENV`, `ENVIRONMENT` or `ENV` is `production` or `prod`, `OpenBaoProvider` raises `ValueError` for it, as scalo-rs does. `ca_cert` is the way to trust a private CA.
+
 With no `auth.method` the method is `token` when a token is found, else `approle` when a role id and secret id are, else `kubernetes` when a role is. scalo-rs reads the same names, and its legacy `OPENBAO_*`, `BAO_*`, `VAULT_TLS_SKIP_VERIFY` and `VAULT_CA_CERT` as well, but only when the config has no `secrets.openbao` section. A section there must be complete.
 
 ### Confining the file provider

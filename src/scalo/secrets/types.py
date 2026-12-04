@@ -160,10 +160,26 @@ class OpenBaoConfig:
     """Path to CA certificate."""
 
     skip_verify: bool = False
-    """Skip TLS verification (not recommended)."""
+    """Skip TLS certificate verification, for dev and test only. :meth:`validate` refuses it in production."""
 
     timeout_secs: int = 60
     """Seconds one request may take, a login included. ``0`` sets no limit. 60 is the Vault CLI's default."""
+
+    def validate(self, is_production: bool) -> None:
+        """Refuse settings the deployment profile doesn't permit, as scalo-rs's ``OpenBaoConfig::validate`` does.
+
+        Args:
+            is_production: Whether the app environment is production, from
+                :func:`scalo.config.config.is_production`.
+
+        Raises:
+            ValueError: ``skip_verify`` in production, which leaves the connection open to a forged server.
+        """
+        if is_production and self.skip_verify:
+            raise ValueError(
+                "vault: skip_verify (TLS verification disabled) is not permitted in production -- "
+                "configure ca_cert for private-CA trust instead"
+            )
 
 
 @dataclass

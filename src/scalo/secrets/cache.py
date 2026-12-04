@@ -53,9 +53,9 @@ def _user_cache_dir() -> Path:
 def _is_production() -> bool:
     """Return True when the app environment is ``production`` or ``prod``, matching scalo-rs."""
     # Imported on use: scalo.config.config resolves settings files when it is first imported.
-    from scalo.config.config import get_app_env
+    from scalo.config.config import is_production
 
-    return get_app_env().lower() in ("production", "prod")
+    return is_production()
 
 
 class DiskCache:

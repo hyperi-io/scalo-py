@@ -99,9 +99,7 @@ client.get("/search", params={"q": "term", "limit": 10})
 
 ## TLS
 
-Both clients build their TLS context with `scalo.crypto.ssl_context` and a TLS profile, `strong` unless `crypto_profile=` names another: TLS 1.3 and 1.2, peer certificate and hostname verified. `tls.profiles.strong.allow_tls12: false` in the config holds it to TLS 1.3, which becomes the default next release. `cafile=` or `capath=` trusts that CA in place of the system store, and `crypto_profile=None` falls back to plain httpx defaults. Any `verify=` kwarg, like the CA bundle in the example above, replaces the scalo context outright.
-
-The cascade keys `tls.verify` and `tls.allow_weak` turn off certificate checks or drop the floor to TLS 1.0, for every client in the process that lets scalo build its context, the OpenBao secrets provider included. [crypto.md](crypto.md) has the profiles, both keys, when to set them, and the `SCALO_TLS_VERIFY` and `SCALO_TLS_ALLOW_WEAK` env names they replace.
+Both clients build their TLS context with `scalo.crypto.ssl_context` and a TLS profile, `standard` unless `crypto_profile=` names another: TLS 1.3 on AES-256-GCM, peer certificate and hostname verified. `tls.profiles.standard.allow_tls12: true` in the config lets it fall back to TLS 1.2 for a peer without TLS 1.3. `cafile=` or `capath=` trusts that CA in place of the system store, and `crypto_profile=None` falls back to plain httpx defaults. A `verify=` context, like the CA bundle in the example above, replaces the scalo context outright, and `verify=False` raises `ValueError`. [crypto.md](crypto.md) has the profiles.
 
 Always close the client -- its connection pool lives until you do. The pool takes httpx's default limits (100 connections, 20 kept alive), and `limits=httpx.Limits(...)` passes through to change them. No response size cap is applied, so a body streams in whole whatever its length.
 

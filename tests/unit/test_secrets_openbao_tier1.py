@@ -12,9 +12,8 @@ Uses pytest-httpx to fake KV v2 endpoints at the httpx transport level --
 no mocks, no real Vault required.
 """
 
-from __future__ import annotations
-
 import base64
+import ssl
 
 import httpx
 import pytest
@@ -546,3 +545,45 @@ class TestPathNormalisation:
         result = OpenBaoProvider._encode_value_for_storage(b"\xff\xfe")
         assert "value_b64" in result
         assert "value" not in result
+
+
+# app environment variables, skip_verify, the verify mode, or the error production raises
+SKIP_VERIFY_CASES = [
+    ("unset, verify", {}, False, ssl.CERT_REQUIRED),
+    ("unset, skip", {}, True, ssl.CERT_NONE),
+    ("staging, skip", {"APP_ENV": "staging"}, True, ssl.CERT_NONE),
+    ("production, verify", {"APP_ENV": "production"}, False, ssl.CERT_REQUIRED),
+    ("production, skip", {"APP_ENV": "production"}, True, "not permitted in production"),
+    ("prod in capitals, skip", {"APP_ENV": " PROD\n"}, True, "not permitted in production"),
+    ("ENVIRONMENT=prod, skip", {"ENVIRONMENT": "prod"}, True, "not permitted in production"),
+    ("blank APP_ENV over ENV=production, skip", {"APP_ENV": " ", "ENV": "production"}, True, "not permitted"),
+    ("APP_ENV=dev over ENV=production, skip", {"APP_ENV": "dev", "ENV": "production"}, True, ssl.CERT_NONE),
+]
+
+
+@pytest.mark.parametrize(
+    ("env", "skip_verify", "expected"), [c[1:] for c in SKIP_VERIFY_CASES], ids=[c[0] for c in SKIP_VERIFY_CASES]
+)
+def test_skip_verify_is_refused_in_production_and_warns_elsewhere(
+    monkeypatch, caplog, env, skip_verify, expected
+) -> None:
+    """skip_verify, scalo-rs's Vault setting, is refused in production and keeps the TLS 1.3 floor elsewhere."""
+    for name in ("APP_ENV", "ENVIRONMENT", "ENV"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    config = OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN, skip_verify=skip_verify)
+    if isinstance(expected, str):
+        with pytest.raises(ValueError, match=expected) as raised:
+            OpenBaoProvider(config)
+        assert str(raised.value) == (
+            "vault: skip_verify (TLS verification disabled) is not permitted in production -- "
+            "configure ca_cert for private-CA trust instead"
+        )
+        return
+    with caplog.at_level("WARNING", logger="scalo.secrets.providers.openbao"):
+        ctx = OpenBaoProvider(config)._get_ssl_context()
+    assert ctx.verify_mode is expected
+    assert ctx.check_hostname is not skip_verify
+    assert ctx.minimum_version is ssl.TLSVersion.TLSv1_3
+    assert ("server certificate is not checked" in caplog.text) is skip_verify

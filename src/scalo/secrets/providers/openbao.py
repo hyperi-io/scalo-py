@@ -67,11 +67,17 @@ class OpenBaoProvider(VersionedProvider):
 
         Raises:
             ProviderNotAvailableError: httpx not installed.
+            ValueError: ``skip_verify`` in production (see :meth:`OpenBaoConfig.validate`).
         """
         if not HTTPX_AVAILABLE:
             from ..exceptions import ProviderNotAvailableError
 
             raise ProviderNotAvailableError("openbao", "httpx", "pip install httpx or pip install scalo[secrets-vault]")
+
+        from scalo.config.config import is_production
+
+        # Checked where the provider is built, so no app has to remember a startup call.
+        config.validate(is_production())
 
         self._config = config
         self._token: str | None = config.token
@@ -110,16 +116,20 @@ class OpenBaoProvider(VersionedProvider):
         return headers
 
     def _get_ssl_context(self) -> ssl.SSLContext:
-        """Build the OpenBao TLS context on the default ``strong`` profile.
+        """Build the OpenBao TLS context on the default ``standard`` profile.
 
-        ``skip_verify`` drops only the peer-certificate check and keeps the profile's floor, and
-        ``ca_cert`` is the trust anchor. The cascade's ``tls.verify`` and ``tls.allow_weak`` apply
-        here as they do to every scalo client.
+        ``ca_cert`` is the trust anchor. ``skip_verify``, scalo-rs's Vault setting, drops only the
+        peer-certificate check and keeps the profile's floor.
         """
         from scalo.crypto import ssl_context
 
-        verify = False if self._config.skip_verify else None
-        return ssl_context(cafile=self._config.ca_cert or None, verify=verify)
+        ctx = ssl_context(cafile=self._config.ca_cert or None)
+        if self._config.skip_verify:
+            # check_hostname goes first: CERT_NONE while it is True raises ValueError.
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            logger.warning("OpenBao skip_verify is set: the server certificate is not checked")
+        return ctx
 
     def _timeout(self) -> float | None:
         """Return the per-request timeout httpx takes: ``timeout_secs``, or None for ``0``, which sets no limit."""

@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Three TLS profiles: `standard`, `cnsa2`, `cnsa2-strict` (BEHAVIOUR CHANGE)
+
+`CryptoProfile` is `STANDARD` (the default), `CNSA2` and `CNSA2_STRICT`, scalo-rs 2.14.67's profiles. `STRONG` and `COMMERCIAL` are gone. Every profile is TLS 1.3 only by default, and `standard` turns TLS 1.2 on with `tls.profiles.standard.allow_tls12: true`. `strong`, `commercial`, `prod` and `devtest` load as `standard`, and `highsec` as `cnsa2`, each with one warning per process. `tls.verify`, `tls.allow_weak`, `SCALO_TLS_VERIFY`, `SCALO_TLS_ALLOW_WEAK`, the `verify=` and `allow_weak=` arguments, `tls_verify_default()` and `tls_allow_weak()` are removed, and `HttpClient(verify=False)` raises `ValueError`. Certificate verification is always on. OpenBao's `skip_verify` stays, as scalo-rs's does, and `OpenBaoProvider` raises `ValueError` for it in production. See [api/crypto.md](api/crypto.md).
+
+**Consumer adjustment** -- `CryptoProfile.STRONG` and `COMMERCIAL` become `STANDARD`, and `tls.profiles.strong` becomes `tls.profiles.standard`. A peer with no TLS 1.3 needs `tls.profiles.standard.allow_tls12: true`. A self-signed dev endpoint takes its CA through `cafile=`, in place of `tls.verify: false`. A production OpenBao with `skip_verify` sets `ca_cert` instead.
+
 ## Next release -- The secrets disk cache derives its key with HKDF-SHA384 (BEHAVIOUR CHANGE)
 
 The disk cache writes envelope version 2, keyed through HKDF-SHA384 with a new salt, as scalo-rs 2.14.67 does. A version 1 entry reads as a miss: the file is dropped and the secret fetched from its source. See [api/secrets.md](api/secrets.md#caching).
