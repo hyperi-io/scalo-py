@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Under an operator's `OPENSSL_CONF`, a later Kafka client only warns (BEHAVIOUR CHANGE)
+
+Where `OPENSSL_CONF` names a file scalo didn't write, a later Kafka TLS client that needs a higher `MinProtocol` or other TLS 1.3 suites logs a warning and is built, as in scalo-rs, where it raised `ProfileUnavailableError`. Where scalo wrote the floor file it still raises. See [transport/kafka.md](transport/kafka.md#tls).
+
+**Consumer adjustment** -- none.
+
 ## Next release -- A Kafka client on a profile with other groups shares the TLS floor (BEHAVIOUR CHANGE)
 
 A later Kafka TLS client raises `ProfileUnavailableError` only when its floor would raise the first client's `MinProtocol` or change its TLS 1.3 `Ciphersuites`. A `cnsa2` or `cnsa2-strict` client after a `standard` one is built, with a warning, and offers its own groups and signature algorithms through `ssl.curves.list` and `ssl.sigalgs.list`. See [transport/kafka.md](transport/kafka.md#tls).
