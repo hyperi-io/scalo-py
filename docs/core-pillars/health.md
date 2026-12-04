@@ -31,10 +31,10 @@ A check is a sync function, an `async def`, or any callable that returns a corou
 
 Liveness defaults to "alive" when no checks are registered -- the process is running, that's enough. Readiness defaults to NOT ready until you explicitly call `set_ready()`. This matters for K8s rolling updates: the pod stays out of the load balancer until your init code finishes connecting to downstreams.
 
-The response body is the status alone, the body scalo-rs sends:
+The response body is the status alone, byte for byte what scalo-rs sends: compact JSON ending in one newline, pinned by `tests/fixtures/probe_bodies_parity.json`.
 
 ```json
-{"status": "ready"}
+{"status":"ready"}
 ```
 
 | Probe | Statuses |

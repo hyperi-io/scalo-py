@@ -30,7 +30,7 @@ Usage::
 from typing import TYPE_CHECKING
 
 from .manager import HealthManager
-from .observability import LIVENESS_PATH, READINESS_PATH
+from .observability import LIVENESS_PATH, READINESS_PATH, probe_body
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
@@ -78,7 +78,7 @@ def create_health_router(manager: HealthManager | None = None) -> APIRouter:
     """
     try:
         from fastapi import APIRouter
-        from fastapi.responses import JSONResponse
+        from fastapi.responses import Response
     except ImportError:
         raise ImportError("FastAPI required for health router. Install with: pip install fastapi")
 
@@ -88,7 +88,7 @@ def create_health_router(manager: HealthManager | None = None) -> APIRouter:
     router = APIRouter(tags=["health"])
 
     @router.get(LIVENESS_PATH)
-    async def liveness() -> JSONResponse:
+    async def liveness() -> Response:
         """Liveness probe -- is the process alive?
 
         Checks run concurrently via ``run_blocking`` with per-check
@@ -96,12 +96,12 @@ def create_health_router(manager: HealthManager | None = None) -> APIRouter:
         """
         resp = await manager.liveness_response_async()
         status_code = 200 if resp["status"] == "alive" else 503
-        return JSONResponse(content=resp, status_code=status_code)
+        return Response(probe_body(resp), status_code=status_code, media_type="application/json")
 
     @router.get(READINESS_PATH)
-    async def readiness() -> JSONResponse:
+    async def readiness() -> Response:
         resp = await manager.readiness_response_async()
         status_code = 200 if resp["status"] == "ready" else 503
-        return JSONResponse(content=resp, status_code=status_code)
+        return Response(probe_body(resp), status_code=status_code, media_type="application/json")
 
     return router

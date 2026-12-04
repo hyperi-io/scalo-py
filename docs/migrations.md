@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Probe bodies are compact JSON ending in a newline (BEHAVIOUR CHANGE)
+
+`/livez` and `/readyz`, on the observability port and in `create_health_router`, answer `{"status":"ready"}` and a newline, byte for byte what scalo-rs sends, where they answered `{"status": "ready"}` with no newline. The observability port's error bodies end in a newline too. See [core-pillars/health.md](core-pillars/health.md).
+
+**Consumer adjustment** -- a check comparing a probe body as text compares the compact form with its newline. A JSON parse is unaffected.
+
 ## Next release -- grippo 0.3.0, and hashed tokens are 32 hex of HMAC-SHA384 (BEHAVIOUR CHANGE)
 
 scalo requires grippo 0.3.0. With `hash_redaction`, a value becomes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384, where it was 16 hex of HMAC-SHA256. A value logged before and after the upgrade no longer hashes to the same token. A `secrets.exclude_rules` id grippo doesn't know still warns and is left out, as before. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).

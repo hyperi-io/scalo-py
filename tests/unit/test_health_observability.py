@@ -18,6 +18,7 @@ import json
 import socket
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -379,3 +380,54 @@ class TestLifecycle:
                 serve_observability(HealthManager(), None, f"127.0.0.1:{port}")
         finally:
             first.stop()
+
+
+_PROBE_PARITY = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "probe_bodies_parity.json").read_text(encoding="utf-8")
+)["bodies"]
+
+
+def _health_saying(status: str) -> HealthManager:
+    """Return a HealthManager whose probe answers ``status``."""
+    health = HealthManager()
+    if status in ("ready", "not_ready"):
+        health.set_started()
+    if status == "ready":
+        health.set_ready()
+    return health
+
+
+def _raw_get(port: int, path: str) -> tuple[int, bytes, str]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read(), resp.getheader("Content-Type") or ""
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    "row", _PROBE_PARITY, ids=lambda r: f"{r['path']}-{r['status']}-{json.loads(r['body'])['status']}"
+)
+@pytest.mark.parametrize("listener", ["observability-port", "fastapi-router"])
+def test_probe_bodies_are_scalo_rs_bytes(row, listener):
+    health = _health_saying(json.loads(row["body"])["status"])
+    if listener == "observability-port":
+        srv = serve_observability(health, None, LOCAL)
+        try:
+            status, body, ctype = _raw_get(_port(srv), row["path"])
+        finally:
+            srv.stop()
+    else:
+        fastapi = pytest.importorskip("fastapi")
+        from fastapi.testclient import TestClient
+
+        from scalo.health import create_health_router
+
+        app = fastapi.FastAPI()
+        app.include_router(create_health_router(health))
+        resp = TestClient(app).get(row["path"])
+        status, body, ctype = resp.status_code, resp.content, resp.headers["content-type"]
+    assert (status, body) == (row["status"], row["body"].encode("utf-8"))
+    assert ctype.startswith(row["content_type"])

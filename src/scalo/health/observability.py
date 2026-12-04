@@ -62,7 +62,7 @@ import asyncio
 import json
 import socket
 import threading
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Mapping
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -77,6 +77,12 @@ READINESS_PATH = "/readyz"
 METRICS_PATH = "/metrics"
 
 _JSON = "application/json"
+
+
+def probe_body(payload: Mapping[str, Any]) -> bytes:
+    """Return a probe response body as scalo-rs writes it: compact JSON and one newline."""
+    return (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+
 
 REQUEST_TIMEOUT_SECONDS = 15.0
 """Per-connection socket timeout for the observability listener."""
@@ -295,11 +301,11 @@ def _make_handler(health: HealthManager, metrics: Any | None) -> type[BaseHTTPRe
             elif path == READINESS_PATH:
                 self._probe(_run(health.readiness_response_async()), "ready")
             else:
-                self._send(404, b'{"error":"not found"}', _JSON)
+                self._send(404, b'{"error":"not found"}\n', _JSON)
 
         def _metrics(self) -> None:
             if metrics is None:
-                self._send(404, b'{"error":"metrics not configured"}', _JSON)
+                self._send(404, b'{"error":"metrics not configured"}\n', _JSON)
                 return
             try:
                 body = metrics.get_metrics()
@@ -311,7 +317,7 @@ def _make_handler(health: HealthManager, metrics: Any | None) -> type[BaseHTTPRe
                 # where it is scrubbed and access-controlled; the caller gets
                 # only the status.
                 _log_exception("failed to render metrics")
-                self._send(500, b'{"error":"metrics unavailable"}', _JSON)
+                self._send(500, b'{"error":"metrics unavailable"}\n', _JSON)
                 return
             if isinstance(body, str):
                 body = body.encode("utf-8")
@@ -319,7 +325,7 @@ def _make_handler(health: HealthManager, metrics: Any | None) -> type[BaseHTTPRe
 
         def _probe(self, payload: dict, ok_status: str) -> None:
             code = 200 if payload.get("status") == ok_status else 503
-            self._send(code, json.dumps(payload).encode("utf-8"), _JSON)
+            self._send(code, probe_body(payload), _JSON)
 
         def _send(self, code: int, body: bytes, content_type: str) -> None:
             self.send_response(code)
@@ -341,5 +347,6 @@ __all__ = [
     "READINESS_PATH",
     "ObservabilityServer",
     "parse_addr",
+    "probe_body",
     "serve_observability",
 ]
