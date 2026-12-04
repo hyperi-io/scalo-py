@@ -104,6 +104,9 @@ class Floor:
 _held: Floor | None = None
 _held_lock = threading.Lock()
 
+# Whether scalo wrote the held floor's file, so a later client needing more can be refused.
+_written = False
+
 
 def build_client[T](factory: Callable[[Any], T], config: dict[str, Any]) -> T:
     """Build a librdkafka client from ``config``, setting the TLS floor first when it runs TLS.
@@ -129,19 +132,20 @@ def apply(floor: Floor) -> None:
     """Set ``floor`` for librdkafka's OpenSSL, once per process.
 
     A later client whose floor raises neither MinProtocol nor changes the TLS 1.3 Ciphersuites keeps the
-    first one, with a warning when it differs, as in scalo-rs.
+    first one, with a warning when it differs, as in scalo-rs. Under an operator's ``OPENSSL_CONF``
+    scalo doesn't know the floor, so a later client needing more only warns too.
 
     Raises:
         ProfileUnavailableError: See :func:`build_client`.
     """
-    global _held
+    global _held, _written
     with _held_lock:
         if _held is None:
-            _set_first(floor)
+            _written = _set_first(floor)
             _held = floor
             return
-        held = _held
-    if floor.stronger_than(held):
+        held, written = _held, _written
+    if written and floor.stronger_than(held):
         raise ProfileUnavailableError(
             f"kafka: this client's TLS profile {floor} needs a higher TLS version floor or other TLS 1.3 suites than "
             f"the {held} the process's first Kafka TLS client set, and OpenSSL takes one floor per process: "
@@ -173,8 +177,11 @@ def _write_whole(path: Path, text: str) -> None:
     staged.replace(path)
 
 
-def _set_first(floor: Floor) -> None:
+def _set_first(floor: Floor) -> bool:
     """Point librdkafka's OpenSSL at ``floor`` before its first client, and prove it took.
+
+    Returns:
+        Whether scalo wrote the floor file, False where ``OPENSSL_CONF`` names an operator's.
 
     Raises:
         ProfileUnavailableError: See :func:`build_client`.
@@ -186,7 +193,7 @@ def _set_first(floor: Floor) -> None:
         logger.info(
             "kafka: OPENSSL_CONF names %s, a file scalo did not write, so its TLS floor is the operator's", named
         )
-        return
+        return False
     text = config_text(floor.profile, floor.tls12)
     if named.strip():
         try:
@@ -195,7 +202,7 @@ def _set_first(floor: Floor) -> None:
             raise ProfileUnavailableError(f"kafka: the OpenSSL TLS floor file {named} could not be written: {e}") from e
         _self_test(floor)
         logger.info("kafka: OpenSSL TLS floor set to %s in %s", floor, named)
-        return
+        return True
     handle, written = tempfile.mkstemp(prefix="scalo-openssl-", suffix=".cnf")
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
@@ -209,6 +216,7 @@ def _set_first(floor: Floor) -> None:
     finally:
         Path(written).unlink(missing_ok=True)
     logger.info("kafka: OpenSSL TLS floor set to %s", floor)
+    return True
 
 
 @dataclass(slots=True)

@@ -95,7 +95,13 @@ scenario, first, *later = sys.argv[1:]
 
 
 def client(profile, protocol="SSL"):
-    return KafkaProducer({"bootstrap.servers": "127.0.0.1:1", "security.protocol": protocol, "tls": {"profile": profile}})
+    # "standard+tls12" turns TLS 1.2 on for standard in the cascade before this client, plain "standard" off.
+    from scalo.config import settings
+
+    name, _, tls12 = profile.partition("+")
+    settings.set("tls", {"profiles": {"standard": {"allow_tls12": tls12 == "tls12"}}})
+    tls = {"profile": name}
+    return KafkaProducer({"bootstrap.servers": "127.0.0.1:1", "security.protocol": protocol, "tls": tls})
 
 
 def python_reaches_an_rsa_tls13_server():
@@ -188,20 +194,38 @@ def test_a_plaintext_client_built_first_makes_the_tls_client_fail_closed(tmp_pat
 
 # first profile, later profiles, what each later client gets, the warning logged
 ONE_FLOOR_CASES = [
-    ("standard", ["cnsa2"], ["built"], "this client on cnsa2 keeps the first Kafka client's standard"),
-    ("cnsa2", ["cnsa2-strict"], ["built"], "this client on cnsa2-strict keeps the first Kafka client's cnsa2"),
+    ("standard", ["cnsa2"], False, ["built"], "this client on cnsa2 keeps the first Kafka client's standard"),
+    ("cnsa2", ["cnsa2-strict"], False, ["built"], "this client on cnsa2-strict keeps the first Kafka client's cnsa2"),
     (
         "cnsa2",
         ["standard", "cnsa2"],
+        False,
         ["built", "built"],
         "this client on standard keeps the first Kafka client's cnsa2",
+    ),
+    ("standard+tls12", ["standard"], False, ["needs a higher TLS version floor"], None),
+    (
+        "standard+tls12",
+        ["standard"],
+        True,
+        ["built"],
+        "this client on standard keeps the first Kafka client's standard with TLS 1.2",
     ),
 ]
 
 
-@pytest.mark.parametrize(("first", "later", "outcomes", "warning"), ONE_FLOOR_CASES, ids=["up", "up-strict", "down"])
-def test_one_floor_per_process(tmp_path, first, later, outcomes, warning):
-    seen = _run(tmp_path, "floored", first, *later)
+@pytest.mark.parametrize(
+    ("first", "later", "operator", "outcomes", "warning"),
+    ONE_FLOOR_CASES,
+    ids=["up", "up-strict", "down", "written-needs-more", "operator-needs-more"],
+)
+def test_one_floor_per_process(tmp_path, first, later, operator, outcomes, warning):
+    """A later client needing more is refused where scalo wrote the floor, and only warned under an operator's file."""
+    openssl_conf = None
+    if operator:
+        openssl_conf = str(tmp_path / "openssl.cnf")
+        Path(openssl_conf).write_text("# the operator's file\n", encoding="utf-8")
+    seen = _run(tmp_path, "floored", first, *later, openssl_conf=openssl_conf)
     assert seen["first"] == "built"
     for got, expected in zip(seen["later"], outcomes, strict=True):
         assert expected in got
