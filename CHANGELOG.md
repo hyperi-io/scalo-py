@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.18](https://github.com/hyperi-io/scalo-py/compare/v2.32.17...v2.32.18) (2026-12-04)
+
+### Bug Fixes
+
+* **deps:** vendor scalo-rs v2.14.69 ([8fff03a](https://github.com/hyperi-io/scalo-py/commit/8fff03a15ab9181de5f3b173a0e61eb22798add9))
+* **kafka:** check later client floors by TLS version and suites ([248d615](https://github.com/hyperi-io/scalo-py/commit/248d61578f31c207fc22f14a061764f8b246bd29))
+* **kafka:** warn on TLS profile conflicts with an operator's file ([d2eaf87](https://github.com/hyperi-io/scalo-py/commit/d2eaf87611393a4c4a4da321dac55567030793bb))
+
 ## [2.32.17](https://github.com/hyperi-io/scalo-py/compare/v2.32.16...v2.32.17) (2026-12-04)
 
 ### Bug Fixes
