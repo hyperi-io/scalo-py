@@ -102,7 +102,8 @@ def _run(scenario: str, tmp_path: Path) -> dict:
         check=False,
         cwd=tmp_path,
         encoding="utf-8",
-        env={**os.environ, "PYTHONPATH": str(_SRC)},
+        # A named app environment keeps the one-off development-default warning out of the counted lines.
+        env={**os.environ, "PYTHONPATH": str(_SRC), "APP_ENV": "test"},
         errors="replace",
         timeout=180,
     )

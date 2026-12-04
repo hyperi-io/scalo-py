@@ -15,109 +15,93 @@ from unittest.mock import patch
 
 import pytest
 
+# env vars, the settings' app_env and how it gets there, get_app_env(), is_production(), whether it warns
+APP_ENV_CASES = [
+    ("APP_ENV", {"APP_ENV": "production"}, None, "production", True, False),
+    ("ENVIRONMENT", {"ENVIRONMENT": "staging"}, None, "staging", False, False),
+    ("ENV", {"ENV": "testing"}, None, "testing", False, False),
+    ("default", {}, None, "development", False, True),
+    (
+        "APP_ENV over ENVIRONMENT and ENV",
+        {"APP_ENV": "production", "ENVIRONMENT": "staging", "ENV": "testing"},
+        None,
+        "production",
+        True,
+        False,
+    ),
+    ("leading space trimmed", {"APP_ENV": " production"}, None, "production", True, False),
+    ("trailing newline trimmed", {"APP_ENV": "production\n"}, None, "production", True, False),
+    ("blank APP_ENV falls through", {"APP_ENV": "", "ENVIRONMENT": "production"}, None, "production", True, False),
+    (
+        "whitespace APP_ENV falls through",
+        {"APP_ENV": "   ", "ENVIRONMENT": "production"},
+        None,
+        "production",
+        True,
+        False,
+    ),
+    ("all blank", {"APP_ENV": "", "ENVIRONMENT": "  ", "ENV": ""}, None, "development", False, True),
+    ("settings file app_env", {}, ("file", "production"), "production", True, False),
+    ("prefixed DFE_APP_ENV", {"DFE_APP_ENV": "prod"}, ("prefix", None), "prod", True, False),
+    ("settings app_env trimmed", {}, ("file", " staging "), "staging", False, False),
+    ("blank settings app_env", {}, ("file", "  "), "development", False, True),
+    ("ENV over settings app_env", {"ENV": "staging"}, ("file", "production"), "staging", False, False),
+    ("non-ASCII is not production", {"APP_ENV": "PRODUCT\u0130ON"}, None, "PRODUCT\u0130ON", False, False),
+]
 
-class TestAppEnvDetection:
-    """Test get_app_env() matches scalo-rs's detection chain."""
 
-    def test_app_env_from_app_env_var(self, monkeypatch):
-        """APP_ENV takes highest priority."""
-        monkeypatch.setenv("APP_ENV", "production")
-        monkeypatch.delenv("ENVIRONMENT", raising=False)
-        monkeypatch.delenv("ENV", raising=False)
+@pytest.mark.parametrize(
+    ("env", "cascade", "expected", "production", "warned"),
+    [c[1:] for c in APP_ENV_CASES],
+    ids=[c[0] for c in APP_ENV_CASES],
+)
+def test_app_env_resolves_as_scalo_rs_does(monkeypatch, tmp_path, caplog, env, cascade, expected, production, warned):
+    """The variables, then the loaded settings' app_env, then development with one warning."""
+    from scalo.config import config as config_module
 
-        from scalo.config.config import get_app_env
+    for name in ("APP_ENV", "ENVIRONMENT", "ENV", "DFE_APP_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(config_module, "_default_app_env_warned", False)
+    if cascade is None:
+        loaded = config_module.get_config(load_dotenv=False, merge_existing=False)
+    elif cascade[0] == "file":
+        settings_file = tmp_path / "settings.yaml"
+        settings_file.write_text(json.dumps({"app_env": cascade[1]}), encoding="utf-8")
+        loaded = config_module.get_config(
+            additional_files=[str(settings_file)], load_dotenv=False, merge_existing=False
+        )
+    else:
+        loaded = config_module.get_config(env_prefix="DFE", load_dotenv=False, merge_existing=False)
+    loaded.configure()
+    monkeypatch.setattr(config_module.settings, "_wrapped", loaded._wrapped)
 
-        assert get_app_env() == "production"
+    with caplog.at_level("WARNING", logger="scalo.config.config"):
+        assert config_module.get_app_env() == expected
+        assert config_module.is_production() is production
+    defaults = [r for r in caplog.records if "defaults to development" in r.getMessage()]
+    assert len(defaults) == (1 if warned else 0)
 
-    def test_app_env_from_environment_var(self, monkeypatch):
-        """ENVIRONMENT is second priority."""
-        monkeypatch.delenv("APP_ENV", raising=False)
-        monkeypatch.setenv("ENVIRONMENT", "staging")
-        monkeypatch.delenv("ENV", raising=False)
 
-        from scalo.config.config import get_app_env
+def test_development_default_is_silent_without_a_log_handler(tmp_path):
+    """A process with no logging set up gets no stderr line, as scalo-rs logs only to a live subscriber."""
+    probe = "from scalo.config.config import get_app_env\nprint(get_app_env())\n"
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=tmp_path,
+        env={"HOME": str(tmp_path), "PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
 
-        assert get_app_env() == "staging"
-
-    def test_app_env_from_env_var(self, monkeypatch):
-        """ENV is third priority."""
-        monkeypatch.delenv("APP_ENV", raising=False)
-        monkeypatch.delenv("ENVIRONMENT", raising=False)
-        monkeypatch.setenv("ENV", "testing")
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "testing"
-
-    def test_app_env_default_development(self, monkeypatch):
-        """Default falls back to 'development'."""
-        monkeypatch.delenv("APP_ENV", raising=False)
-        monkeypatch.delenv("ENVIRONMENT", raising=False)
-        monkeypatch.delenv("ENV", raising=False)
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "development"
-
-    def test_app_env_priority_order(self, monkeypatch):
-        """APP_ENV wins over ENVIRONMENT and ENV."""
-        monkeypatch.setenv("APP_ENV", "production")
-        monkeypatch.setenv("ENVIRONMENT", "staging")
-        monkeypatch.setenv("ENV", "testing")
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "production"
-
-    def test_app_env_strips_leading_whitespace(self, monkeypatch):
-        """A padded value is trimmed, matching scalo-rs."""
-        monkeypatch.setenv("APP_ENV", " production")
-        monkeypatch.delenv("ENVIRONMENT", raising=False)
-        monkeypatch.delenv("ENV", raising=False)
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "production"
-
-    def test_app_env_strips_trailing_whitespace(self, monkeypatch):
-        """A trailing newline is trimmed, matching scalo-rs."""
-        monkeypatch.setenv("APP_ENV", "production\n")
-        monkeypatch.delenv("ENVIRONMENT", raising=False)
-        monkeypatch.delenv("ENV", raising=False)
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "production"
-
-    def test_app_env_blank_falls_through(self, monkeypatch):
-        """A blank APP_ENV is treated as unset, falling through to ENVIRONMENT."""
-        monkeypatch.setenv("APP_ENV", "")
-        monkeypatch.setenv("ENVIRONMENT", "production")
-        monkeypatch.delenv("ENV", raising=False)
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "production"
-
-    def test_app_env_whitespace_only_falls_through(self, monkeypatch):
-        """A whitespace-only APP_ENV is treated as unset."""
-        monkeypatch.setenv("APP_ENV", "   ")
-        monkeypatch.setenv("ENVIRONMENT", "production")
-        monkeypatch.delenv("ENV", raising=False)
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "production"
-
-    def test_app_env_all_blank_defaults_to_development(self, monkeypatch):
-        """All three variables blank still defaults to 'development'."""
-        monkeypatch.setenv("APP_ENV", "")
-        monkeypatch.setenv("ENVIRONMENT", "  ")
-        monkeypatch.setenv("ENV", "")
-
-        from scalo.config.config import get_app_env
-
-        assert get_app_env() == "development"
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip() == "development"
+    assert "defaults to development" not in result.stderr
 
 
 def _set_invocation(monkeypatch, argv, orig_argv=None, main_spec_name=None):

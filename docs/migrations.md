@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- The settings' `app_env` names the app environment (BEHAVIOUR CHANGE)
+
+`get_app_env()` reads `APP_ENV`, `ENVIRONMENT` and `ENV`, then the `app_env` key of the module-level `settings`, as scalo-rs does, so `<PREFIX>_APP_ENV` or `app_env:` in a settings file names the environment. With none of them set it returns `development` and logs one warning that production-only refusals are off. `is_production()` follows it, so the secrets cache's plaintext refusal and OpenBao's `skip_verify` refusal apply to a deployment that sets `app_env: production` only in config. The `settings.{env}.yaml` files are still picked by the three variables alone. See [core-pillars/config.md](core-pillars/config.md).
+
+**Consumer adjustment** -- an app that names its environment under its own key, such as `DFE_ENGINE_ENV`, sets `app_env` from it or exports `APP_ENV`. scalo-py has no app default setting like scalo-rs's `ConfigOptions::app_env`.
+
 ## Next release -- `server_ssl_context` for TLS listeners (additive)
 
 `scalo.crypto.server_ssl_context(profile, *, cert_file, key_file, ca_files=(), client_auth="none")` mints a server context on a TLS profile, for uvicorn's `ssl_context_factory` or any other listener. See [api/crypto.md](api/crypto.md).
