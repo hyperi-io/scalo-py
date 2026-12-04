@@ -22,6 +22,8 @@ from typing import Any
 from confluent_kafka import Consumer, TopicPartition
 from confluent_kafka.admin import AdminClient
 
+from scalo.kafka.openssl_floor import build_client
+
 from .client import TopicNotFoundError
 from .config import (
     ADMIN_DEFAULTS,
@@ -44,7 +46,6 @@ class ReadOnlyKafkaClient:
 
     Args:
         config: Either bootstrap.servers string or full config dict
-        verify_ssl: If False, disable SSL certificate verification
 
     Example:
         # Safe metrics collection loop
@@ -59,17 +60,15 @@ class ReadOnlyKafkaClient:
     def __init__(
         self,
         config: str | dict[str, Any],
-        verify_ssl: bool = True,
     ):
         # Normalize config to dict
         if isinstance(config, str):
             config = {"bootstrap.servers": config}
 
         self._user_config = config.copy()
-        self._config = merge_config(config, ADMIN_DEFAULTS, verify_ssl=verify_ssl)
-        self._verify_ssl = verify_ssl
+        self._config = merge_config(config, ADMIN_DEFAULTS)
         self._timeout = call_timeout(self._config)
-        self._admin = AdminClient(self._config)
+        self._admin = build_client(AdminClient, self._config)
 
     def __enter__(self) -> ReadOnlyKafkaClient:
         return self
@@ -209,13 +208,9 @@ class ReadOnlyKafkaClient:
         base_config = self._user_config.copy()
         base_config["group.id"] = group_id
 
-        consumer_config = merge_config(
-            base_config,
-            CONSUMER_DEFAULTS,
-            verify_ssl=self._verify_ssl,
-        )
+        consumer_config = merge_config(base_config, CONSUMER_DEFAULTS)
 
-        consumer = Consumer(consumer_config)
+        consumer = build_client(Consumer, consumer_config)
         try:
             tps = [TopicPartition(topic, p) for p in partition_ids]
             committed = broker_call(self._timeout, consumer.committed, tps)
@@ -251,7 +246,7 @@ class ReadOnlyKafkaClient:
         partition_ids: list[int],
     ) -> dict[int, tuple[int, int]]:
         """Get watermarks using a temporary consumer."""
-        consumer = Consumer(_offset_query_consumer_config(self._user_config, self._verify_ssl))
+        consumer = build_client(Consumer, _offset_query_consumer_config(self._user_config))
         try:
             watermarks = {}
             for partition_id in partition_ids:

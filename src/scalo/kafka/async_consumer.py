@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from confluent_kafka import Consumer, TopicPartition
 
+from scalo.kafka.openssl_floor import build_client
+
 from ..concurrency import run_blocking
 from .config import CONSUMER_DEFAULTS, merge_config
 from .consumer import _GroupSeries, _hand_over, _subscribe
@@ -29,7 +31,6 @@ class AsyncKafkaConsumer:
     Args:
         config: Either bootstrap.servers string or full config dict
         group_id: Consumer group ID
-        verify_ssl: If False, disable SSL certificate verification
         metrics: A manager for the consumer group series, as
             ``KafkaConsumer`` takes it.
 
@@ -45,7 +46,7 @@ class AsyncKafkaConsumer:
         self,
         config: str | dict[str, Any],
         group_id: str,
-        verify_ssl: bool = True,
+        *,
         metrics: MetricsManager | None = None,
     ):
         if isinstance(config, str):
@@ -54,13 +55,13 @@ class AsyncKafkaConsumer:
         config = config.copy()
         config["group.id"] = group_id
 
-        self._config = merge_config(config, CONSUMER_DEFAULTS, verify_ssl=verify_ssl)
+        self._config = merge_config(config, CONSUMER_DEFAULTS)
         # Offsets are stored as messages are handed over, as KafkaConsumer does.
         self._stores_offsets = "enable.auto.offset.store" not in config
         if self._stores_offsets:
             self._config["enable.auto.offset.store"] = False
         self._group_series = _GroupSeries.attach(metrics, group_id, self._config)
-        self._consumer = Consumer(self._config)
+        self._consumer = build_client(Consumer, self._config)
         self._closed = False
 
     def __repr__(self) -> str:

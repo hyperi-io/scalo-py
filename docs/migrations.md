@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- Kafka has scalo-rs's `tls` section and TLS floor, and `verify_ssl` is gone (BEHAVIOUR CHANGE)
+
+A Kafka config's `tls` section, or the cascade's `kafka.tls`, sets the profile, trust, CA files and client identity, as in scalo-rs. Over `ssl` or `sasl_ssl` every client sets `ssl.cipher.suites` to the profile's AES-256-GCM suites, the cnsa2 profiles set `ssl.curves.list` and `ssl.sigalgs.list`, and a client with no CA named trusts `SSL_CERT_FILE`, `SSL_CERT_DIR` or librdkafka's `probe`. The first TLS client sets the profile's version floor and TLS 1.3 suites through a scoped `OPENSSL_CONF` file, and a self-test fails it closed with `ProfileUnavailableError` when librdkafka ignores the floor. The `verify_ssl` argument is gone from every client, `merge_config`, `get_default_config`, `external_sasl_scram` and `provider_config`, and `metrics` is keyword-only on `KafkaConsumer` and `AsyncKafkaConsumer`. See [transport/kafka.md](transport/kafka.md#tls).
+
+**Consumer adjustment** -- drop `verify_ssl`, and trust a private broker CA with `tls.ca_paths`. A broker with no ECDHE AES-256-GCM suite needs a raw `ssl.cipher.suites`. Pass `metrics=` by name. Build a process's first Kafka TLS client before any plaintext one, and on its strongest profile, or a later client raises.
+
 ## Next release -- The settings' `app_env` names the app environment (BEHAVIOUR CHANGE)
 
 `get_app_env()` reads `APP_ENV`, `ENVIRONMENT` and `ENV`, then the `app_env` key of the module-level `settings`, as scalo-rs does, so `<PREFIX>_APP_ENV` or `app_env:` in a settings file names the environment. With none of them set it returns `development` and logs one warning that production-only refusals are off. `is_production()` follows it, so the secrets cache's plaintext refusal and OpenBao's `skip_verify` refusal apply to a deployment that sets `app_env: production` only in config. The `settings.{env}.yaml` files are still picked by the three variables alone. See [core-pillars/config.md](core-pillars/config.md).

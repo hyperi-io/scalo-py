@@ -133,8 +133,6 @@ def provider_config(
     brokers: str,
     username: str = "",
     password: str = "",
-    *,
-    verify_ssl: bool = True,
 ) -> dict[str, Any]:
     """Build a librdkafka/confluent-kafka client config dict for a provider.
 
@@ -156,8 +154,6 @@ def provider_config(
         config["sasl.mechanisms"] = mech
         config["sasl.username"] = username
         config["sasl.password"] = password
-    if not verify_ssl and proto == "SASL_SSL":
-        config["enable.ssl.certificate.verification"] = "false"
     return config
 
 

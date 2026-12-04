@@ -131,7 +131,7 @@ covers `list_topics`, `describe_topic`, `get_watermark_offsets`,
 
 ## Configuration
 
-Two layers stack: corporate defaults from `kafka.config`, then your user config (user wins). `merge_config(user, defaults, verify_ssl=True)` does the overlay, and `verify_ssl=False` sets `enable.ssl.certificate.verification` to `"false"`.
+Two layers stack: corporate defaults from `kafka.config`, then your user config (user wins). `merge_config(user, defaults)` does the overlay, and turns the config's `tls` section into librdkafka's `ssl.*` keys ([TLS](#tls)). Certificate verification is always on.
 
 librdkafka accepts some settings under two names, and scalo-py knows the same ten pairs as scalo-rs: `bootstrap.servers`/`metadata.broker.list`, `max.in.flight`/`max.in.flight.requests.per.connection`, `sasl.mechanism`/`sasl.mechanisms`, the `sasl.oauthbearer.client.credentials.client.id` and `.client.secret` pairs with their short forms, `max.partition.fetch.bytes`/`fetch.message.max.bytes`, `linger.ms`/`queue.buffering.max.ms`, `retries`/`message.send.max.retries`, `compression.type`/`compression.codec` and `acks`/`request.required.acks`. A user setting under either name replaces the default under the other, so your value alone reaches librdkafka. The codec name is matched without regard to case.
 
@@ -202,6 +202,39 @@ Headers hold whatever you pass to `producer.send(headers=...)`. The
 kafka module does **not** inject W3C `traceparent` or any identity
 headers automatically. For cross-service trace context,
 populate `headers` from the active OTel span yourself.
+
+## TLS
+
+The `tls` section is scalo-rs's, with its keys and refusals. It sits under `tls` in the config a client takes, else under `kafka.tls` in the config cascade, so `<PREFIX>_KAFKA__TLS__PROFILE` sets it from the environment.
+
+```python
+producer = KafkaProducer({
+    "bootstrap.servers": "kafka.internal:9093",
+    "security.protocol": "SSL",
+    "tls": {"profile": "cnsa2", "trust": "bundle", "ca_paths": ["/etc/tls/kafka-ca.pem"]},
+})
+```
+
+| Key | librdkafka |
+| --- | --- |
+| `profile` | `standard` (default), `cnsa2` or `cnsa2-strict`. Over `ssl` or `sasl_ssl` it sets `ssl.cipher.suites`, and the cnsa2 profiles `ssl.curves.list` and `ssl.sigalgs.list` too. `tls.profiles.standard.allow_tls12` turns TLS 1.2 on. |
+| `trust` | `native` (default) trusts the OS store and `ca_paths`, `bundle` trusts `ca_paths` alone, and `platform` is Windows only. |
+| `ca_paths` | One path or a list. One `bundle` file is `ssl.ca.location`, and any other set is one `ssl.ca.pem`. An unreadable file goes to `ssl.ca.location`, so librdkafka names it. |
+| `client_cert_path`, `client_key_path` | `ssl.certificate.location` and `ssl.key.location`, both or neither. |
+
+With TLS on and no CA named, `ssl.ca.location` is `SSL_CERT_FILE`, else `SSL_CERT_DIR`, else `probe`. A raw `ssl.*` key wins over the section's. `pin_sha256`, `server_name`, a `classical` `key_share`, `bundle` with no CA file and half an identity raise `ValueError`, and so do the keys scalo-rs removed, naming their replacement.
+
+librdkafka has no setting for the version floor or the TLS 1.3 suites, so they reach its OpenSSL through a floor file, scalo-rs's text byte for byte. The confluent-kafka wheel bundles its own OpenSSL, which reads `OPENSSL_CONF` once, at the process's first librdkafka client. So before the first `ssl` or `sasl_ssl` client, scalo starts Python's OpenSSL, writes the file and points `OPENSSL_CONF` at it. Once librdkafka has read it, scalo unsets it, so Python's own TLS and child processes never see it. An `OPENSSL_CONF` already set is handled as in scalo-rs:
+
+| `OPENSSL_CONF` | What scalo does |
+| --- | --- |
+| unset | writes a temporary file, unset and deleted again after the first client |
+| names a missing file, or one starting with scalo's marker line | rewrites it for the first client's profile, and a write failure raises `ProfileUnavailableError` |
+| names an operator's file | leaves it alone, logs once that the floor is the operator's, and runs no self-test |
+
+A self-test then proves the floor, once per process: librdkafka must reach a loopback server the profile allows, and be refused by one offering TLS 1.2 and one offering TLS 1.3 with AES-128-GCM alone. If it isn't, the client raises `ProfileUnavailableError`, whatever the profile. It takes about 0.2 s.
+
+OpenSSL takes one floor per process. A later client on the same or a weaker profile keeps it, with a warning, and one on a stronger profile raises (`standard` < `cnsa2` < `cnsa2-strict`, and TLS 1.2 off is stronger than on). Any Kafka client built before the first TLS one, a plaintext one included, starts librdkafka's OpenSSL without the floor, so the TLS client then fails closed: build TLS clients first. A config from `merge_config` passed to confluent-kafka directly gets no floor.
 
 ## Internal consumer groups and broker ACLs
 

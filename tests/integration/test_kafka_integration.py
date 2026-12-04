@@ -27,7 +27,7 @@ pytestmark = pytest.mark.integration
 def _produce(kafka_config: dict, topic: str, events: list[dict]) -> None:
     from scalo.kafka import KafkaProducer
 
-    with KafkaProducer(kafka_config, verify_ssl=False) as producer:
+    with KafkaProducer(kafka_config) as producer:
         for event in events:
             producer.send(topic, value=event)
         assert producer.flush(timeout=10.0) == 0
@@ -43,7 +43,7 @@ class TestKafkaClientIntegration:
         topic = kafka_topics("client-reads", partitions=3)
         _produce(kafka_config, topic, [{"n": n} for n in range(6)])
 
-        with KafkaClient(kafka_config, verify_ssl=False) as client:
+        with KafkaClient(kafka_config) as client:
             listed = {t.name: t for t in client.list_topics()}
             assert listed[topic].partition_count == 3
             assert set(listed) <= {t.name for t in client.list_topics(include_internal=True)}
@@ -64,7 +64,7 @@ class TestKafkaClientIntegration:
         from scalo.kafka.client import KafkaClient, TopicNotFoundError
 
         missing = shared_kafka.topic_name("absent")
-        with KafkaClient(kafka_config, verify_ssl=False) as client, pytest.raises(TopicNotFoundError):
+        with KafkaClient(kafka_config) as client, pytest.raises(TopicNotFoundError):
             client.describe_topic(missing)
 
 
@@ -98,7 +98,6 @@ class TestReadOnlyMetricsIntegration:
         consumer_config = merge_config(
             kafka_config.copy(),
             CONSUMER_DEFAULTS,
-            verify_ssl=False,
         )
         consumer_config["group.id"] = kafka_group("metrics")
         topic = kafka_topics("metrics")
@@ -109,7 +108,7 @@ class TestReadOnlyMetricsIntegration:
 
         try:
             # Subscribe to any topic to trigger stats
-            with ReadOnlyKafkaClient(kafka_config, verify_ssl=False) as readonly_client:
+            with ReadOnlyKafkaClient(kafka_config) as readonly_client:
                 assert topic in {t.name for t in readonly_client.list_topics()}
             consumer.subscribe([topic])
 
@@ -193,7 +192,7 @@ class TestReadOnlyMetricsIntegration:
         """Verify ReadOnlyKafkaClient has no produce methods."""
         from scalo.kafka.readonly import ReadOnlyKafkaClient
 
-        with ReadOnlyKafkaClient(kafka_config, verify_ssl=False) as client:
+        with ReadOnlyKafkaClient(kafka_config) as client:
             # Should NOT have these methods
             assert not hasattr(client, "send")
             assert not hasattr(client, "produce")
@@ -238,7 +237,6 @@ class TestReadOnlyMetricsIntegration:
         consumer_config = merge_config(
             kafka_config.copy(),
             CONSUMER_DEFAULTS,
-            verify_ssl=False,
         )
         consumer_config["group.id"] = kafka_group("prometheus")
         topic = kafka_topics("prometheus")
@@ -249,7 +247,7 @@ class TestReadOnlyMetricsIntegration:
 
         try:
             # Subscribe and poll to get stats
-            with ReadOnlyKafkaClient(kafka_config, verify_ssl=False) as readonly_client:
+            with ReadOnlyKafkaClient(kafka_config) as readonly_client:
                 assert topic in {t.name for t in readonly_client.list_topics()}
             consumer.subscribe([topic])
 
@@ -372,7 +370,7 @@ class TestKafkaProducerConsumerIntegration:
         print(f"\n=== Producing {num_messages} user events to {test_topic} ===")
         produced_messages = []
 
-        with KafkaProducer(kafka_config, verify_ssl=False) as producer:
+        with KafkaProducer(kafka_config) as producer:
             for i in range(num_messages):
                 event = generate_user_event()
                 produced_messages.append(event)
@@ -393,7 +391,7 @@ class TestKafkaProducerConsumerIntegration:
         print(f"\n=== Consuming messages from {test_topic} ===")
         consumed_messages: list[dict] = []
 
-        with KafkaConsumer(kafka_config, kafka_group("consume"), verify_ssl=False) as consumer:
+        with KafkaConsumer(kafka_config, kafka_group("consume")) as consumer:
             consumer.subscribe([test_topic])
 
             # Poll for messages with timeout
@@ -439,7 +437,7 @@ class TestKafkaProducerConsumerIntegration:
         seeder.close()
 
         config = {**kafka_config, "auto.offset.reset": "error"}
-        with KafkaConsumer(config, group, verify_ssl=False) as consumer:
+        with KafkaConsumer(config, group) as consumer:
             consumer.assign(topic, [0, 1])
             delivered: list[int] = []
             with pytest.raises(KafkaConsumerError, match="Offset out of range"):
@@ -495,7 +493,7 @@ class TestKafkaProducerConsumerIntegration:
             }
 
         config = {**kafka_config, "statistics.interval.ms": 100}
-        with KafkaConsumer(config, group, verify_ssl=False, metrics=metrics) as consumer:
+        with KafkaConsumer(config, group, metrics=metrics) as consumer:
             consumer.subscribe(topic)
             read = 0
             deadline = time.monotonic() + 30
@@ -522,7 +520,7 @@ class TestKafkaProducerConsumerIntegration:
         # 1. Produce with headers
         print(f"\n=== Producing {num_messages} order events with headers ===")
 
-        with KafkaProducer(kafka_config, verify_ssl=False) as producer:
+        with KafkaProducer(kafka_config) as producer:
             for i in range(num_messages):
                 order = generate_order_event()
                 headers = {
@@ -544,7 +542,7 @@ class TestKafkaProducerConsumerIntegration:
 
         # 2. Consume and verify headers
         consumed = 0
-        with KafkaConsumer(kafka_config, kafka_group("consume"), verify_ssl=False) as consumer:
+        with KafkaConsumer(kafka_config, kafka_group("consume")) as consumer:
             consumer.subscribe([test_topic])
 
             start = time.time()
@@ -571,7 +569,7 @@ class TestKafkaAdminIntegration:
 
         topic_name = kafka_topics("config")
 
-        with KafkaAdmin(kafka_config, verify_ssl=False) as admin:
+        with KafkaAdmin(kafka_config) as admin:
             config = admin.get_topic_config(topic_name)
 
             print(f"\n=== Topic Config for {topic_name} ===")
@@ -594,7 +592,7 @@ class TestKafkaAdminIntegration:
         """Admin should work as context manager."""
         from scalo.kafka import KafkaAdmin
 
-        with KafkaAdmin(kafka_config, verify_ssl=False) as admin:
+        with KafkaAdmin(kafka_config) as admin:
             assert admin is not None
             # Just verify we can connect
             print("\n=== KafkaAdmin Context Manager ===")
@@ -613,7 +611,7 @@ class TestKafkaConsumerOffsetReset:
         topic = kafka_topics("offset")
 
         # Produce 20 messages with timestamps
-        with KafkaProducer(kafka_config, verify_ssl=False) as producer:
+        with KafkaProducer(kafka_config) as producer:
             for i in range(20):
                 event = {
                     "index": i,
@@ -634,7 +632,7 @@ class TestKafkaConsumerOffsetReset:
         group_id = kafka_group("reset-earliest")
 
         # First, consume some messages to create committed offsets
-        with KafkaConsumer(kafka_config, group_id, verify_ssl=False) as consumer:
+        with KafkaConsumer(kafka_config, group_id) as consumer:
             consumer.subscribe([populated_topic])
             consumed = 0
             start = time.time()
@@ -650,7 +648,7 @@ class TestKafkaConsumerOffsetReset:
         print(f"  Consumed {consumed} messages before reset")
 
         # Reset to earliest
-        with KafkaAdmin(kafka_config, verify_ssl=False) as admin:
+        with KafkaAdmin(kafka_config) as admin:
             new_offsets = admin.reset_offsets_to_earliest(group_id, populated_topic)
             print(f"  New offsets: {new_offsets}")
 
@@ -667,7 +665,7 @@ class TestKafkaConsumerOffsetReset:
         group_id = kafka_group("reset-latest")
 
         # Get current high watermarks
-        with KafkaClient(kafka_config, verify_ssl=False) as client:
+        with KafkaClient(kafka_config) as client:
             watermarks = client.get_watermark_offsets(populated_topic)
 
         print("\n=== Reset Offsets to Latest ===")
@@ -675,7 +673,7 @@ class TestKafkaConsumerOffsetReset:
         print(f"  Group: {group_id}")
         print(f"  Current watermarks: {watermarks}")
 
-        with KafkaAdmin(kafka_config, verify_ssl=False) as admin:
+        with KafkaAdmin(kafka_config) as admin:
             new_offsets = admin.reset_offsets_to_latest(group_id, populated_topic)
             print(f"  New offsets: {new_offsets}")
 
@@ -699,7 +697,7 @@ class TestSchemaAnalyserIntegration:
         group_id = kafka_group("schema-analyser")
 
         # Produce mixed events
-        with KafkaProducer(kafka_config, verify_ssl=False) as producer:
+        with KafkaProducer(kafka_config) as producer:
             for _ in range(5):
                 producer.send(topic, value=generate_user_event())
             for _ in range(5):
@@ -711,7 +709,7 @@ class TestSchemaAnalyserIntegration:
         # Consume and analyse
         analyser = SchemaAnalyser()
 
-        with KafkaConsumer(kafka_config, group_id, verify_ssl=False) as consumer:
+        with KafkaConsumer(kafka_config, group_id) as consumer:
             consumer.subscribe([topic])
             consumed = 0
             start = time.time()
@@ -750,7 +748,7 @@ class TestAsyncKafkaIntegration:
 
         print("\n=== Async Client List Topics ===")
 
-        async with AsyncKafkaClient(kafka_config, verify_ssl=False) as client:
+        async with AsyncKafkaClient(kafka_config) as client:
             topics = await client.list_topics()
 
             print(f"  Found {len(topics)} topics")
@@ -770,7 +768,7 @@ class TestAsyncKafkaIntegration:
 
         print(f"\n=== Async Producer Send to {topic} ===")
 
-        async with AsyncKafkaProducer(kafka_config, verify_ssl=False) as producer:
+        async with AsyncKafkaProducer(kafka_config) as producer:
             for i in range(5):
                 event = generate_user_event()
                 await producer.send(topic, value=event)
@@ -793,7 +791,7 @@ class TestSamplingIntegration:
         _produce(kafka_config, topic, [{"n": n} for n in range(20)])
         group_id = kafka_group("sampler")
 
-        with KafkaConsumer(kafka_config, group_id, verify_ssl=False) as consumer:
+        with KafkaConsumer(kafka_config, group_id) as consumer:
             consumer.subscribe([topic])
 
             def message_iterator():
@@ -809,3 +807,194 @@ class TestSamplingIntegration:
 
         assert len(sample) == 5
         assert len({(msg.partition, msg.offset) for msg in sample}) == 5
+
+
+# =============================================================================
+# TLS to a broker on a private CA
+# =============================================================================
+
+_TLS_SECRETS = "/etc/kafka/secrets"
+_TLS_START_SCRIPT = "/opt/kafka/hyperi_start.sh"
+_TLS_PASSWORD = b"scalo-test-keystore"
+
+
+def _private_ca_and_keystore(host: str) -> tuple[bytes, bytes]:
+    """Return a P-384 CA's PEM and a PKCS12 keystore for a broker certificate it signed for ``host``."""
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import pkcs12
+    from cryptography.x509.oid import NameOID
+
+    now = datetime.datetime.now(datetime.UTC)
+    ca_key = ec.generate_private_key(ec.SECP384R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "scalo test Kafka CA")])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .sign(ca_key, hashes.SHA384())
+    )
+    try:
+        names: list[x509.GeneralName] = [x509.IPAddress(ipaddress.ip_address(host))]
+    except ValueError:
+        names = [x509.DNSName(host)]
+    key = ec.generate_private_key(ec.SECP384R1())
+    leaf = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)]))
+        .issuer_name(ca_name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([*names, x509.DNSName("localhost")]), critical=False)
+        .sign(ca_key, hashes.SHA384())
+    )
+    encryption = serialization.BestAvailableEncryption(_TLS_PASSWORD)
+    keystore = pkcs12.serialize_key_and_certificates(b"broker", key, leaf, [ca], encryption)
+    return ca.public_bytes(serialization.Encoding.PEM), keystore
+
+
+@pytest.fixture(scope="module")
+def tls_broker(pytestconfig, tmp_path_factory):
+    """Yield (bootstrap, CA file) of a broker this module holds alone, with an SSL listener on a private CA."""
+    import dataclasses
+    import shutil
+
+    from scalo.deployment.test_support import services
+    from scalo.deployment.test_support.pytest_plugin import suite_for, unavailable
+    from scalo.deployment.test_support.shared_service import (
+        SharedServiceError,
+        container_name,
+        docker,
+        start_alone,
+    )
+
+    if shutil.which("docker") is None or docker("info", "--format", "{{.ServerVersion}}").returncode != 0:
+        unavailable("no Docker daemon answers for the TLS Kafka broker")
+    ca_file = tmp_path_factory.mktemp("kafka-tls") / "ca.pem"
+
+    def files(host: str) -> list[tuple[str, bytes]]:
+        ca_pem, keystore = _private_ca_and_keystore(host)
+        ca_file.write_bytes(ca_pem)
+        return [
+            (f"{_TLS_SECRETS}/", b""),
+            (f"{_TLS_SECRETS}/broker.p12", keystore),
+            (f"{_TLS_SECRETS}/keystore_creds", _TLS_PASSWORD),
+            (f"{_TLS_SECRETS}/key_creds", _TLS_PASSWORD),
+        ]
+
+    def advertise(container) -> None:
+        advertised = f"SSL://{container.host}:{container.port(services.KAFKA_PORT)},BROKER://localhost:9093"
+        script = f"#!/usr/bin/env bash\nexport KAFKA_ADVERTISED_LISTENERS={advertised}\nexec /etc/kafka/docker/run\n"
+        container.exec("sh", "-c", f"printf '%s' '{script}' > {_TLS_START_SCRIPT}")
+
+    base = services.kafka_spec()
+    env = {
+        **base.env,
+        "KAFKA_LISTENERS": "SSL://0.0.0.0:9092,BROKER://0.0.0.0:9093,CONTROLLER://0.0.0.0:9094",
+        "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP": "BROKER:PLAINTEXT,SSL:SSL,CONTROLLER:PLAINTEXT",
+        "KAFKA_SSL_KEYSTORE_FILENAME": "broker.p12",
+        "KAFKA_SSL_KEYSTORE_TYPE": "PKCS12",
+        "KAFKA_SSL_KEYSTORE_CREDENTIALS": "keystore_creds",
+        "KAFKA_SSL_KEY_CREDENTIALS": "key_creds",
+        "KAFKA_SSL_CLIENT_AUTH": "none",
+        "KAFKA_AUTO_CREATE_TOPICS_ENABLE": "true",
+    }
+    spec = dataclasses.replace(base, service="kafka-tls", env=env, files=files, after_start=advertise)
+    suite = suite_for(pytestconfig)
+    try:
+        held = start_alone(suite, spec, container_name(suite, None, "kafka-tls"))
+    except SharedServiceError as exc:
+        unavailable(f"the TLS Kafka broker did not start: {exc}")
+        raise
+    with held:
+        yield held.container.addr(services.KAFKA_PORT), str(ca_file)
+
+
+# Runs in a fresh interpreter, because librdkafka's OpenSSL takes the TLS floor of the process's first Kafka client.
+_TLS_CLIENT = r"""
+import json, sys, time, uuid
+
+from confluent_kafka import KafkaException
+
+from scalo.crypto import ProfileUnavailableError
+from scalo.kafka import KafkaClient, KafkaConsumer, KafkaProducer
+from scalo.kafka.config import KafkaTimeoutError
+
+bootstrap, tls = sys.argv[1], json.loads(sys.argv[2])
+config = {"bootstrap.servers": bootstrap, "security.protocol": "SSL", "socket.timeout.ms": 20000, "tls": tls}
+topic = f"tls-{uuid.uuid4().hex[:8]}"
+try:
+    # A refused broker shows here, before a producer would wait out its delivery timeout.
+    with KafkaClient(config) as client:
+        client.list_topics()
+    with KafkaProducer(config) as producer:
+        producer.send(topic, value={"profile": tls.get("profile")})
+        undelivered = producer.flush(timeout=30.0)
+    with KafkaClient(config) as client:
+        listed = topic in {t.name for t in client.list_topics()}
+    message = None
+    with KafkaConsumer(config, f"tls-{uuid.uuid4().hex[:8]}") as consumer:
+        consumer.subscribe([topic])
+        deadline = time.monotonic() + 60
+        while message is None and time.monotonic() < deadline:
+            message = consumer.poll(timeout=1.0)
+    print(json.dumps({"undelivered": undelivered, "listed": listed, "value": message and message.value_as_json()}))
+except (KafkaTimeoutError, KafkaException, ProfileUnavailableError) as e:
+    print(json.dumps({"refused": type(e).__name__}))
+"""
+
+
+def _tls_client(bootstrap: str, tls: dict) -> dict:
+    """Run :data:`_TLS_CLIENT` in a fresh interpreter, returning what it printed."""
+    import json
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    env = {key: value for key, value in os.environ.items() if key != "OPENSSL_CONF"}
+    env["PYTHONPATH"] = str(Path(__file__).parents[2] / "src")
+    env["APP_ENV"] = "test"
+    result = subprocess.run(
+        [sys.executable, "-c", _TLS_CLIENT, bootstrap, json.dumps(tls)],
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        env=env,
+        errors="replace",
+        timeout=240,
+    )
+    assert result.returncode == 0, f"the TLS client failed:\n{result.stderr}"
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.full
+class TestKafkaTls:
+    """A client reaches a broker on a private CA through the tls section and its TLS floor, each in its own process."""
+
+    @pytest.mark.parametrize("profile", ["standard", "cnsa2"])
+    def test_a_message_round_trips_over_tls(self, tls_broker, profile):
+        bootstrap, ca_file = tls_broker
+        seen = _tls_client(bootstrap, {"profile": profile, "trust": "bundle", "ca_paths": ca_file})
+        assert seen == {"undelivered": 0, "listed": True, "value": {"profile": profile}}
+
+    @pytest.mark.parametrize(
+        "tls",
+        [{"profile": "standard"}, {"profile": "cnsa2-strict", "trust": "bundle", "ca_paths": "<ca>"}],
+        ids=["no-private-ca", "cnsa2-strict-on-a-p384-broker"],
+    )
+    def test_a_broker_the_profile_cant_verify_or_agree_with_is_refused(self, tls_broker, tls):
+        bootstrap, ca_file = tls_broker
+        seen = _tls_client(bootstrap, {key: ca_file if value == "<ca>" else value for key, value in tls.items()})
+        assert seen["refused"] in ("KafkaTimeoutError", "KafkaException")
