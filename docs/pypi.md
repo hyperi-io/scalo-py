@@ -1,6 +1,6 @@
 # scalo
 
-The runtime layer for Python control-plane services: config, logging, metrics, health, secrets and a service CLI. It comes wired together: subclass one class and your service reads its config, logs in the right format for where it runs, and serves its health probes.
+Python services from config file to container image. scalo generates the Dockerfile and deployment contract, and services get redacted logs, metrics, health probes, secrets and a service CLI built in. It comes wired together: subclass one class and your service reads its config, logs in the right format for where it runs, and serves its health probes.
 
 It is built for APIs, orchestrators, CLI tools and integration glue. For the hot path there is a Rust sister library, [scalo-rs](https://github.com/hyperi-io/scalo-rs), with the same conventions and a different API.
 
