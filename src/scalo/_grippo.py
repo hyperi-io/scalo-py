@@ -6,15 +6,16 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""A Rust panic inside grippo reaches Python as pyo3's ``PanicException``, a ``BaseException``.
+"""A Rust panic inside grippo raises ``grippo.PanicError``.
 
-``except Exception`` lets it through, so the logger would print a raw record and a rule
-evaluation would unwind its caller. :func:`panics_as_errors` turns it into
-:class:`GrippoPanic` at the call into grippo.
+:func:`panics_as_errors` turns it into :class:`GrippoPanic` at the call into grippo, so
+callers and the logger's fallback line name one type.
 """
 
 from collections.abc import Generator
 from contextlib import contextmanager
+
+import grippo
 
 __all__ = ["GrippoPanic", "is_panic", "panics_as_errors"]
 
@@ -24,9 +25,8 @@ class GrippoPanic(RuntimeError):
 
 
 def is_panic(exc: BaseException) -> bool:
-    """Return True when ``exc`` is pyo3's ``PanicException``."""
-    kind = type(exc)
-    return kind.__name__ == "PanicException" and kind.__module__ == "pyo3_runtime"
+    """Return True when ``exc`` is grippo's ``PanicError``."""
+    return isinstance(exc, grippo.PanicError)
 
 
 @contextmanager
