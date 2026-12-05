@@ -29,18 +29,30 @@ def _reset_scalo_env_prefix():
     _ec._metric_prefix_override = None
 
 
+_settings_changed = False
+
+
 @pytest.fixture(autouse=True)
 def _restore_module_settings():
     """Put the module-level settings back as a test found them.
 
     ServiceApp adopts the config it loads as ``scalo.config.settings``, so a
     test that runs an app would otherwise hand its prefix and files to the next.
+    A .env load reloads the settings in place. Their content can't be rebuilt at
+    teardown, because monkeypatch puts the environment back later, so the next
+    test reloads them first.
     """
+    global _settings_changed
     from scalo.config import settings
 
     wrapped = settings._wrapped
+    if _settings_changed:
+        wrapped.reload()
+        _settings_changed = False
+    before = wrapped.as_dict()
     yield
     settings._wrapped = wrapped
+    _settings_changed = wrapped.as_dict() != before
 
 
 @pytest.fixture(autouse=True)
