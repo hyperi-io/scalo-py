@@ -2,121 +2,121 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
-## Next release -- Under an operator's `OPENSSL_CONF`, a later Kafka client only warns (BEHAVIOUR CHANGE)
+## 2.32.18 -- Under an operator's `OPENSSL_CONF`, a later Kafka client only warns (BEHAVIOUR CHANGE)
 
 Where `OPENSSL_CONF` names a file scalo didn't write, a later Kafka TLS client that needs a higher `MinProtocol` or other TLS 1.3 suites logs a warning and is built, as in scalo-rs, where it raised `ProfileUnavailableError`. Where scalo wrote the floor file it still raises. See [transport/kafka.md](transport/kafka.md#tls).
 
 **Consumer adjustment** -- none.
 
-## Next release -- A Kafka client on a profile with other groups shares the TLS floor (BEHAVIOUR CHANGE)
+## 2.32.18 -- A Kafka client on a profile with other groups shares the TLS floor (BEHAVIOUR CHANGE)
 
 A later Kafka TLS client raises `ProfileUnavailableError` only when its floor would raise the first client's `MinProtocol` or change its TLS 1.3 `Ciphersuites`. A `cnsa2` or `cnsa2-strict` client after a `standard` one is built, with a warning, and offers its own groups and signature algorithms through `ssl.curves.list` and `ssl.sigalgs.list`. See [transport/kafka.md](transport/kafka.md#tls).
 
 **Consumer adjustment** -- none. A client with TLS 1.2 off still raises after a first client with it on, so build the TLS 1.3-only client first.
 
-## Next release -- Kafka has scalo-rs's `tls` section and TLS floor, and `verify_ssl` is gone (BEHAVIOUR CHANGE)
+## 2.32.17 -- Kafka has scalo-rs's `tls` section and TLS floor, and `verify_ssl` is gone (BEHAVIOUR CHANGE)
 
 A Kafka config's `tls` section, or the cascade's `kafka.tls`, sets the profile, trust, CA files and client identity, as in scalo-rs. Over `ssl` or `sasl_ssl` every client sets `ssl.cipher.suites` to the profile's AES-256-GCM suites, the cnsa2 profiles set `ssl.curves.list` and `ssl.sigalgs.list`, and a client with no CA named trusts `SSL_CERT_FILE`, `SSL_CERT_DIR` or librdkafka's `probe`. The first TLS client sets the profile's version floor and TLS 1.3 suites through a scoped `OPENSSL_CONF` file, and a self-test fails it closed with `ProfileUnavailableError` when librdkafka ignores the floor. The `verify_ssl` argument is gone from every client, `merge_config`, `get_default_config`, `external_sasl_scram` and `provider_config`, and `metrics` is keyword-only on `KafkaConsumer` and `AsyncKafkaConsumer`. See [transport/kafka.md](transport/kafka.md#tls).
 
 **Consumer adjustment** -- drop `verify_ssl`, and trust a private broker CA with `tls.ca_paths`. A broker with no ECDHE AES-256-GCM suite needs a raw `ssl.cipher.suites`. Pass `metrics=` by name. Build a process's first Kafka TLS client before any plaintext one, and on its strongest profile, or a later client raises.
 
-## Next release -- The settings' `app_env` names the app environment (BEHAVIOUR CHANGE)
+## 2.32.17 -- The settings' `app_env` names the app environment (BEHAVIOUR CHANGE)
 
 `get_app_env()` reads `APP_ENV`, `ENVIRONMENT` and `ENV`, then the `app_env` key of the module-level `settings`, as scalo-rs does, so `<PREFIX>_APP_ENV` or `app_env:` in a settings file names the environment. With none of them set it returns `development` and logs one warning that production-only refusals are off. `is_production()` follows it, so the secrets cache's plaintext refusal and OpenBao's `skip_verify` refusal apply to a deployment that sets `app_env: production` only in config. The `settings.{env}.yaml` files are still picked by the three variables alone. See [core-pillars/config.md](core-pillars/config.md).
 
 **Consumer adjustment** -- an app that names its environment under its own key, such as `DFE_ENGINE_ENV`, sets `app_env` from it or exports `APP_ENV`. scalo-py has no app default setting like scalo-rs's `ConfigOptions::app_env`.
 
-## Next release -- `server_ssl_context` for TLS listeners (additive)
+## 2.32.17 -- `server_ssl_context` for TLS listeners (additive)
 
 `scalo.crypto.server_ssl_context(profile, *, cert_file, key_file, ca_files=(), client_auth="none")` mints a server context on a TLS profile, for uvicorn's `ssl_context_factory` or any other listener. See [api/crypto.md](api/crypto.md).
 
 **Consumer adjustment** -- none.
 
-## Next release -- A TLS context sets its profile's suites, groups and signatures (BEHAVIOUR CHANGE)
+## 2.32.17 -- A TLS context sets its profile's suites, groups and signatures (BEHAVIOUR CHANGE)
 
 `ssl_context` sets TLS_AES_256_GCM_SHA384 as the one TLS 1.3 suite on every profile, where it took OpenSSL's three. Each context sets its profile's groups and signature algorithms on itself, so a `standard` client refuses a server with only X25519 or an Ed25519 certificate, and a `cnsa2` one a P-256 certificate too. Where OpenSSL refuses those lists, as one before 3.5 does, `cnsa2` and `cnsa2-strict` raise `ProfileUnavailableError`, and `standard` takes OpenSSL's lists with one warning. See [api/crypto.md](api/crypto.md).
 
 **Consumer adjustment** -- a peer with neither AES-256-GCM nor a group the profile lists needs a TLS-terminating proxy. A `cnsa2` app runs on OpenSSL 3.5 or later.
 
-## Next release -- Three TLS profiles: `standard`, `cnsa2`, `cnsa2-strict` (BEHAVIOUR CHANGE)
+## 2.32.17 -- Three TLS profiles: `standard`, `cnsa2`, `cnsa2-strict` (BEHAVIOUR CHANGE)
 
 `CryptoProfile` is `STANDARD` (the default), `CNSA2` and `CNSA2_STRICT`, scalo-rs 2.14.67's profiles. `STRONG` and `COMMERCIAL` are gone. Every profile is TLS 1.3 only by default, and `standard` turns TLS 1.2 on with `tls.profiles.standard.allow_tls12: true`. `strong`, `commercial`, `prod` and `devtest` load as `standard`, and `highsec` as `cnsa2`, each with one warning per process. `tls.verify`, `tls.allow_weak`, `SCALO_TLS_VERIFY`, `SCALO_TLS_ALLOW_WEAK`, the `verify=` and `allow_weak=` arguments, `tls_verify_default()` and `tls_allow_weak()` are removed, and `HttpClient(verify=False)` raises `ValueError`. Certificate verification is always on. OpenBao's `skip_verify` stays, as scalo-rs's does, and `OpenBaoProvider` raises `ValueError` for it in production. See [api/crypto.md](api/crypto.md).
 
 **Consumer adjustment** -- `CryptoProfile.STRONG` and `COMMERCIAL` become `STANDARD`, and `tls.profiles.strong` becomes `tls.profiles.standard`. A peer with no TLS 1.3 needs `tls.profiles.standard.allow_tls12: true`. A self-signed dev endpoint takes its CA through `cafile=`, in place of `tls.verify: false`. A production OpenBao with `skip_verify` sets `ca_cert` instead.
 
-## Next release -- The secrets disk cache derives its key with HKDF-SHA384 (BEHAVIOUR CHANGE)
+## 2.32.17 -- The secrets disk cache derives its key with HKDF-SHA384 (BEHAVIOUR CHANGE)
 
 The disk cache writes envelope version 2, keyed through HKDF-SHA384 with a new salt, as scalo-rs 2.14.67 does. A version 1 entry reads as a miss: the file is dropped and the secret fetched from its source. See [api/secrets.md](api/secrets.md#caching).
 
 **Consumer adjustment** -- none for one app. Apps that share a cache directory move to this release and scalo-rs 2.14.67 together, or each refetches what the other wrote.
 
-## Next release -- Probe bodies are compact JSON ending in a newline (BEHAVIOUR CHANGE)
+## 2.32.17 -- Probe bodies are compact JSON ending in a newline (BEHAVIOUR CHANGE)
 
 `/livez` and `/readyz`, on the observability port and in `create_health_router`, answer `{"status":"ready"}` and a newline, byte for byte what scalo-rs sends, where they answered `{"status": "ready"}` with no newline. The observability port's error bodies end in a newline too. See [core-pillars/health.md](core-pillars/health.md).
 
 **Consumer adjustment** -- a check comparing a probe body as text compares the compact form with its newline. A JSON parse is unaffected.
 
-## Next release -- grippo 0.3.0, and hashed tokens are 32 hex of HMAC-SHA384 (BEHAVIOUR CHANGE)
+## 2.32.17 -- grippo 0.3.0, and hashed tokens are 32 hex of HMAC-SHA384 (BEHAVIOUR CHANGE)
 
 scalo requires grippo 0.3.0. With `hash_redaction`, a value becomes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384, where it was 16 hex of HMAC-SHA256. A value logged before and after the upgrade no longer hashes to the same token. A `secrets.exclude_rules` id grippo doesn't know still warns and is left out, as before. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
 
 **Consumer adjustment** -- a search or join on hashed tokens matches the new 32-hex form, and spans the upgrade only by the plain value.
 
-## Next release -- Config names match in ASCII case only (BEHAVIOUR CHANGE)
+## 2.32.17 -- Config names match in ASCII case only (BEHAVIOUR CHANGE)
 
 A nested config name merges with one beneath it when the two differ in ASCII case alone, as scalo-rs merges them. `str.lower()` used to match them, so a titlecase digraph met its capital form, and the Kelvin sign met `k`. Two top-level names that Dynaconf's upper-casing makes one now log a warning naming both. See [core-pillars/config.md](core-pillars/config.md#how-layers-merge).
 
 **Consumer adjustment** -- rename a key the warning names.
 
-## Next release -- `size()` of a string counts code points (BEHAVIOUR CHANGE)
+## 2.32.17 -- `size()` of a string counts code points (BEHAVIOUR CHANGE)
 
 `size()` of a string counts its code points, as the CEL spec and grippo do, where the in-process engine and a plain ClickHouse column counted UTF-8 bytes. `size('\u00e9t\u00e9')` is 3, where it was 5. `transpile_to_clickhouse` emits `lengthUTF8()` for a string on a plain column and a JSON path alike, and `JSONLength()` for an array or map. Bytes still count bytes. See [api/expression.md](api/expression.md#evaluating).
 
 **Consumer adjustment** -- a filter on the length of non-ASCII text compares against its character count.
 
-## Next release -- A `file:` credential drops a leading byte-order mark (BEHAVIOUR CHANGE)
+## 2.32.17 -- A `file:` credential drops a leading byte-order mark (BEHAVIOUR CHANGE)
 
 `resolve("file:<path>")` drops a UTF-8 byte-order mark at the start of the file, as scalo-rs does. A token saved by a Windows editor used to carry it into the credential, so the server refused it.
 
 **Consumer adjustment** -- none.
 
-## Next release -- An env value that isn't UTF-8 reads as unset (BEHAVIOUR CHANGE)
+## 2.32.17 -- An env value that isn't UTF-8 reads as unset (BEHAVIOUR CHANGE)
 
 The config cascade, scalo's control vars, `<PREFIX>_CONFIG` and `CLI_CONFIG`, and an `env:` secret skip a variable whose value isn't UTF-8, and log one warning naming it, as scalo-rs does. The value used to come through holding lone surrogates, which raised wherever it was encoded. See [core-pillars/config.md](core-pillars/config.md).
 
 **Consumer adjustment** -- set the variable as UTF-8.
 
-## Next release -- Two metric names exposed as one raise (BEHAVIOUR CHANGE)
+## 2.32.17 -- Two metric names exposed as one raise (BEHAVIOUR CHANGE)
 
 The Prometheus backend raises `ValueError` when a new metric writes a series name an earlier metric writes, such as `queue.depth` after `queue_depth`, the gauge `queue_depth_total` after the counter `queue.depth`, or `http.requests`, which the built-in HTTP group holds. Both used to write one series. See [core-pillars/metrics.md](core-pillars/metrics.md#names-and-label-text).
 
 **Consumer adjustment** -- rename one of the two metrics.
 
-## Next release -- `DirectoryConfigStore` commits only to a repo at its own directory (BEHAVIOUR CHANGE)
+## 2.32.17 -- `DirectoryConfigStore` commits only to a repo at its own directory (BEHAVIOUR CHANGE)
 
 The store opened the nearest git repo at or above its directory, so a config directory inside any checkout committed every write into that checkout. It opens the directory itself, as scalo-rs does, and a directory without its own `.git` is not git-tracked. See [api/directory-config.md](api/directory-config.md#git-awareness).
 
 **Consumer adjustment** -- a store that relied on a parent repo gets its own: point it at the repo root, or `git init` the config directory.
 
-## Next release -- A custom credential name with no ASCII letter or digit raises (BEHAVIOUR CHANGE)
+## 2.32.17 -- A custom credential name with no ASCII letter or digit raises (BEHAVIOUR CHANGE)
 
 `SensitiveDataFilter.add_sensitive_fields`, `SensitiveDataFilter(extra_fields=)` and `is_credential_name(extra=)` raise `ValueError` for a name with no ASCII letter or digit, and add none of the call's names. grippo matched such a name to nothing, so the value it named was logged whole. Names lower-case by ASCII rules, so a dotted capital I no longer becomes `i` plus U+0307, which grippo read as `id`. Both match scalo-rs. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
 
 **Consumer adjustment** -- give the field name an ASCII letter or digit, or mask the field another way until grippo matches Unicode names.
 
-## Next release -- Text log lines escape control characters, and JSON keeps emoji (BEHAVIOUR CHANGE)
+## 2.32.17 -- Text log lines escape control characters, and JSON keeps emoji (BEHAVIOUR CHANGE)
 
 A text, CI or file line prints a newline in the message as `\n`, a CR as `\r`, and any other control but tab, U+2028 and U+2029 as `\uXXXX`, so one record is one line. The GitHub Actions sink percent-encodes a command's text, so a traceback is one annotation. The JSON line writes emoji as logged, where it wrote ASCII tokens such as `[WARN]`. See [core-pillars/logging.md](core-pillars/logging.md#fields).
 
 **Consumer adjustment** -- a log reader that matched a multi-line text message, or an emoji token in JSON, matches the escaped text or the emoji.
 
-## Next release -- Python 3.15 is the minimum (BEHAVIOUR CHANGE)
+## 2.32.17 -- Python 3.15 is the minimum (BEHAVIOUR CHANGE)
 
 scalo requires Python 3.15, where it required 3.14. CPython 3.15's `ssl` sets TLS groups, TLS 1.3 suites and signature algorithms per context, which the CNSA 2.0 profiles need, and 3.14 has no way to. The generated Dockerfile's default images move to `python:3.15-slim` and `ghcr.io/astral-sh/uv:python3.15-trixie-slim`, both on Debian 13, as Astral publishes no bookworm image for 3.15. confluent-kafka 2.16.2, pydantic-core 2.50.5 and pyyaml 6.0.4 are the first releases with 3.15 wheels. lz4 has none yet and builds from C source.
 
 **Consumer adjustment** -- set `requires-python = ">=3.15"`, move CI and images to 3.15, and regenerate a committed `Dockerfile`.
 
-## Next release -- The config cascade merges and picks its files as scalo-rs does (BEHAVIOUR CHANGE)
+## 2.32.16 -- The config cascade merges and picks its files as scalo-rs does (BEHAVIOUR CHANGE)
 
 A list in a later layer replaces the list beneath it, where it was appended. Across files and env vars, `defaults.yaml` `[1, 2]`, `settings.yaml` `[3]` and `MYAPP_LST='[9]'` give `[9]`, where they gave `[1, 2, 3, 9]`. The module-level `settings` merges a mapping key by key, as `get_config()` does, where a later file replaced the whole mapping. It also reads `<PREFIX>__A__B` as `a.b`. `env_raw=True` keeps an `@` token as text, so `@int 5` reads back as `"@int 5"`. See [core-pillars/config.md](core-pillars/config.md#how-layers-merge).
 
@@ -126,13 +126,13 @@ A file a `ServiceApp` names with `--config`, `<PREFIX>_CONFIG` or `CLI_CONFIG` i
 
 **Consumer adjustment** -- a list built up across layers now needs its whole value in the top layer that sets it, or `@merge` in front of the env value to append. Move a user config file under `$XDG_CONFIG_HOME` where that is set. A service that passes `--config` beside a `settings.yaml` loses the `settings.yaml`, so fold it into the named file. Export as real env vars anything such a service took from `.env`, its `LOG_LEVEL`, `LOG_FORMAT`, `METRICS_ADDR` and config file name included.
 
-## Next release -- Env values are typed as scalo-rs types them (BEHAVIOUR CHANGE)
+## 2.32.16 -- Env values are typed as scalo-rs types them (BEHAVIOUR CHANGE)
 
 An env value was parsed as TOML. It is typed by scalo-rs's rule, so `True`, `1e3`, `0x1F`, `1_000`, `inf`, `nan`, `2024-01-01` and `'abc'` (quotes included) stay text, `0123` reads as `123`, and `[a, b]` and `{a=b}` become a list and a table. `true`, `false`, `-5`, `1.50` and `"quoted"` read as before. `secrets.openbao.skip_verify`, `secrets.cache.enabled` and `metrics.otel.enabled` take `True` and `off` in any case and refuse other text. See [core-pillars/config.md](core-pillars/config.md#read-it-like-a-dict).
 
 **Consumer adjustment** -- read a flag through a typed model field, or set it lower-case `true`/`false`. A plain `settings.get()` of `True` is now the string `"True"`, and of `False` the truthy string `"False"`.
 
-## Next release -- Config names follow scalo-rs (RENAME)
+## 2.32.16 -- Config names follow scalo-rs (RENAME)
 
 | Old | New |
 |-----|-----|
@@ -143,7 +143,7 @@ An env value was parsed as TOML. It is typed by scalo-rs's rule, so `True`, `1e3
 
 The old names are read for this release beneath the new ones, so a key set under both takes the new name's value, and each old name logs one warning. **Consumer adjustment** -- rename the keys in config files, Helm values and env before the next release, which reads only the new names.
 
-## Next release -- HTTP retries and Kafka defaults follow scalo-rs (BEHAVIOUR CHANGE)
+## 2.32.16 -- HTTP retries and Kafka defaults follow scalo-rs (BEHAVIOUR CHANGE)
 
 `HttpClient` and `AsyncHttpClient` retry a 408, 429, 500, 502, 503 or 504, honour `Retry-After`, and wait 100 ms doubling to 30 s. A 501 or 505 is no longer retried, a 408 or 429 now is, and PURGE and any other method outside GET, HEAD, PUT, DELETE and OPTIONS is sent once unless it carries an idempotency key. `retries` counts the retries after the first attempt, so the default 3 makes 4 attempts where it made 3. A 10 s connect timeout is new. See [api/http-client.md](api/http-client.md#retry-policy).
 
@@ -151,79 +151,79 @@ The old names are read for this release beneath the new ones, so a key set under
 
 **Consumer adjustment** -- pass `retries=2` to keep 3 attempts. A running consumer group on the old default cannot take the new assignor one member at a time, because librdkafka refuses a group that mixes cooperative and eager assignors: stop every member of the group and start them on the new release, or set `partition.assignment.strategy` to the group's old value.
 
-## Next release -- `generate-artefacts` writes into `docs/` and adds the config artefacts (BEHAVIOUR CHANGE)
+## 2.32.16 -- `generate-artefacts` writes into `docs/` and adds the config artefacts (BEHAVIOUR CHANGE)
 
 `generate-artefacts` defaults to `docs/`, scalo-rs's default, where it defaulted to `ci/`, and writes `config-schema.*` and `capability-catalog.*` when the contract carries a schema or capabilities. A new `config-schema --dir <dir>` writes only those. See [api/cli.md](api/cli.md). **Consumer adjustment** -- a pipeline that relied on `ci/` passes `-o ci`.
 
-## Next release -- The secrets disk cache moves to `<user cache dir>/scalo/secrets` (BEHAVIOUR CHANGE)
+## 2.32.16 -- The secrets disk cache moves to `<user cache dir>/scalo/secrets` (BEHAVIOUR CHANGE)
 
 With no `directory` and no `SECRETS_CACHE_DIR`, the disk tier writes under `<user cache dir>/scalo/secrets`, scalo-rs's directory, where it wrote `$XDG_CACHE_HOME/hs-secrets` or `scalo/secrets-cache`. On macOS that is `~/Library/Caches`. For one release it also reads and deletes entries at the old default and takes its `.salt`, so a warm cache keeps serving. See [api/secrets.md](api/secrets.md#caching). **Consumer adjustment** -- a volume or cleanup job that names the old path names the new one, or sets `SECRETS_CACHE_DIR`.
 
-## Next release -- `ConfigReloader` reloads only when a watched file changes (BEHAVIOUR CHANGE)
+## 2.32.16 -- `ConfigReloader` reloads only when a watched file changes (BEHAVIOUR CHANGE)
 
 The poll reloaded every `poll_interval` whether or not anything changed, firing `on_reload` and counting a success each time. It now looks at `config_paths`, by default the files the live settings were loaded from, and reloads when one appeared, vanished, was replaced or had its mtime moved, at most once per `debounce` (0.5 s). A failed reload is retried with backoff until one succeeds. SIGHUP still reloads at once. Config files are kept by the path they were found or named by, not their symlink target. See [core-pillars/config.md](core-pillars/config.md#hot-reload). **Consumer adjustment** -- a service that relied on the unconditional reload sets `periodic_interval` to the old `poll_interval`.
 
-## Next release -- A `ServiceApp` is ready once `run_service` has control (BEHAVIOUR CHANGE)
+## 2.32.16 -- A `ServiceApp` is ready once `run_service` has control (BEHAVIOUR CHANGE)
 
 `run` calls `set_ready()` as it hands control to `run_service`, as scalo-rs's runtime does, so `/readyz` answers `ready` while every registered readiness check passes. It answered `not_ready` until the app called `set_ready()`. See [core-pillars/health.md](core-pillars/health.md#serving-the-probes). **Consumer adjustment** -- a service that binds listeners or loads state inside `run_service` before it can take traffic sets `manual_readiness = True` and keeps its own `set_ready()` call.
 
-## Next release -- Probe bodies are `{"status": ...}` alone, and readiness reports `starting` (BEHAVIOUR CHANGE)
+## 2.32.16 -- Probe bodies are `{"status": ...}` alone, and readiness reports `starting` (BEHAVIOUR CHANGE)
 
 `/livez`, `/readyz` and the `HealthManager` response methods return `{"status": ...}`, the body scalo-rs sends, without `timestamp` or `checks`. `/readyz` answers `starting` until `set_started()` or `set_ready()` has run, where it answered `not_ready`. Both are 503. See [core-pillars/health.md](core-pillars/health.md). **Consumer adjustment** -- code that read `checks` or `timestamp` from a response reads `status`, and an alert on `not_ready` also matches `starting`.
 
-## Next release -- `import scalo` loads each module on first use (BEHAVIOUR CHANGE)
+## 2.32.16 -- `import scalo` loads each module on first use (BEHAVIOUR CHANGE)
 
 `scalo` and `scalo.logger` load a name when it is first read, where `import scalo` loaded config, the CLI, health, logger, metrics, runtime and version_check. Every name still imports from both, and `AUTO_LOGGER_CONFIG=1` still runs `setup()` on any scalo import. See [core-pillars/logging.md](core-pillars/logging.md). **Consumer adjustment** -- code that found `scalo.config` or another submodule in `sys.modules` after a bare `import scalo` imports that submodule itself.
 
-## Next release -- `ContractIdentity.detect` resolves the commit as scalo-rs does (BEHAVIOUR CHANGE)
+## 2.32.16 -- `ContractIdentity.detect` resolves the commit as scalo-rs does (BEHAVIOUR CHANGE)
 
 `detect` trims and lowercases `GITHUB_SHA`, and a value that is still not a SHA falls through to `git rev-parse HEAD` rather than raising. `CI_COMMIT_SHA` is deprecated: scalo-rs does not read it, so it logs one warning and goes in the next release. An `image_ref` with edge whitespace is accepted as given. See [deployment/identity.md](deployment/identity.md). **Consumer adjustment** -- a GitLab pipeline sets `GITHUB_SHA` or runs where `git rev-parse HEAD` works.
 
-## Next release -- The `info` gauge drops its `app` label (BEHAVIOUR CHANGE)
+## 2.32.16 -- The `info` gauge drops its `app` label (BEHAVIOUR CHANGE)
 
 `AppMetrics` writes `info{version, commit}`, the labels scalo-rs writes, where it wrote `info{version, commit, app}`. See [core-pillars/metrics.md](core-pillars/metrics.md). **Consumer adjustment** -- a query that selects or groups `info` by `app` uses the scrape labels (`job`, `pod`) instead.
 
-## Next release -- Consumer group series carry `group_id` (BEHAVIOUR CHANGE)
+## 2.32.16 -- Consumer group series carry `group_id` (BEHAVIOUR CHANGE)
 
 `consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` gain `group_id`, as scalo-rs labels them. `set_lag`, `set_partitions_assigned` and `record_rebalance` take an optional `group_id`, and leave it empty when none is passed. `KafkaConsumer` and `AsyncKafkaConsumer` take an optional `metrics=` manager and then fill all three themselves, lag from librdkafka's statistics, which they turn on every second unless `statistics.interval.ms` is set. See [core-pillars/metrics.md](core-pillars/metrics.md). **Consumer adjustment** -- pass `metrics=` to a scalo consumer and drop the app's own writes of those three series, or pass the consumer group to the setters. A query that sums the series is unchanged.
 
-## Next release -- The log throttle is scalo-rs's token bucket (BEHAVIOUR CHANGE)
+## 2.32.16 -- The log throttle is scalo-rs's token bucket (BEHAVIOUR CHANGE)
 
 `setup()` throttles with a token bucket per line signature, as scalo-rs does: burst 50 and one token a second by default, set by `LOG_THROTTLE_ENABLED`, `LOG_THROTTLE_BURST` and `LOG_THROTTLE_RATE` or by `setup(throttle=ThrottleConfig(...))`. A signature leaves out `request_id`, `trace_id` and `span_id` and keeps every other field and the call site. A dropped line is no longer counted into a `(suppressed N similar)` suffix on the next one. `setup(rate_limit_sec=N)` still works for this release with one warning, as `ThrottleConfig(enabled=True, burst=1, rate=1 / N)`. A record reaching both the console and a log file now passes the throttle once, where the file sink got none of the lines while `rate_limit_sec` was set. See [core-pillars/logging.md](core-pillars/logging.md#throttling-and-the-record-path). **Consumer adjustment** -- replace `rate_limit_sec=N` with `throttle=ThrottleConfig(enabled=True, ...)` or the `LOG_THROTTLE_*` variables, and stop matching `(suppressed N similar)` in log searches. `RateLimitFilter` used on its own is unchanged.
 
-## Next release -- The scaling memory gate defaults to 0.8 (BEHAVIOUR CHANGE)
+## 2.32.16 -- The scaling memory gate defaults to 0.8 (BEHAVIOUR CHANGE)
 
 `ScalingPressureConfig.memory_gate_threshold` defaults to `0.8`, scalo-rs's default, where it was `0.85`. Memory at 80% of its limit pegs the score at 100. See [api/scaling.md](api/scaling.md). **Consumer adjustment** -- a service that wants the old gate sets `memory_gate_threshold=0.85`.
 
-## Next release -- The version check sends scalo-rs's `os` and `arch` (BEHAVIOUR CHANGE)
+## 2.32.16 -- The version check sends scalo-rs's `os` and `arch` (BEHAVIOUR CHANGE)
 
 The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` or `aarch64`, the values scalo-rs sends, where it sent Python's `Linux`, `Darwin`, `AMD64` and `arm64`. See [api/version-check.md](api/version-check.md#payload). **Consumer adjustment** -- none in a service. A version-check server that grouped by the old values reads the new ones.
 
-## Next release -- TLS profiles are scalo-rs's (BEHAVIOUR CHANGE)
+## 2.32.16 -- TLS profiles are scalo-rs's (BEHAVIOUR CHANGE)
 
 `CryptoProfile` is `STRONG` (the default), `COMMERCIAL` and `CNSA2`, with scalo-rs's TLS 1.2 suites and groups. `strong` keeps TLS 1.2 on by default for this release, on its two AES-256-GCM suites, so a TLS 1.2-only peer on the old `PROD` default still connects. The release after makes `strong` TLS 1.3 only, as scalo-rs's is. TLS 1.2 is the cascade key `tls.profiles.<profile>.allow_tls12`, and the env valves are the cascade keys `tls.verify` and `tls.allow_weak`. `PROD`, `DEVTEST` and `HIGHSEC` map onto `strong`, `strong` and `cnsa2`, and `SCALO_TLS_VERIFY` and `SCALO_TLS_ALLOW_WEAK` still work, each for one release with a deprecation warning. See [api/crypto.md](api/crypto.md). **Consumer adjustment** -- for a peer with no TLS 1.3, set `tls.profiles.strong.allow_tls12: true` now, or pass `CryptoProfile.COMMERCIAL`, so it keeps working when the default flips. `allow_tls12: false` opts into TLS 1.3 only today. Move the env valves to `tls.verify` and `tls.allow_weak`, and the old names to the new ones.
 
-## Next release -- OpenBao reads Vault's env names, with a 60 s timeout (BEHAVIOUR CHANGE)
+## 2.32.16 -- OpenBao reads Vault's env names, with a 60 s timeout (BEHAVIOUR CHANGE)
 
 `timeout_secs` defaults to 60, the Vault CLI's, where it was 30, and `0` sets no limit. A key the `openbao` section leaves out is read from `VAULT_TOKEN_FILE` or `~/.vault-token`, `VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_K8S_ROLE` and `VAULT_CLIENT_TIMEOUT`, besides the `VAULT_*` names it read before. With no `auth.method`, AppRole or Kubernetes is taken when their env names are set and no token is found. The `vault` section, source `provider` and `provider=` name still work, each for one release with a deprecation warning. See [api/secrets.md](api/secrets.md#openbao-connection). **Consumer adjustment** -- rename `vault` to `openbao`. On a machine with a `~/.vault-token`, a section with no token now uses it.
 
-## Next release -- The JSON log line is scalo-rs's (BEHAVIOUR CHANGE)
+## 2.32.16 -- The JSON log line is scalo-rs's (BEHAVIOUR CHANGE)
 
 `level` uses tracing's names, so `WARNING` prints `WARN`, `SUCCESS` prints `INFO` and `CRITICAL` prints `ERROR`. `message` and `exception` move inside `fields`. `function` gives way to `filename`. The line ends with `service` and `version` when the service sets them, then the pod keys, and has `span` and `spans` inside `scalo.logger.span()`. The JSON is compact, with no space after `:` or `,`. See [core-pillars/logging.md](core-pillars/logging.md#json-records). **Consumer adjustment** -- a log query or parser reads `fields.message`, `fields.exception` and the tracing level names. A severity regex on `"level":"..."` keeps working. One that expects `": "` with a space doesn't.
 
-## Next release -- An OpenBao 403 from a bad token serves the stale cache (BEHAVIOUR CHANGE)
+## 2.32.16 -- An OpenBao 403 from a bad token serves the stale cache (BEHAVIOUR CHANGE)
 
 Every OpenBao 403 raised `SecretPermissionError`, so an expired or revoked token dropped the cached secret and every read failed. On a 403 the provider now reads `auth/token/lookup-self`. A refused lookup raises `AuthenticationError`, which serves the stale copy within `stale_grace_secs`, and AppRole or Kubernetes logs in again on the next read. A policy denial stays `SecretPermissionError`. See [api/secrets.md](api/secrets.md#when-a-read-fails). **Consumer adjustment** -- code that caught `SecretPermissionError` to spot a bad token catches `AuthenticationError`. A token made with `no_default_policy` can't read its own lookup, so its 403s read as a bad token.
 
-## Next release -- Managed policy refuses more secrets, and an unreadable store fails the load (BEHAVIOUR CHANGE)
+## 2.32.16 -- Managed policy refuses more secrets, and an unreadable store fails the load (BEHAVIOUR CHANGE)
 
 The managed layer refuses `*_authorization`, `auth.key`, any value under `headers` and a URL with a user name or password, as scalo-rs does. A registry key or plist that exists and can't be read, doesn't parse or has no dict at its root raises `ValueError`, where it was skipped with a warning. See [core-pillars/managed-config.md](core-pillars/managed-config.md#secrets). **Consumer adjustment** -- move those values to a config file or the environment, and fix a store the load now reports.
 
-## Next release -- Credential specs (additive)
+## 2.32.16 -- Credential specs (additive)
 
 `scalo.secrets.resolve` reads `vault:`, `bao:`, `openbao:`, `file:`, `aws:` and `env:` specs through the secrets providers, with scalo-rs's spec table and errors. See [api/secrets.md](api/secrets.md#credential-specs). **Consumer adjustment** -- none.
 
-## Next release -- The log scrubber is grippo (BEHAVIOUR CHANGE)
+## 2.32.15 -- The log scrubber is grippo (BEHAVIOUR CHANGE)
 
 Secrets, credential names and pairs, PII and the rules `regex` test run on grippo, and `regex`, `phonenumbers` and `python-stdnum` leave the base install. A value masked by its name logs as `[CREDENTIAL_FIELD_REDACTED]` where it logged `***REDACTED***`, in record fields, message text and `SensitiveDataFilter` alike. An int past 64 bits in a field logs as its decimal text.
 
@@ -233,15 +233,15 @@ Secrets, credential names and pairs, PII and the rules `regex` test run on gripp
 
 **Consumer adjustment** -- import `MASK_VALUE`, `mask_url_userinfo` and `url_passwords` from `grippo`, build a scrubber with `build_scrubber(ScrubConfig(...))`, and match `[CREDENTIAL_FIELD_REDACTED]` where a search or alert matched `***REDACTED***`.
 
-## Next release -- TRACE records are scrubbed (BEHAVIOUR CHANGE)
+## 2.32.14 -- TRACE records are scrubbed (BEHAVIOUR CHANGE)
 
 `LogLevelsConfig.trace` and the `logging.scrub.log_levels.trace` default are true, so a TRACE record's message and traceback go through the scrubber as every other level's do, as scalo-rs scrubs them. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md). **Consumer adjustment** -- none for most. A service that logs at TRACE in volume and wants the old cost sets `logging.scrub.log_levels.trace: false`.
 
-## Next release -- Page tokens are signed, not encrypted, and the `api` extra drops `cryptography` (BEHAVIOUR CHANGE)
+## 2.32.14 -- Page tokens are signed, not encrypted, and the `api` extra drops `cryptography` (BEHAVIOUR CHANGE)
 
 A page token is base64url JSON with an HMAC-SHA256, so a client can read the offset in it but can't change it. A token an older release issued answers 400 `invalid_page_token`, and the client starts again from the first page. See [api/api-conventions.md](api/api-conventions.md). **Consumer adjustment** -- a service that imports `cryptography` itself and had it only through `scalo[api]` declares it.
 
-## Next release -- CEL string escapes decode before a filter is pushed down (BEHAVIOUR CHANGE)
+## 2.32.14 -- CEL string escapes decode before a filter is pushed down (BEHAVIOUR CHANGE)
 
 `transpile_to_clickhouse` kept `\x41`, `\101`, `\u00e9`, `\n` and the rest as written, so the SQL compared a different string than CEL does in process. It decodes every escape CEL defines, and writes a control character into the SQL as `\xHH`. See [api/expression.md](api/expression.md#transpile-to-clickhouse-sql). **Consumer adjustment** -- a pushed-down filter with an escape in a string literal matches the rows CEL matches, which may differ from what it matched before.
 
