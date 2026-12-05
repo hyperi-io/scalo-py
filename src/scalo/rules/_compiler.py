@@ -18,7 +18,7 @@ from typing import Any
 
 import grippo
 
-from scalo._grippo import panics_as_errors
+from scalo._grippo import GrippoPanic, panics_as_errors
 from scalo.expression.cel import Program, compile_diagnosed
 from scalo.expression.profile import ProfileConfig, cascade_profile
 
@@ -195,10 +195,9 @@ def _lowered(text: str, *, allow_regex: bool) -> grippo.Program | None:
     """
     try:
         with panics_as_errors():
-            lowered = grippo.Program.compile(text, allow_regex=allow_regex, missing_parent_false=True)
-    except Exception:
+            return grippo.Program.compile(text, allow_regex=allow_regex, missing_parent_false=True)
+    except grippo.Refusal, GrippoPanic:
         return None
-    return lowered if isinstance(lowered, grippo.Program) else None
 
 
 def _regex_test(matcher: grippo.StrMatcher) -> Callable[[Found], bool]:

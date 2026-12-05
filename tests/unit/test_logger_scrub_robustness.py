@@ -21,7 +21,7 @@ import threading
 import grippo
 import pytest
 from common.fake_secrets import github_classic_pat, opaque_secret
-from common.grippo_panics import PanicException, PanicsOnBuild, PanicsOnScrub
+from common.grippo_panics import PanicError, PanicsOnBuild, PanicsOnScrub
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
 from loguru import logger
 
@@ -91,11 +91,11 @@ class _BrokenScrubber:
 
 
 class _PanickingGrippo:
-    """Stands in for a grippo.Scrubber whose Rust code panics, as pyo3 surfaces it."""
+    """Stands in for a grippo.Scrubber whose Rust code panics."""
 
     def __getattr__(self, name: str):
         def panic(*args, **kwargs):
-            raise PanicException("index out of bounds")
+            raise PanicError("index out of bounds")
 
         return panic
 

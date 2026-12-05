@@ -1,21 +1,21 @@
 #  Project:   scalo
 #  File:      tests/common/grippo_panics.py
-#  Purpose:   Stand-ins for grippo raising a Rust panic, as pyo3 surfaces it
+#  Purpose:   Stand-ins for grippo raising a Rust panic
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""pyo3's PanicException and grippo.Scrubber stand-ins that raise it."""
+"""grippo.Scrubber stand-ins that raise grippo's PanicError."""
 
-PanicException = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+from grippo import PanicError
 
 
 class PanicsOnBuild:
     """Stands in for grippo.Scrubber when its Rust constructor panics."""
 
     def __init__(self, *args, **kwargs) -> None:
-        raise PanicException("build")
+        raise PanicError("build")
 
 
 class PanicsOnScrub:
@@ -26,8 +26,8 @@ class PanicsOnScrub:
 
     def scrub_text(self, *args, **kwargs):
         """Panic, as grippo's Rust code would."""
-        raise PanicException("scrub")
+        raise PanicError("scrub")
 
     def scrub_value(self, *args, **kwargs):
         """Panic, as grippo's Rust code would."""
-        raise PanicException("scrub")
+        raise PanicError("scrub")
