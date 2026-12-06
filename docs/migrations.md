@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- grippo 0.4.0, a 16-byte hash key, and names are scrubbed (BEHAVIOUR CHANGE)
+
+scalo requires grippo 0.4.0. With `hash_redaction`, a `LOG_SCRUB_HASH_KEY` under 16 bytes raises `ValueError` when the scrubber is built, where it was used as given. Unset, the key is still 32 random bytes per scrubber. Scrubbing masks PII and credential pairs held in JSON keys, field names and keyed XML attributes, and a record where two names would mask alike is masked whole as malformed. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
+
+**Consumer adjustment** -- set `LOG_SCRUB_HASH_KEY` to 16 bytes or more. A new key changes every hashed token, so a search or join on them spans the change only by the plain value. A log search on a key name that holds an email address or a secret matches the masked name.
+
 ## Next release -- A memory profile sizes the compose fragment (BEHAVIOUR CHANGE)
 
 A contract with a `memory` block limits the compose service to `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent, and reserves `avg_bytes`, where it was 1G and 256M. A contract with none renders as before. `MemoryProfile` reads scalo-rs 2.14.70's optional `sustained_records_per_second` and `process_rss_bytes`, and an older profile still reads. See [deployment/contract.md](deployment/contract.md).
