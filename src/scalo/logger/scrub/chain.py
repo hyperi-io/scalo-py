@@ -55,6 +55,9 @@ _PII_RULES = {"credit_card": "credit-card", "iban": "iban", "email": "email", "p
 # grippo's AU national-id checks, the only national ids it carries.
 _AU_RULES = ("au-abn", "au-acn", "au-medicare", "au-tfn")
 
+# grippo rejects a shorter hash key unless told short_hash_key=True.
+_MIN_HASH_KEY_BYTES = 16
+
 # The metric label for a scrub's own failures and duration, which cover every layer at once.
 _ALL_LAYERS = "all"
 
@@ -131,9 +134,20 @@ class LayeredScrubber:
 
     @staticmethod
     def _key() -> bytes:
-        """Return ``LOG_SCRUB_HASH_KEY`` as the hash key, or a random one for this process when it is unset."""
-        configured = control_var("LOG_SCRUB_HASH_KEY") or ""
-        return configured.encode("utf-8") if configured else secrets.token_bytes(32)
+        """Return ``LOG_SCRUB_HASH_KEY`` as the hash key, or a random one for this process when it is unset.
+
+        Raises:
+            ValueError: If ``LOG_SCRUB_HASH_KEY`` is set to under 16 bytes, grippo's minimum.
+        """
+        configured = (control_var("LOG_SCRUB_HASH_KEY") or "").encode("utf-8")
+        if not configured:
+            return secrets.token_bytes(32)
+        if len(configured) < _MIN_HASH_KEY_BYTES:
+            raise ValueError(
+                f"LOG_SCRUB_HASH_KEY is {len(configured)} bytes, and hash redaction needs "
+                f"at least {_MIN_HASH_KEY_BYTES}"
+            )
+        return configured
 
     def _options(self) -> dict[str, Any]:
         """Return the grippo ``Scrubber`` arguments the config gives, less the credential terms."""
