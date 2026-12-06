@@ -25,6 +25,7 @@ try:
         ImageProfile,
         KedaConfig,
         KedaContract,
+        MemoryProfile,
         NativeDepsContract,
         OciLabels,
         PortContract,
@@ -40,7 +41,7 @@ try:
 except Exception:
     deployment_importable = False
 
-from .support import deps_with_repo
+from .support import deps_with_repo, memory_profile_json
 
 # Every C library these link is in the wheel or the static binary, so none installs a package.
 STATICALLY_LINKED_EXTRAS = ["kafka", "opentelemetry", "http", "secrets-aws", "secrets-vault", "expression", "metrics"]
@@ -772,6 +773,20 @@ class TestMinimalContractGenerators:
         assert "depends_on:" not in text
         # No command line when entrypoint_args is empty
         assert "command:" not in text
+
+    def test_compose_sizes_memory_from_the_memory_profile(self):
+        import yaml
+
+        def memory(contract: DeploymentContract) -> tuple[str, str]:
+            service = next(iter(yaml.safe_load(generate_compose_fragment(contract))["services"].values()))
+            resources = service["deploy"]["resources"]
+            return resources["limits"]["memory"], resources["reservations"]["memory"]
+
+        contract = self._minimal()
+        assert memory(contract) == ("1G", "256M")
+        profile = memory_profile_json() | {"min_bytes": 1 << 20, "avg_bytes": 2 << 20, "max_bytes": 100 << 20}
+        contract.memory = MemoryProfile.model_validate(profile)
+        assert memory(contract) == ("131072000b", "2097152b")
 
     def test_compose_names_the_contract_registry(self):
         assert "image: registry.example.com/minimal-app:" in generate_compose_fragment(self._minimal())

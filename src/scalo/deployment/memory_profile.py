@@ -25,6 +25,9 @@ _U32_MAX = 2**32 - 1
 _U64_MAX = 2**64 - 1
 """The largest value scalo-rs reads into a ``u64`` field."""
 
+MEMORY_LIMIT_HEADROOM_PERCENT = 25
+"""Percent :meth:`MemoryProfile.limit_bytes` adds to ``max_bytes``, because a bench window samples the peak but never bounds it."""
+
 
 class MemoryReading(StrEnum):
     """What a memory sample reads, the source the memory guard reads by default."""
@@ -63,8 +66,8 @@ class BenchLoad(BaseModel):
 class MemoryProfile(BaseModel):
     """Memory a service held over one ``bench-memory`` run, and the load it ran under.
 
-    A chart can take its memory request from ``avg_bytes`` and its limit from
-    ``max_bytes`` plus headroom, below the contract's ``resources`` and the
+    The scalo-service chart takes its memory request from ``avg_bytes`` and its
+    limit from :meth:`limit_bytes`, below the contract's ``resources`` and the
     deployment's values. Construction rejects a zero figure, and min, average
     and max bytes that do not rise in that order, as scalo-rs's ``validate()``
     does.
@@ -84,6 +87,15 @@ class MemoryProfile(BaseModel):
     load: BenchLoad
     """The load offered while the samples were taken."""
 
+    sustained_records_per_second: int | None = Field(
+        default=None, ge=0, le=_U64_MAX, exclude_if=lambda value: value is None
+    )
+    """Records a second the pipeline took from the source over the window, absent from a profile older than scalo-rs 2.14.70.
+
+    A run more than the bench's margin behind ``load.records_per_second`` writes
+    no profile.
+    """
+
     warmup_seconds: int = Field(ge=0, le=_U32_MAX)
     """Seconds the load ran before the first sample."""
 
@@ -96,6 +108,19 @@ class MemoryProfile(BaseModel):
     reading: MemoryReading
     """What each sample read."""
 
+    process_rss_bytes: int | None = Field(default=None, ge=0, le=_U64_MAX, exclude_if=lambda value: value is None)
+    """Highest resident size of the bench process alone, absent from a profile older than scalo-rs 2.14.70.
+
+    A cgroup ``reading`` counts every process in the cgroup, so this shows how
+    much of ``max_bytes`` was the service.
+    """
+
+    def limit_bytes(self) -> int:
+        """Return the memory limit the profile implies, ``max_bytes`` plus :data:`MEMORY_LIMIT_HEADROOM_PERCENT` rounded up."""
+        # Saturates where scalo-rs's u64 arithmetic does, so both give one figure for any profile.
+        scaled = min(_U64_MAX, self.max_bytes * MEMORY_LIMIT_HEADROOM_PERCENT)
+        return min(_U64_MAX, self.max_bytes + -(-scaled // 100))
+
     @model_validator(mode="after")
     def _a_bench_run_writes_it(self) -> Self:
         """Refuse a zero figure, then min, average and max bytes that do not rise in that order, naming the field."""
@@ -106,6 +131,8 @@ class MemoryProfile(BaseModel):
             ("load.records_per_second", self.load.records_per_second),
             ("load.record_bytes", self.load.record_bytes),
             ("load.sources", self.load.sources),
+            ("sustained_records_per_second", self.sustained_records_per_second),
+            ("process_rss_bytes", self.process_rss_bytes),
         )
         if (zero := next((name for name, value in figures if value == 0), None)) is not None:
             raise ValueError(f"memory.{zero}: is 0, and a bench run never writes 0 there")
@@ -117,4 +144,4 @@ class MemoryProfile(BaseModel):
         return self
 
 
-__all__ = ["BenchLoad", "MemoryProfile", "MemoryReading"]
+__all__ = ["MEMORY_LIMIT_HEADROOM_PERCENT", "BenchLoad", "MemoryProfile", "MemoryReading"]

@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## Next release -- A memory profile sizes the compose fragment (BEHAVIOUR CHANGE)
+
+A contract with a `memory` block limits the compose service to `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent, and reserves `avg_bytes`, where it was 1G and 256M. A contract with none renders as before. `MemoryProfile` reads scalo-rs 2.14.70's optional `sustained_records_per_second` and `process_rss_bytes`, and an older profile still reads. See [deployment/contract.md](deployment/contract.md).
+
+**Consumer adjustment** -- none. A profile read in a CI runner's cgroup counts the runner too, which `process_rss_bytes` shows.
+
 ## 2.32.18 -- Under an operator's `OPENSSL_CONF`, a later Kafka client only warns (BEHAVIOUR CHANGE)
 
 Where `OPENSSL_CONF` names a file scalo didn't write, a later Kafka TLS client that needs a higher `MinProtocol` or other TLS 1.3 suites logs a warning and is built, as in scalo-rs, where it raised `ProfileUnavailableError`. Where scalo wrote the floor file it still raises. See [transport/kafka.md](transport/kafka.md#tls).
