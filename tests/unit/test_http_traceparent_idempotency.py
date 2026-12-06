@@ -253,7 +253,11 @@ def test_zero_retries_sends_once():
 
 def _status_error(status: int, retry_after: str | bytes | None = None) -> httpx.HTTPStatusError:
     request = httpx.Request("GET", "https://example.com/")
-    headers = {"Retry-After": retry_after} if retry_after is not None else {}
+    headers: dict[str, str] | dict[bytes, bytes] = {}
+    if isinstance(retry_after, bytes):
+        headers = {b"Retry-After": retry_after}
+    elif retry_after is not None:
+        headers = {"Retry-After": retry_after}
     response = httpx.Response(status, headers=headers, request=request)
     return httpx.HTTPStatusError("x", request=request, response=response)
 
