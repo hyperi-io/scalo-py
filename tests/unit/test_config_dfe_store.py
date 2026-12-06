@@ -630,6 +630,7 @@ class TestGitDetection:
             parent.head()
 
     def test_a_repo_at_the_directory_records_writes(self, tmp_path):
+        from dulwich.objects import Commit
         from dulwich.repo import Repo
 
         repo = Repo.init(str(tmp_path))
@@ -639,7 +640,9 @@ class TestGitDetection:
             assert store.is_git is True
             store.set("app", "k", 2)
 
-        assert repo[repo.head()].message == b"config: set app.k"
+        commit = repo[repo.head()]
+        assert isinstance(commit, Commit)
+        assert commit.message == b"config: set app.k"
 
 
 # ── Subdirectory Support ────────────────────────────────────────────

@@ -43,9 +43,12 @@ def _restore_module_settings():
     test reloads them first.
     """
     global _settings_changed
+    from dynaconf.base import Settings
+
     from scalo.config import settings
 
     wrapped = settings._wrapped
+    assert isinstance(wrapped, Settings)
     if _settings_changed:
         wrapped.reload()
         _settings_changed = False
