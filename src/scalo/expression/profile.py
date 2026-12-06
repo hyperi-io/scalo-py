@@ -20,7 +20,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from typing import Any
 
-from .diagnostic import Diagnostic, Span
+import grippo
+
+from scalo.expression.diagnostic import Diagnostic, Span
 
 __all__ = [
     "ALLOWED_FUNCTIONS",
@@ -108,19 +110,6 @@ _REASONS: dict[str, str] = {
         "Set allow_time: true in expression config to permit.",
     ),
 }
-
-# CEL allows whitespace between a function name and its `(`, so a call written `map\n(` is still a call.
-_CALL_GAP: frozenset[int] = frozenset(b" \t\r\n\f\v")
-
-_QUOTES: frozenset[int] = frozenset(b"\"'")
-_BACKSLASH = 0x5C
-_BACKTICK = 0x60
-
-# A name of exactly these letters directly before a quote opens a string or bytes literal, raw with r or R.
-_LITERAL_PREFIXES: frozenset[bytes] = frozenset({b"r", b"R", b"b", b"B", b"br", b"bR", b"Br", b"BR"})
-
-# The bytes CEL's lexer allows inside a backtick-quoted identifier.
-_ESCAPED_IDENT_BYTES: frozenset[int] = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-/ ")
 
 # Keywords and built-ins that read like a call but are never refused.
 _SKIP_NAMES: frozenset[str] = frozenset(
@@ -217,72 +206,18 @@ def cascade_profile() -> ProfileConfig:
     return profile
 
 
-def _string_end(data: bytes, quote_at: int, raw: bool) -> int:
-    """Return the index after the string literal whose opening quote is at ``quote_at``.
-
-    The literal is read as CEL's lexer reads it: three quotes open a triple-quoted
-    literal that runs to the next three, a raw literal has no escapes, and a one-line
-    literal ends at a newline, which CEL refuses.
-    """
-    quote = data[quote_at]
-    triple = bytes((quote, quote, quote))
-    if data.startswith(triple, quote_at):
-        i = quote_at + 3
-        while i < len(data):
-            if data.startswith(triple, i):
-                return i + 3
-            i += 2 if not raw and data[i] == _BACKSLASH else 1
-        # With no closing triple, CEL reads an empty literal, then a new one at the third quote.
-        return quote_at + 2
-    i = quote_at + 1
-    while i < len(data):
-        byte = data[i]
-        if byte == quote:
-            return i + 1
-        if byte in (0x0A, 0x0D):
-            return i
-        i += 2 if not raw and byte == _BACKSLASH else 1
-    return len(data)
-
-
-def _gap_end(data: bytes, i: int) -> int:
-    """Return the index after the whitespace and ``//`` comments starting at ``i``."""
-    while i < len(data):
-        if data[i] in _CALL_GAP:
-            i += 1
-        elif data.startswith(b"//", i):
-            newline = data.find(b"\n", i)
-            i = len(data) if newline == -1 else newline
-        else:
-            break
-    return i
-
-
-def _escaped_ident_end(data: bytes, start: int) -> int:
-    """Return the index after a backtick-quoted identifier at ``start``, or after the lone backtick."""
-    i = start + 1
-    while i < len(data) and data[i] in _ESCAPED_IDENT_BYTES:
-        i += 1
-    if i > start + 1 and i < len(data) and data[i] == _BACKTICK:
-        return i + 1
-    return start + 1
-
-
-def _is_ident_start(byte: int) -> bool:
-    return (0x41 <= byte <= 0x5A) or (0x61 <= byte <= 0x7A) or byte == 0x5F
-
-
-def _is_ident_char(byte: int) -> bool:
-    return _is_ident_start(byte) or (0x30 <= byte <= 0x39)
+def _unreadable(expr: str, refusal: grippo.Refusal) -> Diagnostic:
+    """Return the finding for text cel's lexer can't read, its span given in bytes as scalo-rs gives it."""
+    span = Span.from_char_offsets(expr, *refusal.span)
+    return Diagnostic(f"The expression profile can't read this expression: {refusal.why} at bytes {span}")
 
 
 def scan_profile(expr: str, profile: ProfileConfig | None = None) -> list[Diagnostic]:
     """Find each call the profile refuses, with the byte span of its function name.
 
-    The scan reads string and bytes literals (quoted, triple-quoted and raw), ``//``
-    comments and backtick-quoted identifiers the way CEL's lexer does, so a name inside
-    one is never reported, and whitespace or a comment between a name and its ``(``
-    does not hide a call.
+    Calls are read with ``grippo.names``, from cel's own parse tree where it parses, so a
+    name inside a literal or a comment is never reported. Text cel's lexer can't read is
+    refused whole, so no call in it slips past.
 
     Args:
         expr: CEL expression text.
@@ -291,41 +226,25 @@ def scan_profile(expr: str, profile: ProfileConfig | None = None) -> list[Diagno
     Returns:
         One diagnostic per refused call, in the order they appear. Empty when the
         expression stays inside the profile. One diagnostic when the text holds a
-        lone surrogate, which no CEL source can.
+        lone surrogate, which no CEL source can, or can't be read.
     """
     blocked = (profile if profile is not None else cascade_profile()).blocked_functions()
     try:
-        data = expr.encode("utf-8")
+        expr.encode("utf-8")
     except UnicodeEncodeError as exc:
         return [Diagnostic(f"Expression is not valid text: a lone surrogate at character {exc.start}")]
+    try:
+        read = grippo.names(expr)
+    except grippo.Refusal as exc:
+        return [_unreadable(expr, exc)]
+    except grippo.PanicError as exc:
+        return [Diagnostic(f"The expression profile can't read this expression: {exc}")]
     found: list[Diagnostic] = []
-    i = 0
-    while i < len(data):
-        byte = data[i]
-        if byte in _QUOTES:
-            i = _string_end(data, i, raw=False)
+    for call in read.calls:
+        name = call.function
+        if name in _SKIP_NAMES:
             continue
-        if data.startswith(b"//", i):
-            i = _gap_end(data, i)
-            continue
-        if byte == _BACKTICK:
-            i = _escaped_ident_end(data, i)
-            continue
-        if not _is_ident_start(byte):
-            i += 1
-            continue
-        start = i
-        while i < len(data) and _is_ident_char(data[i]):
-            i += 1
-        word = data[start:i]
-        if i < len(data) and data[i] in _QUOTES and word in _LITERAL_PREFIXES:
-            i = _string_end(data, i, raw=b"r" in word.lower())
-            continue
-        name = word.decode("ascii")
-        peek = _gap_end(data, i)
-        if peek >= len(data) or data[peek] != 0x28 or name in _SKIP_NAMES:
-            continue
-        span = Span(start, i)
+        span = Span.from_char_offsets(expr, *call.span)
         if name in blocked:
             message = f"Function '{name}()' is not allowed in the expression profile. {_REASONS[name]}"
             found.append(Diagnostic(message, span))

@@ -87,7 +87,7 @@ Check a package name by building the image on the target base, never by reading 
 
 Application images use a glibc base -- Debian slim. `validate_base_image()` returns a mismatch for a base or builder image whose name contains `alpine` or `musl`.
 
-scalo's C-linked dependencies, `confluent-kafka` and `common-expression-language`, publish manylinux wheels and no musllinux ones. On Alpine, `uv` would build them from source, a much slower build that yields a slower runtime. The builder's `UV_NO_BUILD=1` on the dependency phase turns that into a build failure.
+`confluent-kafka`, scalo's C-linked dependency, publishes manylinux wheels and no musllinux ones. On Alpine, `uv` would build it from source, a much slower build that yields a slower runtime. The builder's `UV_NO_BUILD=1` on the dependency phase turns that into a build failure.
 
 The Alpine images in this repo are test scaffolding, not application images: a label-only mock in `tests/e2e/test_contract_artefacts.py` and the `python:3.12-alpine` input `tests/unit/deployment/test_container_standard.py` feeds the guard.
 

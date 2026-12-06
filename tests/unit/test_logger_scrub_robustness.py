@@ -214,21 +214,22 @@ def test_a_grippo_panic_is_withheld_like_any_scrub_failure(monkeypatch, log_form
     output = stream.getvalue()
     assert LOGURU_ERROR not in output
     assert secret not in output
-    assert "<message not logged: GrippoPanic while scrubbing it>" in output
+    assert "<message not logged: PanicError while scrubbing it>" in output
 
 
 @pytest.mark.parametrize(
-    ("scrubber", "stand_in"),
+    ("scrubber", "name", "stand_in"),
     [
-        pytest.param("layered", PanicsOnBuild, id="layered-build"),
-        pytest.param("custom", PanicsOnBuild, id="custom-build"),
-        pytest.param("custom", PanicsOnScrub, id="custom-scrub"),
+        pytest.param("layered", "Scrubber", PanicsOnBuild, id="layered-field-build"),
+        pytest.param("layered", "ScrubRules", PanicsOnBuild, id="layered-rules-build"),
+        pytest.param("custom", "Scrubber", PanicsOnBuild, id="custom-build"),
+        pytest.param("custom", "Scrubber", PanicsOnScrub, id="custom-scrub"),
     ],
 )
-def test_a_grippo_panic_outside_the_scrub_chain_is_withheld(monkeypatch, scrubber, stand_in):
+def test_a_grippo_panic_outside_the_scrub_chain_is_withheld(monkeypatch, scrubber, name, stand_in):
     built = LayeredScrubber(ScrubConfig()) if scrubber == "layered" else _CountingScrubber()
     stream = _setup(monkeypatch, "json", scrubber=built)
-    monkeypatch.setattr(grippo, "Scrubber", stand_in)
+    monkeypatch.setattr(grippo, name, stand_in)
     credential_scrubber.cache_clear()
     secret = opaque_secret("panicsonbuild")
     try:
@@ -239,14 +240,14 @@ def test_a_grippo_panic_outside_the_scrub_chain_is_withheld(monkeypatch, scrubbe
     output = stream.getvalue()
     assert LOGURU_ERROR not in output
     assert secret not in output
-    assert "GrippoPanic" in output
+    assert "PanicError" in output
 
 
 def test_a_grippo_panic_in_the_stdlib_filter_withholds_the_record(monkeypatch):
     record = logging.LogRecord("app", logging.INFO, __file__, 1, "token=%s", ("abc",), None)
     monkeypatch.setattr(SensitiveDataFilter, "_scrubber", lambda _self: _PanickingGrippo())
     assert SensitiveDataFilter().filter(record) is True
-    assert record.msg == "<message not logged: GrippoPanic while scrubbing it>"
+    assert record.msg == "<message not logged: PanicError while scrubbing it>"
     assert record.args == ()
 
 
@@ -362,8 +363,8 @@ def test_a_large_field_scrubs_at_most_the_budget_and_says_what_it_elided(monkeyp
     fields = _only_json(stream)["fields"]
     # The budget's strings, then the message, both keys, the top-level value and the elided marker.
     assert scrubber.calls <= _FIELD_SCRUB_BUDGET + 5
-    assert len(fields["data"]) == _FIELD_SCRUB_BUDGET + 1
-    assert fields["data"][-1] == f"<elided: {10_000 - _FIELD_SCRUB_BUDGET} more items>"
+    # A list the budget cuts partway goes out whole as its marker, so no value leaves without the keys beside it.
+    assert fields["data"] == ["<elided: 10000 more items>"]
     assert fields["sigma_id"] == "abc123"
 
 
@@ -428,7 +429,8 @@ def test_a_sensitive_header_pair_masks_its_value_with_grippos_token(monkeypatch,
     headers = _only_json(stream)["fields"]["headers"]
     assert secret not in stream.getvalue()
     assert headers[0][1] == "[CREDENTIAL_FIELD_REDACTED]"
-    assert headers[1] == ["accept", "application/json"]
+    # Every value in a headers list masks, not only the credential's.
+    assert headers[1] == ["accept", "[CREDENTIAL_FIELD_REDACTED]"]
 
 
 @pytest.mark.parametrize(

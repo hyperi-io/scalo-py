@@ -43,7 +43,7 @@ SIX_LINES = [
     ),
     pytest.param(f"R2_ACCESS_KEY_ID={KEY_ID}", KEY_ID, f"R2_ACCESS_KEY_ID={MASK_VALUE}", id="r2-access-key-id-env"),
     pytest.param(f"JFROG_TOKEN={TOKEN}", TOKEN, f"JFROG_TOKEN={MASK_VALUE}", id="jfrog-token-env"),
-    pytest.param(f'token = "{TOKEN}"', TOKEN, f"token = {MASK_VALUE}", id="cargo-credentials-toml"),
+    pytest.param(f'token = "{TOKEN}"', TOKEN, f'token = "{MASK_VALUE}"', id="cargo-credentials-toml"),
     pytest.param(
         f"aws_secret_access_key = {TOKEN}", TOKEN, f"aws_secret_access_key = {MASK_VALUE}", id="aws-credentials-ini"
     ),
@@ -96,10 +96,10 @@ class TestKeyShapes:
     @pytest.mark.parametrize(
         ("line", "expected"),
         [
-            pytest.param(f'token = "{TOKEN[:12]} {TOKEN[12:]}"', f"token = {MASK_VALUE}", id="double-quoted-spaced"),
-            pytest.param(f"token = '{TOKEN[:12]} {TOKEN[12:]}'", f"token = {MASK_VALUE}", id="single-quoted-spaced"),
-            pytest.param(f'token="{TOKEN}"&page=2', f"token={MASK_VALUE}&page=2", id="quoted-form-value"),
-            pytest.param(f'"token" = "{TOKEN}"', f'"token" = {MASK_VALUE}', id="toml-quoted-key"),
+            pytest.param(f'token = "{TOKEN[:12]} {TOKEN[12:]}"', f'token = "{MASK_VALUE}"', id="double-quoted-spaced"),
+            pytest.param(f"token = '{TOKEN[:12]} {TOKEN[12:]}'", f"token = '{MASK_VALUE}'", id="single-quoted-spaced"),
+            pytest.param(f'token="{TOKEN}"&page=2', f'token="{MASK_VALUE}"&page=2', id="quoted-form-value"),
+            pytest.param(f'"token" = "{TOKEN}"', f'"token" = "{MASK_VALUE}"', id="toml-quoted-key"),
             pytest.param(f"--api-token={TOKEN}", f"--api-token={MASK_VALUE}", id="cli-flag"),
             pytest.param(f"token=\n{TOKEN[:8]}", f"token={MASK_VALUE}\n{TOKEN[:8]}", id="stops-at-newline"),
             pytest.param(f"token = \n{TOKEN[:8]}", f"token = {MASK_VALUE}\n{TOKEN[:8]}", id="spaced-stops-at-newline"),
@@ -119,7 +119,7 @@ class TestKeyShapes:
                 f'{{"CARGO_REGISTRY_TOKEN": "{MASK_VALUE}"}}',
                 id="json-env-key",
             ),
-            pytest.param(f"{{'password': '{TOKEN}'}}", f"{{'password': {MASK_VALUE}}}", id="python-repr"),
+            pytest.param(f"{{'password': '{TOKEN}'}}", f"{{'password': '{MASK_VALUE}'}}", id="python-repr"),
         ],
     )
     def test_colon_forms(self, line, expected):

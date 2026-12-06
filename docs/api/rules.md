@@ -91,7 +91,7 @@ A `regex` pattern compiles once, when the set compiles, into grippo's `StrMatche
 
 `when` compiles under the expression profile ([expression.md](expression.md#the-expression-profile)): the options' `profile`, or `expression.*` from the config cascade when no options are given. Each top-level name the condition reads comes from the value an earlier target set, else the record. A condition that is not `true`, or fails to evaluate, does not match.
 
-As in scalo-rs, grippo lowers a `when` to checks it runs on the record's JSON wherever it can, and cel runs the rest (`bool()`, for one). A lowered `has(a.b)` reads false when `a` is absent, so `!has(event.message)` holds on `{"x": 1}`, where cel would fail and the row would not match. grippo lowers `matches()` only when the profile sets `allow_regex`.
+As in scalo-rs, grippo lowers a `when` to checks it runs on the record's JSON wherever it can, and its cel-rust fallback runs the rest (`bool()`, for one), on the same JSON. A lowered `has(a.b)` reads false when `a` is absent, so `!has(event.message)` holds on `{"x": 1}`, where cel would fail and the row would not match. grippo lowers `matches()` only when the profile sets `allow_regex`.
 
 ### Actions
 
@@ -126,7 +126,7 @@ One pass reports every finding, so an editor shows them all at once. `compile` r
 | `location` | The config location, e.g. `rules[2].match.value`, `targets[0]`, `lookups.aliases` |
 | `rule` | The id of the row it concerns |
 | `message` | What is wrong |
-| `span` | For `when`, the byte range in the condition: the function name the profile refused, or the character the parser stopped at |
+| `span` | For `when`, the byte range in the condition: the function name the profile refused, or the form grippo refused. None for text cel's lexer can't read |
 
 `dataclasses.asdict(finding)` gives a JSON-ready dict. The span is UTF-8 bytes, and `finding.span.utf16_offsets(condition)` gives the offsets a JavaScript editor indexes by ([expression.md](expression.md#validating-and-locating-a-problem)). Warnings are reported once the set has no errors: a row an earlier row of the same target always fires before, because the earlier row sets a literal and is unconditional, has the same test, or is a plain `exists` on the field the later row needs. `rules.warnings` keeps the warnings of a compiled set.
 

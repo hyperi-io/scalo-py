@@ -6,7 +6,7 @@
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Importing scalo.rules with no cel package says which extra to install."""
+"""scalo.rules runs on grippo, a core dependency, so it imports with no cel package installed."""
 
 import subprocess
 import sys
@@ -15,7 +15,7 @@ import pytest
 
 
 @pytest.mark.parametrize("module", ["scalo.rules", "scalo.rules._compiler", "scalo.rules._ruleset"])
-def test_a_missing_cel_package_raises_the_named_import_error(module, tmp_path):
+def test_rules_import_without_the_cel_package(module, tmp_path):
     program = f"import sys\nsys.modules['cel'] = None\nimport {module}\n"
     result = subprocess.run(
         [sys.executable, "-c", program],
@@ -27,6 +27,4 @@ def test_a_missing_cel_package_raises_the_named_import_error(module, tmp_path):
         timeout=120,
         check=False,
     )
-    assert result.returncode != 0
-    last_line = result.stderr.strip().splitlines()[-1]
-    assert last_line.startswith("ImportError: CEL expression support requires the 'expression' extra"), last_line
+    assert result.returncode == 0, result.stderr

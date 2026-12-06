@@ -35,7 +35,7 @@ Base runtime deps (transitive): dynaconf, loguru, python-dotenv, pyyaml, mergede
 | `cli` | `typer`, `jmespath` | none | [api/cli.md](api/cli.md#generated-from-an-openapi-spec) |
 | `kafka` | `confluent-kafka`, `genson` | `librdkafka` (bundled in confluent-kafka wheels) | [transport/kafka.md](transport/kafka.md) |
 | `deployment` | `pydantic` | none | [deployment/contract.md](deployment/contract.md) |
-| `expression` | `common-expression-language` (a Rust extension built on the `cel` crate) | none (precompiled wheels) | [api/expression.md](api/expression.md), [api/rules.md](api/rules.md) |
+| `expression` | nothing: CEL runs on grippo, a core dependency. Kept so `scalo[expression]` pins resolve | none | [api/expression.md](api/expression.md), [api/rules.md](api/rules.md) |
 | `secrets-vault` | `httpx` | none | [api/secrets.md](api/secrets.md) |
 | `secrets-aws` | `boto3`, `aiobotocore` | none | [api/secrets.md](api/secrets.md) |
 | `secrets-gcp` | `google-cloud-secret-manager` | none | [api/secrets.md](api/secrets.md) |
@@ -85,7 +85,7 @@ flowchart LR
 
 `scalo.cli.openapi` builds a whole CLI from an OpenAPI spec: a file or a server's `/openapi.json`, never the app. It imports no FastAPI, uvicorn or mcp. `import scalo.cli.openapi` without the extra raises an `ImportError` naming `scalo[cli]`. `ServiceApp` and the rest of `scalo.cli` stay in the base install, which has `typer`.
 
-`expression` evaluates [CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) on the same `cel` crate scalo-rs's `expression` feature compiles against, so an expression means the same thing in either language. The same extra serves `scalo.rules`, the ordered rule sets scalo-rs builds behind its `rules` feature. Importing `scalo.rules` without it raises `ImportError` naming the extra.
+`scalo.expression` evaluates [CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) on grippo, whose fallback is the `cel` crate scalo-rs's `expression` feature compiles against, so an expression means the same thing in either language. `scalo.rules`, the ordered rule sets scalo-rs builds behind its `rules` feature, runs on it too. Both are in the base install, and the `expression` extra adds nothing.
 
 `deployment` adds the `DeploymentContract` model and the generators. `scalo.deployment.test_support` needs no pydantic but imports pytest, so it loads where the test dependencies are installed. The fixture under `tests/fixtures/contract-parity/` is part of the test suite, not a runtime artefact.
 

@@ -8,16 +8,11 @@
 
 """CEL expression evaluation -- compile, evaluate, validate, diagnose.
 
-Wraps the ``common-expression-language`` package (which itself wraps the
-Rust ``cel`` crate via PyO3). The same Rust implementation powers both
-Python and Rust services -- zero behavioural drift.
+Runs on grippo's CEL: grippo's own checks where they cover an expression, and
+cel-rust 0.16.1, the crate scalo-rs compiles against, everywhere else.
 
 Every entry point enforces the expression profile. ``profile=None`` means the
 profile the config cascade sets under ``expression``.
-
-Install::
-
-    pip install scalo[expression]
 
 Usage::
 
@@ -45,22 +40,19 @@ Usage::
     assert result is False
 """
 
+import datetime
+import decimal
 import functools
-import logging
-import re
-from collections.abc import Callable
+import ipaddress
+import json
+import uuid
+from collections.abc import Mapping
 from typing import Any
 
-try:
-    import cel as _cel
-    from cel.stdlib import bool_ as _bool
-except ImportError as e:
-    raise ImportError(
-        "CEL expression support requires the 'expression' extra. Install with: pip install scalo[expression]"
-    ) from e
+import grippo
 
-from .diagnostic import Diagnostic, span_at
-from .profile import ProfileConfig, cascade_profile, check_profile, scan_profile
+from scalo.expression.diagnostic import Diagnostic, Span
+from scalo.expression.profile import ProfileConfig, cascade_profile, scan_profile
 
 __all__ = [
     "EVALUATION_ERRORS",
@@ -70,87 +62,64 @@ __all__ = [
     "diagnose",
     "evaluate",
     "evaluate_condition",
+    "record_json",
     "validate",
 ]
 
-# What the cel package raises from Program.execute, by the CEL error it maps.
-EVALUATION_ERRORS: tuple[type[Exception], ...] = (RuntimeError, ValueError, TypeError, ArithmeticError, LookupError)
+# What Program.execute raises: ValueError names the CEL error, TypeError a value with no JSON form.
+EVALUATION_ERRORS: tuple[type[Exception], ...] = (ValueError, TypeError, grippo.PanicError)
 
 # Distinct conditions evaluate_condition keeps compiled, least recently used dropped first.
 _CONDITION_CACHE_SIZE = 1024
 
-# One parser error in the cel package's report: line and column from 1, then the message.
-_PARSE_ERROR = re.compile(r"^ERROR: <input>:(\d+):(\d+): (.*)$", re.MULTILINE)
+_STRING_VALUES = (decimal.Decimal, uuid.UUID, ipaddress.IPv4Address, ipaddress.IPv6Address)
+_NETWORKS = (ipaddress.IPv4Network, ipaddress.IPv6Network)
 
 
-def _size(value: object) -> int:
-    """Return CEL's size(): code points of a string, bytes of bytes, entries of a list or map.
+def _duration_text(value: datetime.timedelta) -> str:
+    """Return ``value`` as CEL's duration text, whole microseconds and no exponent, such as ``-1.5s``."""
+    micros = (value.days * 86_400 + value.seconds) * 1_000_000 + value.microseconds
+    whole, fraction = divmod(abs(micros), 1_000_000)
+    sign = "-" if micros < 0 else ""
+    return f"{sign}{whole}.{fraction:06d}".rstrip("0").rstrip(".") + "s"
+
+
+def _json_value(value: object) -> object:
+    """Return ``value`` in a form JSON holds, by the value policy scalo-rs and dfe-engine share.
+
+    A timestamp becomes RFC 3339 in UTC for ``timestamp()``, a naive one taken as UTC.
+    A duration becomes CEL's seconds form for ``duration()``.
 
     Raises:
-        TypeError: ``value`` has no size.
+        TypeError: For a value with no JSON form, bytes included.
     """
-    if isinstance(value, str | bytes | list | tuple | dict):
-        return len(value)
-    raise TypeError(f"no such overload: size({type(value).__name__})")
+    if isinstance(value, datetime.datetime):
+        utc = value.replace(tzinfo=datetime.UTC) if value.tzinfo is None else value.astimezone(datetime.UTC)
+        return utc.isoformat().replace("+00:00", "Z")
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    if isinstance(value, datetime.timedelta):
+        return _duration_text(value)
+    if isinstance(value, _STRING_VALUES + _NETWORKS):
+        return str(value)
+    if isinstance(value, set | frozenset):
+        return list(value)
+    if isinstance(value, Mapping):
+        return dict(value)
+    raise TypeError(f"a {type(value).__name__} has no CEL value")
 
 
-# The name size() calls are compiled to, as the cel runtime's own size() counts a string's UTF-8 bytes.
-_SIZE = "_scalo_size"
+def record_json(context: Mapping[str, Any] | None) -> str:
+    """Return ``context`` as the JSON record grippo reads.
 
-# CEL standard functions the profile allows and the cel runtime lacks or gets wrong, registered per evaluation.
-_FUNCTIONS: dict[str, Callable[..., Any]] = {"bool": _bool, _SIZE: _size}
-
-# A CEL string literal's opening: raw and bytes prefixes, then a triple or single quote.
-_STRING_OPEN = re.compile(r"(?i:[rb]{1,2})?('''|\"\"\"|'|\")")
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_CALL_FOLLOWS = re.compile(r"\s*\(")
-
-
-def _code_point_sizes(expr: str) -> str:
-    """Return ``expr`` with each size() call renamed to :data:`_SIZE`, string literals and comments untouched."""
-    out: list[str] = []
-    pos = 0
-    while pos < len(expr):
-        if expr.startswith("//", pos):
-            end = expr.find("\n", pos)
-            end = len(expr) if end < 0 else end
-        elif opening := _STRING_OPEN.match(expr, pos):
-            quote = opening.group(1)
-            raw = "r" in expr[pos : opening.start(1)].lower()
-            end = opening.end()
-            while end < len(expr) and not expr.startswith(quote, end):
-                end += 1 if raw or expr[end] != "\\" else 2
-            end = min(end + len(quote), len(expr))
-        elif ident := _IDENT.match(expr, pos):
-            end = ident.end()
-            if ident.group() == "size" and _CALL_FOLLOWS.match(expr, end):
-                out.append(_SIZE)
-                pos = end
-                continue
-        else:
-            end = pos + 1
-        out.append(expr[pos:end])
-        pos = end
-    return "".join(out)
-
-
-def _compile(expr: str) -> Program:
-    """Compile ``expr``, its size() calls counting a string's code points as the CEL spec has it."""
-    program = _cel.compile(expr)
-    if "size" in program.functions():
-        program = _cel.compile(_code_point_sizes(expr))
-    return Program(program)
-
-
-class _QuietFunctionFailures(logging.Filter):
-    """Drop the cel runtime's warning for a failed function of ours: the CEL error it becomes is the report."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        return not any(message.startswith(f"Python function '{name}' failed") for name in _FUNCTIONS)
-
-
-logging.getLogger("cel").addFilter(_QuietFunctionFailures())
+    Raises:
+        TypeError: For a value with no JSON form.
+        ValueError: For a NaN or an infinity, which JSON has no number for.
+    """
+    try:
+        return json.dumps(dict(context or {}), default=_json_value, allow_nan=False)
+    except ValueError:
+        raise ValueError("a NaN or an infinity has no JSON number, so pass it as a string") from None
 
 
 class ExpressionError(Exception):
@@ -162,69 +131,49 @@ class ExpressionError(Exception):
 
 
 class Program:
-    """A compiled CEL program that evaluates every standard function the profile allows, ``bool()`` included.
+    """A compiled CEL program, evaluated against a mapping of names to values.
 
-    ``size()`` counts a string's code points: a program that calls it is compiled with each call
-    renamed to scalo's function, so ``source`` and ``functions()`` show that name.
+    The mapping reaches CEL as JSON. A timestamp reads as an RFC 3339 string in
+    UTC, a Decimal, UUID or IP address as its string, and bytes are refused.
 
-    ``source``, ``variables()``, ``functions()`` and ``references()`` are the cel program's own.
+    Attributes:
+        source: The expression as compiled.
     """
 
-    __slots__ = ("_functions", "_program")
+    __slots__ = ("_functions", "_program", "_variables", "source")
 
-    def __init__(self, program: _cel.Program) -> None:
+    def __init__(self, source: str, program: grippo.ValueProgram, names: grippo.Names) -> None:
+        self.source = source
         self._program = program
-        called = set(program.functions())
-        self._functions = {name: fn for name, fn in _FUNCTIONS.items() if name in called}
+        self._variables = tuple(dict.fromkeys(path.split(".", 1)[0] for path in names.fields))
+        self._functions = tuple(dict.fromkeys(call.function for call in names.calls))
 
-    def execute(self, context: dict[str, Any] | _cel.Context | None = None) -> Any:
-        """Evaluate the program against ``context``, a mapping of names to values or a ``cel.Context``.
+    @property
+    def engine(self) -> str:
+        """Return ``lowered`` when grippo's own checks run the program, ``cel`` for cel-rust."""
+        return self._program.engine
 
-        A ``cel.Context`` that does not define one of the functions above has it added.
+    def variables(self) -> list[str]:
+        """Return each top-level name the program reads, in the order first read."""
+        return list(self._variables)
+
+    def functions(self) -> list[str]:
+        """Return each function the program calls, in the order first called."""
+        return list(self._functions)
+
+    def execute(self, context: Mapping[str, Any] | None = None) -> Any:
+        """Evaluate the program against ``context``.
+
+        Raises:
+            ValueError: Naming the CEL error evaluation hit, such as ``missing_root``.
+            TypeError: For a value in ``context`` with no JSON form.
         """
-        if not self._functions:
-            return self._program.execute(context)
-        if isinstance(context, _cel.Context):
-            for name, fn in self._functions.items():
-                if name not in context.functions:
-                    context.add_function(name, fn)
-            return self._program.execute(context)
-        return self._program.execute(_cel.Context(variables=context or {}, functions=self._functions))
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._program, name)
+        record = record_json(context)
+        return self._program.eval(record)
 
 
 def _resolve(profile: ProfileConfig | None) -> ProfileConfig:
     return profile if profile is not None else cascade_profile()
-
-
-def _validated(expr: str, profile: ProfileConfig) -> tuple[Program | None, list[str]]:
-    """Compile ``expr`` under ``profile``, or return every error that stops it."""
-    if not expr or not expr.strip():
-        return None, ["Expression is empty"]
-    profile_errors = check_profile(expr, profile)
-    if profile_errors:
-        return None, profile_errors
-    try:
-        return _compile(expr), []
-    except (ValueError, TypeError) as e:
-        message = str(e)
-        if "Failed to parse expression" in message:
-            return None, [message]
-        return None, [f"Invalid expression: {message}"]
-
-
-def _parse_diagnostics(expr: str, message: str) -> list[Diagnostic]:
-    """Split the cel package's parse report into one located diagnostic per parser error."""
-    # The report opens with the expression itself, which may hold anything, so it is cut first.
-    prefix = f"Failed to parse expression '{expr}': "
-    report = message.removeprefix(prefix)
-    found = [
-        Diagnostic(match.group(3), span_at(expr, int(match.group(1)), int(match.group(2))))
-        for match in _PARSE_ERROR.finditer(report)
-    ]
-    return found or [Diagnostic(message)]
 
 
 def compile_diagnosed(expr: str, profile: ProfileConfig | None = None) -> tuple[Program | None, list[Diagnostic]]:
@@ -239,13 +188,18 @@ def compile_diagnosed(expr: str, profile: ProfileConfig | None = None) -> tuple[
     """
     if not expr.strip():
         return None, [Diagnostic("Expression is empty")]
-    found = scan_profile(expr, _resolve(profile))
+    resolved = _resolve(profile)
+    found = scan_profile(expr, resolved)
     if found:
         return None, found
     try:
-        return _compile(expr), []
-    except (ValueError, TypeError) as e:
-        return None, _parse_diagnostics(expr, str(e))
+        program = grippo.ValueProgram.compile(expr, allow_regex=resolved.allow_regex, root_presence=True, fallback=True)
+        names = grippo.names(expr)
+    except grippo.Refusal as e:
+        return None, [Diagnostic(f"Invalid expression: {e.why}", Span.from_char_offsets(expr, *e.span))]
+    except (ValueError, grippo.PanicError) as e:
+        return None, [Diagnostic(f"Invalid expression: {e}")]
+    return Program(expr, program, names), []
 
 
 def validate(expr: str, profile: ProfileConfig | None = None) -> list[str]:
@@ -261,13 +215,13 @@ def validate(expr: str, profile: ProfileConfig | None = None) -> list[str]:
     Returns:
         Empty list if valid, list of error messages otherwise.
     """
-    return _validated(expr, _resolve(profile))[1]
+    return [diagnostic.message for diagnostic in compile_diagnosed(expr, profile)[1]]
 
 
 def diagnose(expr: str, profile: ProfileConfig | None = None) -> list[Diagnostic]:
     """Return :func:`validate`'s findings, each with the byte span it covers.
 
-    A profile finding spans the function name. A syntax error spans the character the
+    A profile finding spans the function name. A syntax error spans the form the
     parser stopped at.
 
     Args:
@@ -297,13 +251,13 @@ def compile_expression(expr: str, profile: ProfileConfig | None = None) -> Progr
     Raises:
         ExpressionError: If expression is invalid or violates expression profile.
     """
-    program, errors = _validated(expr, _resolve(profile))
+    program, found = compile_diagnosed(expr, profile)
     if program is None:
-        raise ExpressionError(errors)
+        raise ExpressionError([diagnostic.message for diagnostic in found])
     return program
 
 
-def evaluate(expr: str, data: dict[str, Any] | None = None) -> Any:
+def evaluate(expr: str, data: Mapping[str, Any] | None = None) -> Any:
     """Compile and evaluate a CEL expression in one step.
 
     For repeated evaluation of the same expression, use
@@ -318,18 +272,18 @@ def evaluate(expr: str, data: dict[str, Any] | None = None) -> Any:
 
     Raises:
         ExpressionError: If expression is invalid or violates expression profile.
-        RuntimeError: If evaluation fails (missing fields, type mismatch).
+        ValueError: If evaluation fails (missing fields, type mismatch), naming the CEL error.
+        TypeError: For a value in ``data`` with no JSON form.
     """
-    program = compile_expression(expr)
-    return program.execute(data or {})
+    return compile_expression(expr).execute(data)
 
 
 @functools.lru_cache(maxsize=_CONDITION_CACHE_SIZE)
 def _condition_program(expr: str, profile: ProfileConfig) -> Program | None:
-    return _validated(expr, profile)[0]
+    return compile_diagnosed(expr, profile)[0]
 
 
-def evaluate_condition(expr: str, data: dict[str, Any]) -> bool:
+def evaluate_condition(expr: str, data: Mapping[str, Any]) -> bool:
     """Evaluate a boolean condition, returning False on missing fields.
 
     This is the safe evaluation mode for scoring ``when`` conditions,
