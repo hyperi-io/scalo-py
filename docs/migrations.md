@@ -8,6 +8,12 @@ scalo requires grippo 0.4.0. With `hash_redaction`, a `LOG_SCRUB_HASH_KEY` under
 
 **Consumer adjustment** -- set `LOG_SCRUB_HASH_KEY` to 16 bytes or more. A new key changes every hashed token, so a search or join on them spans the change only by the plain value. A log search on a key name that holds an email address or a secret matches the masked name.
 
+## Next release -- CEL runs on grippo, and common-expression-language is gone (BEHAVIOUR CHANGE)
+
+`scalo.expression` and `scalo.rules` run on grippo, its own checks where they cover an expression and cel-rust 0.16.1 elsewhere, so both are in the base install and need no Rust toolchain on any platform. The `expression` extra is empty. `Program.execute` takes a mapping, which reaches CEL as JSON: a `datetime` is an RFC 3339 string in UTC for `timestamp()`, a `timedelta` is `<n>s` for `duration()`, and a `Decimal`, UUID or IP address is its string. `bytes` raise `TypeError`, and NaN or an infinity raises `ValueError`. An evaluation error is a `ValueError` naming cel's error, such as `missing_root`, where it was a `RuntimeError` or `TypeError`. An ordering with NaN is `false`, and `has(name)` on a bare name evaluates. A syntax error is one diagnostic, cel's first parse error, where the CEL library reported each. Text cel's lexer can't read, a vertical tab for one, is refused whole, as scalo-rs refuses it. `scalo._grippo` is gone, and a grippo panic is `grippo.PanicError`, an `Exception`. See [api/expression.md](api/expression.md).
+
+**Consumer adjustment** -- pass a mapping to `program.execute`, not a `cel.Context`, and compare a timestamp with `timestamp(field)`. Catch `ValueError` or `EVALUATION_ERRORS`, not `RuntimeError`. Pass bytes as a string. Drop `common-expression-language` from an image or lock that named it.
+
 ## Next release -- A memory profile sizes the compose fragment (BEHAVIOUR CHANGE)
 
 A contract with a `memory` block limits the compose service to `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent, and reserves `avg_bytes`, where it was 1G and 256M. A contract with none renders as before. `MemoryProfile` reads scalo-rs 2.14.70's optional `sustained_records_per_second` and `process_rss_bytes`, and an older profile still reads. See [deployment/contract.md](deployment/contract.md).

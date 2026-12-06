@@ -38,7 +38,7 @@ def _span(span: Any) -> list[int] | None:
     return None if span is None else [span.start, span.end]
 
 
-@pytest.mark.parametrize("case", CORPUS["compile"], ids=lambda case: case["name"])
+@pytest.mark.parametrize("case", [pytest.param(case, id=case["name"]) for case in CORPUS["compile"]])
 def test_every_compile_case_finds_exactly_its_findings(case: dict[str, Any]) -> None:
     options = _options(case.get("allow_regex", False))
     found = RuleSet.check(case["config"], options)

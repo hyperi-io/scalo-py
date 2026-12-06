@@ -13,13 +13,9 @@ restricted to the expression profile (bounded cost per record). Regex, iteration
 time functions are unlocked per category by :class:`ProfileConfig`, which apps set
 under the ``expression`` key of the config cascade.
 
-Both Python and Rust services use the same underlying ``cel`` Rust crate, ensuring
-identical parsing and evaluation semantics. :mod:`scalo.rules` builds ordered
-first-match rule sets on top.
-
-Install::
-
-    pip install scalo[expression]
+Expressions run on grippo: its own checks where they cover an expression, and
+cel-rust 0.16.1, the crate scalo-rs compiles against, everywhere else.
+:mod:`scalo.rules` builds ordered first-match rule sets on top.
 
 Usage::
 

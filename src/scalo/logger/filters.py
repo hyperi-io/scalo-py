@@ -27,8 +27,6 @@ from typing import Any, ClassVar
 
 import grippo
 
-from scalo._grippo import panics_as_errors
-
 # A name whose last words spell one of these is a credential.
 SENSITIVE_FIELDS: frozenset[str] = grippo.SENSITIVE_FIELDS
 
@@ -104,10 +102,9 @@ def credential_scrubber(terms: frozenset[str], layers: tuple[str, ...] = _CREDEN
         A scrubber running those layers alone.
 
     Raises:
-        GrippoPanic: grippo panicked building it.
+        grippo.PanicError: grippo panicked building it.
     """
-    with panics_as_errors():
-        return grippo.Scrubber(layers=layers, credential_terms=sorted(terms))
+    return grippo.Scrubber(layers=layers, credential_terms=sorted(terms))
 
 
 class SensitiveDataFilter(logging.Filter):
@@ -158,11 +155,9 @@ class SensitiveDataFilter(logging.Filter):
     def _mask(self, value: Any) -> Any:
         """Return ``value`` masked when it is a string, dict, list or tuple, else as it is."""
         if isinstance(value, str):
-            with panics_as_errors():
-                return self._scrubber().scrub_text(value)[0]
+            return self._scrubber().scrub_text(value)[0]
         if isinstance(value, (dict, list, tuple)):
-            with panics_as_errors():
-                masked = self._scrubber().scrub_value(value, max_strings=None)[0]
+            masked = self._scrubber().scrub_value(value, max_strings=None)[0]
             return tuple(masked) if isinstance(value, tuple) and isinstance(masked, list) else masked
         return value
 

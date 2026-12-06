@@ -1,10 +1,6 @@
 # Expression
 
-[CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) (Common Expression Language) evaluation backed by the `common-expression-language` package, which wraps the Rust `cel` crate (formerly `cel-interpreter`) via PyO3. scalo-rs (the `scalo` crate) compiles against the same crate, so Python and Rust services parse and evaluate an expression the same way. The extra's floor in `pyproject.toml`, with its reason beside it, is the first release that imports in a clean install and is built on the `cel` version scalo-rs compiles against.
-
-```bash
-pip install scalo[expression]
-```
+[CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) (Common Expression Language) evaluation on grippo, a core dependency. grippo runs an expression as its own checks where they cover it, and on cel-rust 0.16.1, the crate scalo-rs compiles against, everywhere else. So Python and Rust services parse and evaluate an expression the same way, and grippo's wheels mean no Rust toolchain on any platform. The `expression` extra is empty and kept so `scalo[expression]` pins resolve.
 
 ```python
 from scalo.expression import evaluate, validate
@@ -49,7 +45,7 @@ errors = validate('items.map(x, x.size)')
 #   allow_iteration: true in expression config to permit."]
 ```
 
-Returns a list rather than raising, so a UI renders every error at once. The profile check reads the expression the way CEL's lexer does. A function name inside a string or bytes literal (quoted, triple-quoted or raw) or a `//` comment is data, so `msg.contains("map(x)")` validates clean. Whitespace or a comment between a name and its `(` does not hide a call, so `x.matches//\n("a")` is refused like `x.matches("a")`.
+Returns a list rather than raising, so a UI renders every error at once. The profile check reads each call from `grippo.names`, which parses the text as cel does, and matches on the function a call resolves to, `optional.of` for `optional.of(1)`. A function name inside a string or bytes literal or a `//` comment is data, so `msg.contains("map(x)")` validates clean. Whitespace or a comment between a name and its `(` does not hide a call, so `x.matches//\n("a")` is refused like `x.matches("a")`. Text cel's lexer can't read, such as a vertical tab or a line break inside a one-line literal, is refused whole with no span: `The expression profile can't read this expression: <why> at bytes <start>..<end>`, as scalo-rs words it.
 
 `diagnose` finds what `validate` finds, each as a `Diagnostic` with a `message` and a `span`. The span is a byte range into the UTF-8 text, `end` exclusive, so `expr.encode()[span.start:span.end]` is the text at fault:
 
@@ -60,8 +56,8 @@ found = diagnose('severity == "high" && host.matches("^w")')
 found[0].span    # Span(start=27, end=34), the name "matches"
 
 found = diagnose("severity == && x")
-found[0].message  # "Syntax error: extraneous input '&&' expecting ..."
-found[0].span     # Span(start=12, end=13), where the parser stopped
+found[0].message  # "Invalid expression: text cel doesn't compile"
+found[0].span     # Span(start=12, end=16), the form grippo refused
 ```
 
 An editor that indexes strings by character or by UTF-16 code unit, as JavaScript does, converts the span against the same text:
@@ -75,7 +71,7 @@ span.utf16_offsets(expr)        # (23, 26), the emoji counts as two units
 
 Both raise `ValueError` for a span outside the text or one that ends inside a character.
 
-A profile finding spans the function name, and the profile is checked before the expression is parsed. A syntax error spans the character the parser stopped at, one diagnostic per parser error. An empty expression has no span. `scan_profile(expr, profile=None)` runs only the profile check, and `check_profile` is the same without spans.
+A profile finding spans the function name, and the profile is checked before the expression is compiled. A syntax error is one diagnostic, cel's first parse error, spanning the character the parser stopped at, as scalo-rs reports it. An empty expression has no span. `scan_profile(expr, profile=None)` runs only the profile check, and `check_profile` is the same without spans.
 
 ## Evaluating
 
@@ -89,7 +85,7 @@ result = evaluate('size(tags) > 0', {"tags": ["foo", "bar"]})
 assert result is True
 ```
 
-`size()` of a string counts its code points, as the CEL spec and grippo do, so a string holding the one character U+00E9 has size 1. The cel runtime counts UTF-8 bytes, so scalo compiles `size()` calls to its own function. The ClickHouse transpiler emits `lengthUTF8()` for a string, so both select the same rows.
+`size()` of a string counts its code points, as the CEL spec and grippo do, so a string holding the one character U+00E9 has size 1. The ClickHouse transpiler emits `lengthUTF8()` for a string, so both select the same rows.
 
 `evaluate` compiles on every call, which is fine for occasional checks and wasteful for repeated evaluation against many records.
 
@@ -104,9 +100,21 @@ for record in stream:
         forward(record)
 ```
 
-`compile_expression` validates against the profile and compiles once. `program.execute(ctx)` is the per-record hot path, with no parsing and no profile checks.
+`compile_expression` validates against the profile and compiles once. `program.execute(ctx)` is the per-record hot path, with no parsing and no profile checks. `program.source` is the expression, `program.variables()` the top-level names it reads, `program.functions()` the functions it calls, and `program.engine` is `lowered` for grippo's own checks or `cel` for the fallback.
 
-`bool()` evaluates on every path, as the CEL spec defines it: a bool passes through, and a string converts from `1`, `t`, `true`, `TRUE` or `True` and their `0`, `f`, `false`, `FALSE`, `False` counterparts. Any other value is an evaluation error. The cel runtime has no `bool()`, so the returned `Program` registers it when the expression calls it. `program.execute` takes a mapping or a `cel.Context`, and a context that defines its own `bool` keeps it. The ClickHouse transpiler emits `toBool`, which agrees on those ten spellings and also accepts others, `yes` and mixed case among them.
+The context reaches CEL as JSON, each value in the form scalo-rs and dfe-engine share:
+
+| Python value | CEL sees | Read it back with |
+|---|---|---|
+| `datetime` | RFC 3339 string in UTC, `2026-01-02T03:04:05Z`. A naive one is taken as UTC | `timestamp(v)` |
+| `date` | `2026-01-02` | |
+| `timedelta` | seconds, `3600.5s` | `duration(v)` |
+| `Decimal`, `UUID`, IP address or network | its string | |
+| `set`, `frozenset`, `tuple` | a list | |
+| `bytes`, any other object | refused with `TypeError` | |
+| NaN or an infinity | refused with `ValueError`, as JSON has no number for it | pass it as a string |
+
+`bool()` evaluates as the CEL spec defines it: a bool passes through, and a string converts from `1`, `t`, `true`, `TRUE` or `True` and their `0`, `f`, `false`, `FALSE`, `False` counterparts. Any other value is an evaluation error. The ClickHouse transpiler emits `toBool`, which agrees on those ten spellings and also accepts others, `yes` and mixed case among them.
 
 `evaluate_condition` suits routing rules, alert triggers, and `when:` clauses. Missing fields return `False` instead of raising:
 
@@ -119,7 +127,7 @@ evaluate_condition('severity == "critical"', {"severity": "critical"})  # True
 evaluate_condition('user.role == "admin"', {"user": {}})  # False
 ```
 
-An invalid expression returns `False`, and so does every error the cel package raises while evaluating: a missing variable or map key, a type mismatch, division by zero, an index out of range, an overflow. Each distinct expression is compiled once and kept in an LRU cache of 1,024, so calling it per record with the same few conditions compiles nothing after the first call.
+An invalid expression returns `False`, and so does every evaluation error: a missing variable or map key, a type mismatch, division by zero, an index out of range, an overflow, a value with no JSON form. Each distinct expression is compiled once and kept in an LRU cache of 1,024, so calling it per record with the same few conditions compiles nothing after the first call.
 
 ## The expression profile
 
@@ -190,14 +198,17 @@ A name with a column reads the column. `json_fallback` without `columns` raises 
 
 ## Result types and errors
 
-CEL types map to Python types directly: `bool`, `int`, `float`, `str`, `list`, `dict`. CEL never mixes int and double: `evaluate('1 + 1.0')` raises `TypeError`, so write `1.0 + 1.0` or convert with `double()`. Int division truncates toward zero (`-7 / 2` is `-3`), and `%` takes the dividend's sign.
+CEL types map to Python types directly: `bool`, `int`, `float`, `str`, `list`, `dict`, `None`. CEL never mixes int and double: `evaluate('1 + 1.0')` raises `ValueError: type_mismatch`, so write `1.0 + 1.0` or convert with `double()`. Int division truncates toward zero (`-7 / 2` is `-3`), and `%` takes the dividend's sign.
 
 | Exception | When |
 |-----------|------|
 | `ExpressionError(errors=[...])` | Profile violation or parse error. `errors` is the list returned by `validate`. |
-| `RuntimeError` | Evaluation failed at runtime, such as a missing variable. |
-| `TypeError` | An operation CEL does not define for its operand types, such as `"a" > 1` or `1 + 1.0`. |
+| `ValueError` | Evaluation failed, the message naming cel's error: `missing_root` or `missing_field` for an absent name or key, `type_mismatch` for `"a" > 1` or `1 + 1.0`, `out_of_range` for `x / 0` or an index past the end, `overflow`, `conversion`, `undeclared`, `function`, `duplicate_key`, `malformed` or `other`. Also a NaN or an infinity in the context. |
+| `TypeError` | A context value with no JSON form, such as `bytes`. |
+| `grippo.PanicError` | grippo panicked, which is a bug in grippo. |
 | `TranspileError` | `transpile_to_clickhouse` couldn't lower this construct. |
+
+`EVALUATION_ERRORS` in `scalo.expression.cel` is the last three before `TranspileError`, for an `except` that treats any of them as no answer.
 
 ## Cross-language parity
 
@@ -213,12 +224,4 @@ use scalo::expression::evaluate;
 evaluate("amount > threshold", &ctx)?  // also true
 ```
 
-scalo-py evaluates through common-expression-language 0.10, which bundles an older `cel` crate than scalo-rs's 0.16. They agree on everything above, `size()` code points included, except these:
-
-| Expression | scalo-rs | scalo-py |
-|---|---|---|
-| `double('NaN') < 1.0`, or any ordering with NaN | `false` | `TypeError` (no such overload) |
-| `{'a': 1}.all(k, v, v > 0)`, a two-variable comprehension | evaluates | `RuntimeError` (undefined variable) |
-| `has(_table)`, `has()` on a bare name | evaluates | `ExpressionError` (invalid argument to `has()`) |
-
-`has()` on a field, such as `has(metadata.source)`, works in both.
+Both run cel-rust 0.16.1, so they agree on NaN ordering (`false`), `size()` code points and `has(_table)` on a bare name (true when the record has the field). Time functions, two-variable comprehensions and type names evaluate on both.

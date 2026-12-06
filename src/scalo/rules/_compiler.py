@@ -18,8 +18,7 @@ from typing import Any
 
 import grippo
 
-from scalo._grippo import GrippoPanic, panics_as_errors
-from scalo.expression.cel import Program, compile_diagnosed
+from scalo.expression.cel import compile_diagnosed
 from scalo.expression.profile import ProfileConfig, cascade_profile
 
 from ._errors import RuleDiagnostic, error, quoted, warning
@@ -30,7 +29,6 @@ __all__ = [
     "DEFAULT_MAX_LOOKUP_ENTRIES",
     "MAX_TARGETS",
     "AllOf",
-    "CelCondition",
     "CompileOptions",
     "CompiledRule",
     "CompiledSet",
@@ -103,16 +101,8 @@ class AllOf:
 
 
 @dataclass(frozen=True, slots=True)
-class CelCondition:
-    """A compiled CEL Fast condition and the top-level names it reads."""
-
-    program: Program
-    names: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
 class LoweredCondition:
-    """A ``when`` grippo lowered to checks it runs on the record's JSON."""
+    """A ``when`` grippo runs on the record's JSON: its own checks, or cel-rust where they don't reach."""
 
     program: grippo.Program
 
@@ -139,7 +129,7 @@ class TableLookup:
     field: int
 
 
-type Condition = Leaf | AllOf | LoweredCondition | CelCondition | None
+type Condition = Leaf | AllOf | LoweredCondition | None
 type Action = Literal | Copy | TableLookup
 
 
@@ -188,15 +178,17 @@ def _regex_matcher(pattern: str) -> grippo.StrMatcher | str:
         return f"is not a pattern the regex engine accepts: {e}"
 
 
-def _lowered(text: str, *, allow_regex: bool) -> grippo.Program | None:
-    """Return ``text`` lowered by grippo, or None when grippo can't lower it and cel runs it instead.
+def _lowered(text: str, *, allow_regex: bool, fallback: bool = False) -> grippo.Program | None:
+    """Return ``text`` compiled by grippo, or None when it refuses it.
 
-    ``has(a.b)`` reads false when ``a`` is absent, where cel would raise and the condition would not hold.
+    Without ``fallback`` only grippo's own checks run it. ``has(a.b)`` reads false when ``a``
+    is absent, where cel would raise and the condition would not hold.
     """
     try:
-        with panics_as_errors():
-            return grippo.Program.compile(text, allow_regex=allow_regex, missing_parent_false=True)
-    except grippo.Refusal, GrippoPanic:
+        return grippo.Program.compile(
+            text, allow_regex=allow_regex, missing_parent_false=True, root_presence=fallback, fallback=fallback
+        )
+    except grippo.Refusal, grippo.PanicError:
         return None
 
 
@@ -204,8 +196,7 @@ def _regex_test(matcher: grippo.StrMatcher) -> Callable[[Found], bool]:
     def test(found: Found) -> bool:
         if not isinstance(found, str):
             return False
-        with panics_as_errors():
-            return matcher.is_match(found)
+        return matcher.is_match(found)
 
     return test
 
@@ -409,8 +400,9 @@ class _Builder:
             self.fault(at, "has `value` beside `from` or `lookup`, so give one", rule)
         return None
 
-    def when(self, rule: str, at: str, text: str) -> LoweredCondition | CelCondition | _Failed:
-        lowered = _lowered(text, allow_regex=self.options.profile.allow_regex)
+    def when(self, rule: str, at: str, text: str) -> LoweredCondition | _Failed:
+        allow_regex = self.options.profile.allow_regex
+        lowered = _lowered(text, allow_regex=allow_regex)
         if lowered is not None:
             return LoweredCondition(lowered)
         program, found = compile_diagnosed(text, self.options.profile)
@@ -418,7 +410,11 @@ class _Builder:
             for diagnostic in found:
                 self.found.append(error(at, diagnostic.message, rule, diagnostic.span))
             return _FAILED
-        return CelCondition(program=program, names=tuple(program.variables()))
+        lowered = _lowered(text, allow_regex=allow_regex, fallback=True)
+        if lowered is None:
+            self.fault(at, "is an expression grippo compiles as a value but not as a condition", rule)
+            return _FAILED
+        return LoweredCondition(lowered)
 
     def matcher(self, rule: str, at: str, spec: MatchSpec) -> Leaf | AllOf | _Failed:
         if spec.all:

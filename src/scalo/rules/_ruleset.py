@@ -13,7 +13,6 @@ The first row that matches and resolves a value sets the target. A row whose ``f
 target reads an earlier target's new value. The clamp runs last.
 """
 
-import json
 import threading
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
@@ -22,15 +21,14 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, Self
 
+import grippo
 import yaml
 
-from scalo._grippo import panics_as_errors
 from scalo._yaml import safe_load
-from scalo.expression.cel import EVALUATION_ERRORS
+from scalo.expression.cel import record_json
 
 from ._compiler import (
     AllOf,
-    CelCondition,
     CompiledSet,
     CompileOptions,
     Condition,
@@ -59,8 +57,6 @@ __all__ = [
 
 RECORD_LABEL = "(record)"
 """The ``rule`` label of a clamp on a value the record carried. Never a valid rule id."""
-
-_ABSENT = object()
 
 
 @dataclass(frozen=True, slots=True)
@@ -507,9 +503,7 @@ class RuleSet:
         if isinstance(condition, AllOf):
             holds = all(self._holds(part, record, assigned, target) for part in condition.parts)
             return holds != condition.negate
-        if isinstance(condition, LoweredCondition):
-            return self._lowered_holds(condition, record, assigned, target)
-        return self._cel_holds(condition, record, assigned, target)
+        return self._lowered_holds(condition, record, assigned, target)
 
     def _lowered_holds(
         self,
@@ -528,35 +522,9 @@ class RuleSet:
             if earlier is not None and len(compiled.target_segments[index]) == 1:
                 view[compiled.target_segments[index][0]] = earlier.value
         try:
-            text = json.dumps(view)
-            with panics_as_errors():
-                return condition.program.matches(text)
-        except TypeError, ValueError, RuntimeError:
-            return False
-
-    def _cel_holds(
-        self,
-        condition: CelCondition,
-        record: Mapping[str, Any],
-        assigned: list[Assignment | None],
-        target: int,
-    ) -> bool:
-        """Feed the condition each name it reads: an earlier target's new value, else the record's."""
-        targets = self._set.targets
-        context: dict[str, Any] = {}
-        for name in condition.names:
-            if name in targets[:target]:
-                earlier = assigned[targets.index(name)]
-                if earlier is not None:
-                    context[name] = earlier.value
-                    continue
-            if isinstance(record, Mapping):
-                value = record.get(name, _ABSENT)
-                if value is not _ABSENT:
-                    context[name] = value
-        try:
-            return condition.program.execute(context) is True
-        except EVALUATION_ERRORS:
+            text = record_json(view)
+            return condition.program.matches(text)
+        except TypeError, ValueError, grippo.PanicError:
             return False
 
     def _resolve(

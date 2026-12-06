@@ -64,7 +64,7 @@ class TestStringLiteralsAreNotScanned:
 class TestWhitespaceBeforeTheParen:
     """CEL allows whitespace between a function name and its call, so the scan must too."""
 
-    @pytest.mark.parametrize("gap", [" ", "\t", "\r", "\n", "\f", "\v", " \t\n "], ids=repr)
+    @pytest.mark.parametrize("gap", [" ", "\t", "\r", "\n", "\f", " \t\n "], ids=repr)
     def test_any_ascii_whitespace_before_the_paren_is_still_a_call(self, gap):
         regex = validate(f'name.matches{gap}("^w")')
         iteration = validate(f"[1, 2].map{gap}(x, x)")
@@ -72,6 +72,14 @@ class TestWhitespaceBeforeTheParen:
         assert "matches()" in regex[0]
         assert len(iteration) == 1, iteration
         assert "map()" in iteration[0]
+
+    def test_a_vertical_tab_is_refused_whole_with_no_span(self):
+        from scalo.expression import scan_profile
+
+        found = scan_profile('name.matches\v("^w")')
+        assert len(found) == 1
+        assert found[0].span is None
+        assert "can't read this expression" in found[0].message
 
     def test_the_span_still_covers_only_the_name(self):
         from scalo.expression import scan_profile
@@ -129,10 +137,10 @@ class TestLexerForms:
     @pytest.mark.parametrize("name", list(RESTRICTED_CALLS))
     @pytest.mark.parametrize("form", list(LEXER_FORMS))
     def test_no_literal_or_comment_form_hides_a_restricted_call(self, form, name):
-        import cel
+        import grippo
 
         expr = _lexer_case(form, name)
-        cel.compile(expr)  # the form is valid CEL, so the call runs unless the profile refuses it
+        grippo.ValueProgram.compile(expr, allow_regex=True, fallback=True)  # valid CEL, so the call would run
         errors = validate(expr)
         assert any(f"'{name}()'" in error for error in errors), (expr, errors)
 
@@ -151,38 +159,14 @@ class TestLexerForms:
     def test_a_call_inside_a_literal_or_comment_is_not_scanned(self, expr):
         assert validate(expr) == [], expr
 
-    def test_the_scan_finds_every_restricted_function_cel_parses(self):
-        import random
-
-        import cel
-
-        from scalo.expression import ProfileConfig, scan_profile
-
-        # cel's own parser reports the functions it read, so it is the reference for the lexer.
-        pieces = ['"', "'", '"""', "'''", "r", "R", "b", "B", "br", "\\", "//", "\n", " ", "a", "==", "||", "(", ")"]
-        calls = ['x.matches("a")', 'timestamp("2024-01-01T00:00:00Z")', 'duration("1h")', 'x.matches//\n("a")']
-        shapes = ['{h} == "x" || {c}', "{h} || {c}", "{c} || {h}", "[{h}] == [] || {c}"]
-        rng = random.Random(20261021)
-        checked = 0
-        for _ in range(30000):
-            head = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 10)))
-            expr = rng.choice(shapes).format(h=head, c=rng.choice(calls))
-            try:
-                used = {"matches", "timestamp", "duration"} & set(cel.compile(expr).functions())
-            except ValueError:
-                continue
-            checked += 1
-            flagged = {d.message.split("'")[1].removesuffix("()") for d in scan_profile(expr, ProfileConfig())}
-            assert used <= flagged, expr
-        assert checked > 1000, checked
-
-    def test_rb_is_a_name_then_a_plain_string_which_cel_refuses(self):
+    def test_rb_is_a_name_then_a_string_left_open_which_is_refused_whole(self):
         from scalo.expression import scan_profile
 
-        # CEL reads `rb` as a name, so the backslash escapes the quote and the string runs on.
-        expr = 'rb"\\" == "x" || x.matches("a")'
-        assert scan_profile(expr) == []
-        assert validate(expr) != [], "a name followed by a string does not parse"
+        # CEL reads `rb` as a name, so the backslash escapes the quote and the string never closes.
+        found = scan_profile('rb"\\" == "x" || x.matches("a")')
+        assert len(found) == 1
+        assert found[0].span is None
+        assert "can't read this expression" in found[0].message
 
 
 def _covered(expr: str, span) -> str:
@@ -266,12 +250,6 @@ class TestDiagnose:
         assert len(found) == 1
         assert found[0].span is None
 
-    def test_every_parser_error_is_reported(self):
-        from scalo.expression import diagnose
-
-        expr = "x == 'unterminated"
-        assert len(diagnose(expr)) == 2
-
     def test_a_syntax_error_on_a_later_line_counts_the_lines_before_it(self):
         from scalo.expression import diagnose
 
@@ -279,39 +257,6 @@ class TestDiagnose:
         found = diagnose(expr)
         assert found[0].span is not None
         assert found[0].span.start == len(expr.encode())
-
-
-class TestSpanAt:
-    """Parser positions are line and column from 1, columns in characters."""
-
-    def test_a_position_on_the_first_line_maps_to_its_byte(self):
-        from scalo.expression.diagnostic import Span, span_at
-
-        assert span_at("abc def", 1, 5) == Span(4, 5)
-
-    def test_a_position_on_a_later_line_counts_the_lines_before_it(self):
-        from scalo.expression.diagnostic import Span, span_at
-
-        assert span_at("a ==\n  b &&", 2, 3) == Span(7, 8)
-
-    def test_a_column_counts_characters_not_bytes(self):
-        from scalo.expression.diagnostic import Span, span_at
-
-        expr = 'x == "é" &&'
-        span = span_at(expr, 1, 10)
-        assert span == Span(10, 11)
-        assert _covered(expr, span) == "&"
-
-    def test_a_position_past_the_line_points_at_its_end(self):
-        from scalo.expression.diagnostic import Span, span_at
-
-        assert span_at("ab", 1, 9) == Span(2, 2)
-
-    def test_an_unset_position_has_no_span(self):
-        from scalo.expression.diagnostic import span_at
-
-        assert span_at("ab", 0, 0) is None
-        assert span_at("ab", 3, 1) is None
 
 
 class TestSpanOffsets:
@@ -343,6 +288,13 @@ class TestSpanOffsets:
         span = diagnose(expr)[0].span
         assert span is not None
         assert span.char_offsets(expr) == span.utf16_offsets(expr) == (span.start, span.end) == (12, 13)
+
+    def test_char_offsets_round_trip_through_from_char_offsets(self):
+        from scalo.expression import Span
+
+        span = Span.from_char_offsets(self.EXPR, 22, 25)
+        assert span == Span(27, 30)
+        assert span.char_offsets(self.EXPR) == (22, 25)
 
     @pytest.mark.parametrize(("start", "end"), [(11, 12), (0, 999), (5, 3)])
     def test_a_span_inside_a_character_or_outside_the_text_is_refused(self, start, end):
@@ -414,3 +366,13 @@ class TestProfileConfig:
         assert result.returncode == 0, result.stderr
         # The early default is not kept, and once the cascade supplied a profile it is.
         assert result.stdout.split() == ["False", "True", "True"], result.stdout
+
+
+def test_an_unreadable_expression_names_its_byte_offsets_as_scalo_rs_does():
+    from scalo.expression import scan_profile
+
+    # grippo reports characters 17..21. The two-byte é before them makes them bytes 18..22.
+    found = scan_profile('x == "é" || y == "abc\ny"')
+    assert found[0].message == (
+        "The expression profile can't read this expression: a line break inside a one-line string literal at bytes 18..22"
+    )
