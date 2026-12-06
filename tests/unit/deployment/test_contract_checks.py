@@ -313,10 +313,42 @@ LOAD = memory_profile_json()["load"]
         ({"load": LOAD | {"records_per_second": 0}}, "memory.load.records_per_second"),
         ({"load": LOAD | {"record_bytes": 0}}, "memory.load.record_bytes"),
         ({"load": LOAD | {"sources": 0}}, "memory.load.sources"),
+        ({"sustained_records_per_second": 0}, "memory.sustained_records_per_second"),
+        ({"process_rss_bytes": 0}, "memory.process_rss_bytes"),
     ],
 )
 def test_a_memory_profile_no_bench_writes_is_refused(changes: dict[str, Any], field: str) -> None:
     assert _refused_field(lambda: _with_memory(**changes)) == field
+
+
+def test_a_profile_older_than_the_sustained_rate_reads_and_writes_back_without_it() -> None:
+    older = {
+        key: value
+        for key, value in memory_profile_json().items()
+        if key not in {"sustained_records_per_second", "process_rss_bytes"}
+    }
+    profile = _contract(memory=older).memory
+    assert profile is not None
+    assert profile.sustained_records_per_second is None
+    assert profile.process_rss_bytes is None
+    assert json.loads(profile.model_dump_json()) == older
+
+
+@pytest.mark.parametrize(
+    ("max_bytes", "limit"),
+    [
+        pytest.param(64 << 20, 80 << 20, id="scalo-rs-test-profile"),
+        pytest.param(100 << 20, 131_072_000, id="scalo-rs-compose-profile"),
+        pytest.param(1, 2, id="rounds-up"),
+        # max * 25 passes u64 here, and scalo-rs saturates the product before dividing.
+        pytest.param(10**18, 10**18 + 184_467_440_737_095_517, id="u64-product-saturates"),
+        pytest.param(2**64 - 1, 2**64 - 1, id="u64-sum-saturates"),
+    ],
+)
+def test_the_memory_limit_is_max_bytes_plus_a_quarter_as_scalo_rs_works_it(max_bytes: int, limit: int) -> None:
+    profile = _with_memory(min_bytes=1, avg_bytes=1, max_bytes=max_bytes).memory
+    assert profile is not None
+    assert profile.limit_bytes() == limit
 
 
 def test_a_memory_refusal_reads_as_scalo_rs_writes_it() -> None:

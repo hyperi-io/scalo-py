@@ -533,16 +533,19 @@ def generate_compose_fragment(contract: DeploymentContract) -> str:
 
     # Compose is a supported production target for small environments, and an
     # unlimited service on a single box is how one container takes the host
-    # down.
+    # down. A memory profile sizes memory as the scalo-service chart does.
+    limit, reservation = "1G", "256M"
+    if contract.memory is not None:
+        limit, reservation = f"{contract.memory.limit_bytes()}b", f"{contract.memory.avg_bytes}b"
     parts.append(
         "    deploy:\n"
         "      resources:\n"
         "        limits:\n"
         '          cpus: "2"\n'
-        "          memory: 1G\n"
+        f"          memory: {limit}\n"
         "        reservations:\n"
         '          cpus: "0.25"\n'
-        "          memory: 256M\n"
+        f"          memory: {reservation}\n"
     )
 
     if contract.entrypoint_args:

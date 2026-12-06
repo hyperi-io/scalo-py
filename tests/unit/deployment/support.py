@@ -61,8 +61,10 @@ def memory_profile_json() -> dict[str, Any]:
         "avg_bytes": 48 << 20,
         "max_bytes": 64 << 20,
         "load": {"records_per_second": 5000, "record_bytes": 1024, "sources": 1},
+        "sustained_records_per_second": 4990,
         "warmup_seconds": 30,
         "window_seconds": 120,
         "samples": 120,
         "reading": "cgroup-v2",
+        "process_rss_bytes": 44 << 20,
     }

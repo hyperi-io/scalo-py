@@ -230,6 +230,9 @@ DIAL = "config_schema.$defs.SourceSection.properties.batch_size.x-scalo-dial"
         pytest.param(_with(_fixture(), "native_deps.distro", "plucky"), id="distro unknown"),
         pytest.param(_with(_fixture(), "memory", memory_profile_json() | {"min_bytes": 0}), id="memory figure zero"),
         pytest.param(
+            _with(_fixture(), "memory", memory_profile_json() | {"process_rss_bytes": 0}), id="memory process rss zero"
+        ),
+        pytest.param(
             _with(_fixture(), "memory", memory_profile_json() | {"reading": "rss"}), id="memory reading unknown"
         ),
         pytest.param(_with(_fixture(), "memory", _without(memory_profile_json(), "load")), id="memory load missing"),
