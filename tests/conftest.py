@@ -70,6 +70,25 @@ def _fresh_dotenv_layer(monkeypatch):
     monkeypatch.setattr(config_module, "_DOTENV", config_module._DotenvLayer())
 
 
+@pytest.fixture(autouse=True)
+def _restore_otel_meter_provider():
+    """Put OTel's global MeterProvider back as a test found it.
+
+    A provider a test installs and shuts down would otherwise answer every later meter lookup,
+    FastAPI's on each request included, with a warning that log_cli prints by swapping sys.stdout,
+    which closes a CliRunner's captured output.
+    """
+    try:
+        from opentelemetry.metrics import _internal as otel_metrics
+    except ImportError:
+        yield
+        return
+    provider, done = otel_metrics._METER_PROVIDER, otel_metrics._METER_PROVIDER_SET_ONCE._done
+    yield
+    otel_metrics._METER_PROVIDER = provider
+    otel_metrics._METER_PROVIDER_SET_ONCE._done = done
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _drop_logger_sinks_at_session_end():
     """Remove every loguru sink once the session ends.

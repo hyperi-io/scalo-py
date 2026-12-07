@@ -237,20 +237,26 @@ def test_docker_probe_is_as_patient_under_the_full_tier_without_ci(
 
 @_POSIX_ONLY
 @pytest.mark.parametrize(
-    ("plan", "reason_part"),
+    ("plan", "attempt_seconds", "reason_part"),
     [
-        pytest.param(["refuse", "ok"], "exited 1: Cannot connect", id="refused"),
-        pytest.param(["hang", "ok"], "did not finish within 0.3 s", id="stalled"),
+        # Long enough that a loaded host still sees the refusal rather than a timeout.
+        pytest.param(["refuse", "ok"], 10.0, "exited 1: Cannot connect", id="refused"),
+        pytest.param(["hang", "ok"], 0.3, "did not finish within 0.3 s", id="stalled"),
     ],
 )
 def test_docker_probe_asks_once_where_no_daemon_is_expected(
-    fake_docker: Callable[[list[str]], Path], monkeypatch: pytest.MonkeyPatch, plan: list[str], reason_part: str
+    fake_docker: Callable[[list[str]], Path],
+    monkeypatch: pytest.MonkeyPatch,
+    plan: list[str],
+    attempt_seconds: float,
+    reason_part: str,
 ) -> None:
     """A stopped Docker Desktop must not stall every collection, so a developer's run takes the first answer."""
     from scalo.deployment import test_support
 
     monkeypatch.delenv("CI")
     calls = fake_docker(plan)
+    monkeypatch.setattr(test_support, "_DOCKER_LOCAL_ATTEMPT_SECONDS", attempt_seconds)
 
     assert test_support.docker_available() is False
     reason = test_support.docker_unreachable_reason()
@@ -296,6 +302,8 @@ def test_docker_probe_asks_again_after_cache_clear(
 
     monkeypatch.delenv("CI")
     fake_docker(["refuse"])
+    # Nothing here hangs, and an attempt cut off by a loaded host is never counted.
+    monkeypatch.setattr(test_support, "_DOCKER_LOCAL_ATTEMPT_SECONDS", 10.0)
     assert test_support.docker_available() is False
 
     calls = fake_docker(["ok"])
