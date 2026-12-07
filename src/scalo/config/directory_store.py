@@ -42,6 +42,7 @@ Usage:
 """
 
 import copy
+import hashlib
 import os
 import tempfile
 import threading
@@ -119,8 +120,8 @@ class DirectoryConfigStore:
         self._repo: DulwichRepo | None = None
         self._is_git = self._open_git_repo()
 
-        # In-memory cache: table_name -> (data_dict, file_mtime)
-        self._cache: dict[str, tuple[dict, float]] = {}
+        # table -> (data, SHA-256 of the file's bytes). An mtime key misses a same-size rewrite inside one timestamp tick.
+        self._cache: dict[str, tuple[dict, bytes]] = {}
         self._lock = threading.RLock()
 
         # Change watchers: table_name -> list of callbacks
@@ -258,11 +259,10 @@ class DirectoryConfigStore:
         with self._write_lock(file_path):
             data = self._load_for_write(file_path) if file_path.exists() else {}
             self._set_nested(data, key, copy.deepcopy(value))
-            self._write_yaml_locked(file_path, data)
-            mtime = file_path.stat().st_mtime
+            digest = self._write_yaml_locked(file_path, data)
 
         with self._lock:
-            self._cache[table] = (data, mtime)
+            self._cache[table] = (data, digest)
 
         # Git commit
         if self._is_git:
@@ -308,11 +308,10 @@ class DirectoryConfigStore:
                 raise KeyError(f"Table '{table}' does not exist")
             data = self._load_for_write(file_path)
             self._delete_nested(data, key)
-            self._write_yaml_locked(file_path, data)
-            mtime = file_path.stat().st_mtime
+            digest = self._write_yaml_locked(file_path, data)
 
         with self._lock:
-            self._cache[table] = (data, mtime)
+            self._cache[table] = (data, digest)
 
         # Git commit
         if self._is_git:
@@ -439,26 +438,27 @@ class DirectoryConfigStore:
         for path in yaml_files:
             table = self._path_to_table(self._directory, path)
             try:
-                mtime = path.stat().st_mtime
-            except OSError:
+                raw = path.read_bytes()
+            except FileNotFoundError:
                 continue
+            except OSError as e:
+                logger.warning(f"Failed to read {path}: {e}")
+                continue
+            digest = hashlib.sha256(raw).digest()
 
             with self._lock:
                 cached = self._cache.get(table)
-                if cached is not None:
-                    _, cached_mtime = cached
-                    if mtime == cached_mtime:
-                        continue
+                if cached is not None and cached[1] == digest:
+                    continue
 
-            # File changed or new -- reload
-            data = self._load_yaml(path)
+            data = self._parse_yaml(path, raw)
             if data is None:
                 # Parse error -- keep last good version
                 continue
 
             with self._lock:
                 old_entry = self._cache.get(table)
-                self._cache[table] = (data, mtime)
+                self._cache[table] = (data, digest)
 
             # Notify watchers if data actually changed
             if old_entry is not None:
@@ -531,15 +531,15 @@ class DirectoryConfigStore:
                 return yml_path
         return path
 
-    def _load_yaml(self, path: Path) -> dict | None:
-        """Safely load a YAML file.
+    @staticmethod
+    def _parse_yaml(path: Path, raw: bytes) -> dict | None:
+        """Parse a table file's bytes, logging rather than raising.
 
         Returns:
             Parsed dict, or None on error.
         """
         try:
-            text = path.read_text(encoding="utf-8")
-            data = safe_load(text)
+            data = safe_load(raw.decode("utf-8"))
             if data is None:
                 return {}
             if not isinstance(data, dict):
@@ -551,9 +551,6 @@ class DirectoryConfigStore:
             return None
         except UnicodeDecodeError as e:
             logger.warning(f"YAML file is not UTF-8: {path}: {e}")
-            return None
-        except OSError as e:
-            logger.warning(f"Failed to read {path}: {e}")
             return None
 
     @staticmethod
@@ -598,10 +595,13 @@ class DirectoryConfigStore:
             fcntl.flock(dir_fd, fcntl.LOCK_UN)
             os.close(dir_fd)
 
-    def _write_yaml_locked(self, path: Path, data: dict) -> None:
+    def _write_yaml_locked(self, path: Path, data: dict) -> bytes:
         """Write YAML to a temporary sibling and rename it over the table.
 
         A reader, the refresh thread included, sees the old table or the new one, never a partial one.
+
+        Returns:
+            The SHA-256 of the bytes written, the table's cache key.
         """
         content = yaml.safe_dump(data, default_flow_style=False, sort_keys=True).encode("utf-8")
         owner: tuple[int, int] | None = None
@@ -636,6 +636,7 @@ class DirectoryConfigStore:
             with suppress(FileNotFoundError):
                 os.unlink(tmp_name)
             raise OSError(f"Failed to write {path}: {e}") from e
+        return hashlib.sha256(content).digest()
 
     # -- Internal: Nested Key Access ------------------------------------
 

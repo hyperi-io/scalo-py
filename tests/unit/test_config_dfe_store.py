@@ -3,7 +3,6 @@
 import os
 import stat
 import threading
-import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -43,6 +42,16 @@ def config_dir(tmp_path):
     (tmp_path / "empty.yaml").write_text("")
 
     return tmp_path
+
+
+def _rewrite_keeping_size_and_mtime(path: Path, old: str, new: str) -> None:
+    """Rewrite the file in place to the same size and inode, then put its mtime back to the nanosecond."""
+    assert len(old) == len(new)
+    before = path.stat()
+    path.write_text(path.read_text().replace(old, new))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = path.stat()
+    assert (after.st_size, after.st_ino, after.st_mtime_ns) == (before.st_size, before.st_ino, before.st_mtime_ns)
 
 
 @pytest.fixture
@@ -329,24 +338,10 @@ class TestCorruptYAML:
 class TestRefresh:
     """Test background refresh and change detection."""
 
-    def test_refresh_detects_file_change(self, store, config_dir):
+    def test_refresh_detects_a_rewrite_that_keeps_size_and_mtime(self, store, config_dir):
         assert store.get("dfe-loader", "batch_size") == 1000
 
-        # Modify file externally (simulate external change)
-        data = yaml.safe_load((config_dir / "dfe-loader.yaml").read_text())
-        data["batch_size"] = 2000
-        # Ensure mtime changes (some filesystems have 1s resolution)
-        time.sleep(0.05)
-        (config_dir / "dfe-loader.yaml").write_text(yaml.safe_dump(data))
-
-        # Force mtime bump for fast filesystems
-        path = config_dir / "dfe-loader.yaml"
-        mtime = path.stat().st_mtime + 1
-        import os
-
-        os.utime(str(path), (mtime, mtime))
-
-        # Trigger refresh
+        _rewrite_keeping_size_and_mtime(config_dir / "dfe-loader.yaml", "1000", "2000")
         store._refresh_all()
 
         assert store.get("dfe-loader", "batch_size") == 2000
@@ -377,17 +372,7 @@ class TestWatchers:
         changes = []
         store.on_change("dfe-loader", lambda table, data: changes.append((table, data)))
 
-        # Modify file externally
-        data = yaml.safe_load((config_dir / "dfe-loader.yaml").read_text())
-        data["batch_size"] = 5000
-        path = config_dir / "dfe-loader.yaml"
-        path.write_text(yaml.safe_dump(data))
-        # Bump mtime
-        mtime = path.stat().st_mtime + 1
-        import os
-
-        os.utime(str(path), (mtime, mtime))
-
+        _rewrite_keeping_size_and_mtime(config_dir / "dfe-loader.yaml", "1000", "5000")
         store._refresh_all()
 
         assert len(changes) == 1
