@@ -3,7 +3,7 @@
 # the named cases of credential_masking_parity.json and pii_test_fixtures.toml.
 
 [meta]
-version = "1.2.0"
+version = "1.3.0"
 
 [credit_card]
 card_words = ["card", "creditcard", "cc", "pan", "visa", "mastercard", "amex"]
@@ -14,6 +14,7 @@ redact = [
     "card=4111111111111111",
     "cc_number: 5555555555554444",
     "paid by visa 4111111111111111",
+    "[CREDIT_CARD_REDACTED] and 5555555555554444",
 ]
 unchanged = [
     "4111111111111111",
@@ -25,7 +26,6 @@ unchanged = [
     "access 4111111111111111",
     "company 4111111111111111",
     "4111-1111 1111-1111",
-    "[CREDIT_CARD_REDACTED] and 5555555555554444",
     "[CREDIT_CARD_0123456789abcdef0123456789abcdef] and 5555555555554444",
 ]
 # 1,000 consecutive epoch milliseconds from this one, each alone, unchanged.
@@ -61,6 +61,8 @@ credential = [
     "client.secret.v2",
 ]
 not_credential = [
+    "details_initiator_certificate_hash",
+    "clientCertHash",
     "TokenElevationType",
     "PasswordLastSet",
     "tokens_used",
