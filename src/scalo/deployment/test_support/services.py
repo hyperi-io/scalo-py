@@ -29,8 +29,8 @@ from scalo.deployment.test_support.images import mirror_image
 from scalo.deployment.test_support.shared_service import HttpReady, LogReady, ServiceSpec, SharedContainer
 
 # renovate: datasource=docker depName=clickhouse/clickhouse-server
-CLICKHOUSE_TAG = "26.3.71.3"
-CLICKHOUSE_DIGEST = "sha256:232a7ff4126e858736e54ad25541decda3afe68e28ea45853bd5d1b6248ce6dc"
+CLICKHOUSE_TAG = "26.3.76.2"
+CLICKHOUSE_DIGEST = "sha256:91acb754af1a42f34b92e42dc1f3d286a3165330dd7f177c67aca59f38562c4e"
 CLICKHOUSE_IMAGE = f"clickhouse/clickhouse-server:{CLICKHOUSE_TAG}@{CLICKHOUSE_DIGEST}"
 CLICKHOUSE_HTTP_PORT = 8123
 CLICKHOUSE_NATIVE_PORT = 9000
