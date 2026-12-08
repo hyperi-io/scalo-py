@@ -51,7 +51,13 @@ A Kafka `tls.exception` widens `ssl.curves.list`, `ssl.sigalgs.list` and the TLS
 
 scalo requires grippo 0.4.0. With `hash_redaction`, a `LOG_SCRUB_HASH_KEY` under 16 bytes raises `ValueError` when the scrubber is built, where it was used as given. Unset, the key is still 32 random bytes per scrubber. Scrubbing masks PII and credential pairs held in JSON keys, field names and keyed XML attributes, and a record where two names would mask alike is masked whole as malformed. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
 
-**Consumer adjustment** -- set `LOG_SCRUB_HASH_KEY` to 16 bytes or more. A new key changes every hashed token, so a search or join on them spans the change only by the plain value. A log search on a key name that holds an email address or a secret matches the masked name.
+The masked output changes in three places:
+
+- A quoted value keeps its quotes: `password="secret"` becomes `password="[CREDENTIAL_FIELD_REDACTED]"`, where the quotes went with the value.
+- Every value in a header name/value list is masked, `accept` included, where only a credential header's value was.
+- `scrub_value` replaces a container that `max_strings` cuts partway with one marker, `["<elided: N more items>"]` for a list and `{"<elided>": "N more entries"}` for a dict. It kept the strings read before the cap.
+
+**Consumer adjustment** -- set `LOG_SCRUB_HASH_KEY` to 16 bytes or more. A new key changes every hashed token, so a search or join on them spans the change only by the plain value. A log search on a key name that holds an email address or a secret matches the masked name. A test or parser that matched the old masked text, or read the first items of a capped list, takes the new form.
 
 ## 2.32.19 -- CEL runs on grippo, and common-expression-language is gone (BEHAVIOUR CHANGE)
 
