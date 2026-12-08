@@ -331,7 +331,7 @@ class MetricsManager:
             self._backend.start_auto_update()
 
     def stop_auto_update(self) -> None:
-        """Stop background metric updates (Prometheus only)."""
+        """Stop background metric updates. On OTel this flushes and stops the readers."""
         if self.enabled:
             self._backend.stop_auto_update()
 

@@ -236,6 +236,21 @@ def otel_backend():
 
 @pytest.mark.skipif(not _otel_available(), reason="opentelemetry not installed")
 class TestBackendComposition:
+    def test_stop_leaves_the_provider_serving_meters(self, otel_backend, caplog):
+        """A stopped backend's provider is still the process global, so lookups must stay quiet."""
+        backend = otel_backend("stopped", {"opentelemetry": {"endpoint": ""}})
+        backend.stop_auto_update()
+        backend.stop_auto_update()
+
+        with caplog.at_level("WARNING", logger="opentelemetry"):
+            meter = backend._provider.get_meter("fastapi")
+            meter.create_counter("requests").add(1)
+            backend._graceful_shutdown()
+
+        assert meter is not None
+        assert [r.getMessage() for r in caplog.records] == []
+        assert backend._provider._shutdown, "exit must still shut the provider down"
+
     def test_prometheus_scrape_survives_a_broken_otlp_endpoint(self, otel_backend):
         """Losing the push path must never cost the scrape endpoint."""
         backend = otel_backend(
