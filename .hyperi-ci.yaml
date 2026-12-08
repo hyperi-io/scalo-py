@@ -54,9 +54,6 @@ quality:
   # examples/ has its own tests/ -- exclude from quality scans
   exclude_paths:
     - examples/
-  # Seeded verbatim from python-stdnum's id descriptions: native-script data, not prose.
-  charset_exclude:
-    - src/scalo/data/national_ids.toml
   # Each ships a generic or full-text licence classifier the checker cannot map.
   dep_licenses:
     overrides:
