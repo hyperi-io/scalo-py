@@ -983,15 +983,20 @@ def _tls_client(bootstrap: str, tls: dict) -> dict:
 class TestKafkaTls:
     """A client reaches a broker on a private CA through the tls section and its TLS floor, each in its own process."""
 
-    @pytest.mark.parametrize("profile", ["standard", "cnsa2"])
-    def test_a_message_round_trips_over_tls(self, tls_broker, profile):
+    @pytest.mark.parametrize(
+        "exception",
+        [None, {"name": "x25519", "reason": "an X25519 peer", "groups": "x25519", "signatures": "public_pki"}],
+        ids=["cnsa2", "cnsa2-with-an-exception"],
+    )
+    def test_a_message_round_trips_over_tls(self, tls_broker, exception):
         bootstrap, ca_file = tls_broker
-        seen = _tls_client(bootstrap, {"profile": profile, "trust": "bundle", "ca_paths": ca_file})
-        assert seen == {"undelivered": 0, "listed": True, "value": {"profile": profile}}
+        tls = {"profile": "cnsa2", "trust": "bundle", "ca_paths": ca_file}
+        seen = _tls_client(bootstrap, tls if exception is None else {**tls, "exception": exception})
+        assert seen == {"undelivered": 0, "listed": True, "value": {"profile": "cnsa2"}}
 
     @pytest.mark.parametrize(
         "tls",
-        [{"profile": "standard"}, {"profile": "cnsa2-strict", "trust": "bundle", "ca_paths": "<ca>"}],
+        [{"profile": "cnsa2"}, {"profile": "cnsa2-strict", "trust": "bundle", "ca_paths": "<ca>"}],
         ids=["no-private-ca", "cnsa2-strict-on-a-p384-broker"],
     )
     def test_a_broker_the_profile_cant_verify_or_agree_with_is_refused(self, tls_broker, tls):

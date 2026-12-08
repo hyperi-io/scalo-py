@@ -2,19 +2,70 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
-## Next release -- grippo 0.4.0, a 16-byte hash key, and names are scrubbed (BEHAVIOUR CHANGE)
+## Next release -- `cnsa2` is the default TLS profile, and a peer that can't do it gets a TLS exception (BEHAVIOUR and API CHANGE)
+
+scalo has three TLS profiles, `cnsa2` (the default), `cnsa2-strict` and the client-only `public-web`, as scalo-rs has. `standard`, `strong`, `commercial`, `prod`, `devtest` and `highsec` raise `ValueError`:
+
+```text
+TLS profile `standard` is retired: name cnsa2, and give a peer that can't do cnsa2 a TLS exception on its connection
+```
+
+A client or listener that named no profile now runs `cnsa2`: TLS 1.3, AES-256-GCM, ML-KEM-1024 then SecP384r1MLKEM1024 then P-384, and ECDSA P-384 or ML-DSA-87 certificates. That covers `HttpClient`, `AsyncHttpClient`, the version check, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport and Kafka. `tls.profiles.<name>.allow_tls12: true` raises too. TLS 1.2 is per connection, through `versions: tls12` in its exception. See [api/crypto.md](api/crypto.md#exceptions).
+
+**Consumer adjustment** -- name `cnsa2` or no profile, then give each connection whose peer needs more an exception:
+
+| Peer | Exception |
+| --- | --- |
+| any public site, from a client | `profile: public-web` in place of an exception |
+| public CA chain on RSA or P-256 | `signatures: public_pki` |
+| TLS 1.2 only (was `allow_tls12`, or `commercial`) | `versions: tls12` |
+| X25519 or P-256 key exchange only | `groups: x25519` or `groups: secp256r1` |
+| AES-128-GCM only | `ciphers: TLS_AES_128_GCM_SHA256` |
+
+```yaml
+version_check:
+  tls:
+    exception:
+      name: releases
+      reason: the releases endpoint has a public CA chain on P-256
+      signatures: public_pki
+```
+
+In code, `ssl_context(exception=...)`, `server_ssl_context(exception=...)` and `HttpClient(tls_exception=...)` take a `TlsException`. `HttpClient.from_cascade()` reads `http_client.tls.profile` and `http_client.tls.exception`. `OpenBaoConfig` and `KubernetesConfig` take `tls_exception`, read from `tls.exception` in their `secrets` section. A Kubernetes API server on k3s's P-256 chain or a managed cluster's RSA one needs it. The Python API moves with it:
+
+| Was | Now |
+| --- | --- |
+| `CryptoProfile.STANDARD`, `CryptoProfile.wider()`, `CryptoProfile.has_tls12()` | `CryptoProfile.DEFAULT`, `CryptoProfile.takes_exceptions()` |
+| `TlsProfiles`, `ProfileOptions`, `PqcMode` | none: an exception goes on the connection |
+| `CryptoProfile.openssl_lists(allow_tls12)`, `OpenSslLists.apply_groups_and_sigalgs` | `CryptoProfile.openssl_lists()`, which always sets groups and signatures |
+| `config_text(profile, allow_tls12)`, `Floor(profile, allow_tls12)` | `config_text(profile)`, `Floor(profile, tls12)`, `tls12` the exception's name or None |
+| the parity fixture, in the tests | `scalo/crypto/data/crypto_profiles_parity.json`, shipped beside IANA's three TLS registries |
+
+## Next release -- A Kafka connection takes a TLS exception, and owns its TLS lists (BEHAVIOUR CHANGE)
+
+A Kafka `tls.exception` widens `ssl.curves.list`, `ssl.sigalgs.list` and the TLS 1.2 suites in `ssl.cipher.suites`. A TLS 1.3 suite in it raises, because librdkafka takes those only from the `OPENSSL_CONF` floor file. A config or a client's defaults that set `ssl.cipher.suites`, `ssl.curves.list` or `ssl.sigalgs.list` raise `ValueError` naming the exception axis to use. `versions: tls12` builds with `OPENSSL_CONF` unset or naming an operator's file, and raises under a floor file scalo writes. See [transport/kafka.md](transport/kafka.md#tls).
+
+**Consumer adjustment** -- move a raw TLS list into `tls.exception`. A broker with TLS 1.2 alone moves to TLS 1.3, or takes `versions: tls12` with the floor off: `openssl_conf: ""` in the deployment contract.
+
+## 2.32.19 -- grippo 0.4.0, a 16-byte hash key, and names are scrubbed (BEHAVIOUR CHANGE)
 
 scalo requires grippo 0.4.0. With `hash_redaction`, a `LOG_SCRUB_HASH_KEY` under 16 bytes raises `ValueError` when the scrubber is built, where it was used as given. Unset, the key is still 32 random bytes per scrubber. Scrubbing masks PII and credential pairs held in JSON keys, field names and keyed XML attributes, and a record where two names would mask alike is masked whole as malformed. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
 
-**Consumer adjustment** -- set `LOG_SCRUB_HASH_KEY` to 16 bytes or more. A new key changes every hashed token, so a search or join on them spans the change only by the plain value. A log search on a key name that holds an email address or a secret matches the masked name.
+The masked output changes in three places:
 
-## Next release -- CEL runs on grippo, and common-expression-language is gone (BEHAVIOUR CHANGE)
+- A quoted value keeps its quotes: `password="secret"` becomes `password="[CREDENTIAL_FIELD_REDACTED]"`, where the quotes went with the value.
+- Every value in a header name/value list is masked, `accept` included, where only a credential header's value was.
+- `scrub_value` replaces a container that `max_strings` cuts partway with one marker, `["<elided: N more items>"]` for a list and `{"<elided>": "N more entries"}` for a dict. It kept the strings read before the cap.
+
+**Consumer adjustment** -- set `LOG_SCRUB_HASH_KEY` to 16 bytes or more. A new key changes every hashed token, so a search or join on them spans the change only by the plain value. A log search on a key name that holds an email address or a secret matches the masked name. A test or parser that matched the old masked text, or read the first items of a capped list, takes the new form.
+
+## 2.32.19 -- CEL runs on grippo, and common-expression-language is gone (BEHAVIOUR CHANGE)
 
 `scalo.expression` and `scalo.rules` run on grippo, its own checks where they cover an expression and cel-rust 0.16.1 elsewhere, so both are in the base install and need no Rust toolchain on any platform. The `expression` extra is empty. `Program.execute` takes a mapping, which reaches CEL as JSON: a `datetime` is an RFC 3339 string in UTC for `timestamp()`, a `timedelta` is `<n>s` for `duration()`, and a `Decimal`, UUID or IP address is its string. `bytes` raise `TypeError`, and NaN or an infinity raises `ValueError`. An evaluation error is a `ValueError` naming cel's error, such as `missing_root`, where it was a `RuntimeError` or `TypeError`. An ordering with NaN is `false`, and `has(name)` on a bare name evaluates. A syntax error is one diagnostic, cel's first parse error, where the CEL library reported each. Text cel's lexer can't read, a vertical tab for one, is refused whole, as scalo-rs refuses it. `scalo._grippo` is gone, and a grippo panic is `grippo.PanicError`, an `Exception`. See [api/expression.md](api/expression.md).
 
 **Consumer adjustment** -- pass a mapping to `program.execute`, not a `cel.Context`, and compare a timestamp with `timestamp(field)`. Catch `ValueError` or `EVALUATION_ERRORS`, not `RuntimeError`. Pass bytes as a string. Drop `common-expression-language` from an image or lock that named it.
 
-## Next release -- A memory profile sizes the compose fragment (BEHAVIOUR CHANGE)
+## 2.32.19 -- A memory profile sizes the compose fragment (BEHAVIOUR CHANGE)
 
 A contract with a `memory` block limits the compose service to `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent, and reserves `avg_bytes`, where it was 1G and 256M. A contract with none renders as before. `MemoryProfile` reads scalo-rs 2.14.70's optional `sustained_records_per_second` and `process_rss_bytes`, and an older profile still reads. See [deployment/contract.md](deployment/contract.md).
 

@@ -26,6 +26,7 @@ from common.fake_kube_api import running_fake_kube_api
 from common.fake_secrets import opaque_secret
 from common.kube_cluster import ClusterUnavailable, KubeCluster, Namespace, existing_cluster, shared_k3s
 
+from scalo.crypto import TlsException
 from scalo.deployment.test_support.pytest_plugin import suite_for, unavailable
 from scalo.secrets import KubernetesConfig, KubernetesProvider, ProviderError, SecretAlreadyExistsError
 from scalo.secrets.providers import kubernetes as kubernetes_module
@@ -82,6 +83,8 @@ def make_provider(
             "api_server": cluster.api,
             "token_path": str(token_file),
             "ca_cert": str(cluster.ca_file),
+            # k3s serves a P-256 chain, and a managed cluster often an RSA one.
+            "tls_exception": TlsException("kube-api", "the API server's chain is not P-384", signatures="public_pki"),
         }
         settings.update(overrides)
         provider = KubernetesProvider(KubernetesConfig(**settings))

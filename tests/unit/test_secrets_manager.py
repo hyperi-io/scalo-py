@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from scalo.crypto import TlsException
 from scalo.secrets.exceptions import (
     ProviderError,
     ProviderNotConfiguredError,
@@ -689,6 +690,13 @@ OPENBAO_CONFIG_CASES = [
         },
     ),
     ("home token file", {}, {}, {".vault-token": " file-token\n"}, {"auth_method": "token", "token": "file-token"}),
+    (
+        "tls exception",
+        {"tls": {"exception": {"name": "bao", "reason": "a public CA chain", "signatures": "public_pki"}}},
+        {},
+        {},
+        {"tls_exception": TlsException("bao", "a public CA chain", signatures="public_pki")},
+    ),
     (
         "named token file beats home",
         {},

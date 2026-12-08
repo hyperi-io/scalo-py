@@ -23,15 +23,18 @@ import time
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Literal
 
 import grippo
 
 # A name whose last words spell one of these is a credential.
 SENSITIVE_FIELDS: frozenset[str] = grippo.SENSITIVE_FIELDS
 
+# grippo's layer names.
+type ScrubLayer = Literal["secret", "field", "text", "pii"]
+
 # The layers that read a value by the name it sits under, in a structure or in text.
-_CREDENTIAL_LAYERS = ("field", "text")
+_CREDENTIAL_LAYERS: tuple[ScrubLayer, ...] = ("field", "text")
 
 
 def is_credential_name(name: str, parent: str = "", *, extra: Iterable[str] = ()) -> bool:
@@ -91,7 +94,7 @@ def credential_terms(extra: Iterable[str] = ()) -> frozenset[str]:
 
 
 @functools.lru_cache(maxsize=16)
-def credential_scrubber(terms: frozenset[str], layers: tuple[str, ...] = _CREDENTIAL_LAYERS) -> grippo.Scrubber:
+def credential_scrubber(terms: frozenset[str], layers: tuple[ScrubLayer, ...] = _CREDENTIAL_LAYERS) -> grippo.Scrubber:
     """Return a grippo scrubber that masks the value under every name ``terms`` make a credential.
 
     Args:

@@ -12,7 +12,7 @@ release:
 # against offline, and the rules corpus both implementations are tested on.
 vendor:
   - source: hyperi-io/scalo-rs
-    ref: 4989a3a9132b2dcd850f44f39ebd25e999ce9da2
+    ref: dbc034c785e7d1b3f7af8e51d2cefc3f47a3755c
     files:
       charts/scalo-service/schema/deployment-contract.v4.schema.json: src/scalo/deployment/data/contract.schema.json
       tests/fixtures/rules_corpus.json: tests/fixtures/rules_corpus.json
@@ -22,7 +22,10 @@ vendor:
       tests/fixtures/env_typing_parity.json: tests/fixtures/env_typing_parity.json
       tests/fixtures/json_log_line_parity.json: tests/fixtures/json_log_line_parity.json
       tests/fixtures/secrets_stale_parity.json: tests/fixtures/secrets_stale_parity.json
-      tests/fixtures/crypto_profiles_parity.json: tests/fixtures/crypto_profiles_parity.json
+      tests/fixtures/crypto_profiles_parity.json: src/scalo/crypto/data/crypto_profiles_parity.json
+      src/crypto/iana/tls-parameters-4.csv: src/scalo/crypto/data/tls-parameters-4.csv
+      src/crypto/iana/tls-parameters-8.csv: src/scalo/crypto/data/tls-parameters-8.csv
+      src/crypto/iana/tls-signaturescheme.csv: src/scalo/crypto/data/tls-signaturescheme.csv
       tests/fixtures/probe_bodies_parity.json: tests/fixtures/probe_bodies_parity.json
 
 test:
@@ -51,9 +54,6 @@ quality:
   # examples/ has its own tests/ -- exclude from quality scans
   exclude_paths:
     - examples/
-  # Seeded verbatim from python-stdnum's id descriptions: native-script data, not prose.
-  charset_exclude:
-    - src/scalo/data/national_ids.toml
   # Each ships a generic or full-text licence classifier the checker cannot map.
   dep_licenses:
     overrides:

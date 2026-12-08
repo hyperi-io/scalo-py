@@ -35,7 +35,7 @@ flowchart LR
 
 *Figure 1. L4 Detail -- scalo-py module tiers.* Up: [L1 Context -- scalo-py](README.md#what-scalo-py-talks-to).
 
-An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The table has every edge, counting imports at module level and inside a function. Private helpers (`_env_compat`, `_yaml`, `_openapi`, `otel_backoff`, `otel_tracing`) are left out.
+An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The table has every edge, counting imports at module level and inside a function. Private helpers (`_env_compat`, `_yaml`, `_openapi`, `_retry_after`, `otel_backoff`, `otel_tracing`) are left out.
 
 | Module | Imports from scalo |
 |---|---|
@@ -69,7 +69,7 @@ Each module under `src/scalo/` and what you import from it:
 | `cli` | `ServiceApp`, `CommonArgs`, `VersionInfo`, re-exported Typer types, and `cli.openapi`, a CLI built from a spec (the `cli` extra) |
 | `concurrency` | `run_blocking`, `make_async`, `Bulkhead`, `gather_with_timeouts` |
 | `config` | `settings`, `get_config`, `get_environment`, `get_app_name`, `init_config_directory`, `ConfigReloader`, `DirectoryConfigStore` |
-| `crypto` | `CryptoProfile`, `ssl_context`, `TlsProfiles`: the TLS profiles the HTTP client and secrets providers share |
+| `crypto` | `CryptoProfile`, `TlsException`, `ssl_context`, `server_ssl_context`: the TLS profiles and per-connection exceptions every scalo TLS client and listener shares |
 | `ddl` | `EngineResolver`, `parse_engine`: ClickHouse table-engine selection |
 | `deployment` | `DeploymentContract`, `generate_*`, `ContractIdentity`, `test_support` |
 | `expression` | `evaluate`, `evaluate_condition`, `validate`, `compile_expression` |

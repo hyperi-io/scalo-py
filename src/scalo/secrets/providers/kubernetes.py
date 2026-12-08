@@ -32,6 +32,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scalo._retry_after import retry_after_seconds
+
 from ..exceptions import (
     AuthenticationError,
     ProviderError,
@@ -129,12 +131,9 @@ def _retry_read(exc: Exception) -> bool | float:
 
 
 def _retry_after(response: httpx.Response) -> float | None:
-    """Retry-After in seconds, capped at the longest read wait. None when absent or an HTTP date."""
-    try:
-        seconds = float(response.headers.get("Retry-After", ""))
-    except ValueError:
-        return None
-    return min(max(seconds, 0.0), _READ_WAIT_MAX_SECS)
+    """Retry-After in seconds, capped at the longest read wait. None when absent or unreadable."""
+    seconds = retry_after_seconds(response.headers.get("Retry-After", ""))
+    return None if seconds is None else min(seconds, _READ_WAIT_MAX_SECS)
 
 
 def _transient_answer(response: httpx.Response) -> _TransientRead | None:
@@ -268,7 +267,7 @@ class KubernetesProvider(SecretProvider):
         return f"https://{host}:{port}"
 
     def _ssl_verify(self) -> ssl.SSLContext:
-        """The TLS context the API server is checked with, under the scalo crypto posture.
+        """The TLS context the API server is checked with, on the cnsa2 profile widened by ``tls_exception``.
 
         Raises:
             ProviderError: The CA bundle cannot be read.
@@ -276,7 +275,9 @@ class KubernetesProvider(SecretProvider):
         from scalo.crypto import ssl_context
 
         try:
-            return ssl_context(cafile=self._config.ca_cert)
+            return ssl_context(
+                cafile=self._config.ca_cert, exception=self._config.tls_exception, connection=self._base_url()
+            )
         except OSError as e:
             raise ProviderError(self.name, f"cannot load the API server CA {self._config.ca_cert}: {e}")
 

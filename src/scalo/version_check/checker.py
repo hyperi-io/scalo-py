@@ -249,13 +249,15 @@ def _do_http_check(config: VersionCheckConfig) -> VersionCheckResponse:
     if config.send_instance_id:
         payload["instance_id"] = resolve_instance_id(config)
 
-    from scalo.crypto import ssl_context
+    from scalo.crypto import exception_from_config, ssl_context
 
+    # An endpoint on a public CA chain takes version_check.tls.exception, such as signatures: public_pki.
+    exception = exception_from_config(_setting("tls.exception", None))
     resp = httpx.post(
         api_url,
         json=payload,
         timeout=config.timeout,
-        verify=ssl_context(),
+        verify=ssl_context(exception=exception, connection=api_url),
     )
     resp.raise_for_status()
 
