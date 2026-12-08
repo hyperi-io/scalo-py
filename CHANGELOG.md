@@ -3,6 +3,21 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.19](https://github.com/hyperi-io/scalo-py/compare/v2.32.18...v2.32.19) (2026-12-08)
+
+### Bug Fixes
+
+* **ci:** run windows-import on the org runner map ([f29c1fb](https://github.com/hyperi-io/scalo-py/commit/f29c1fbf2cd9b786fd5a6f8e122e7a477bfe261c))
+* **config:** reload a table rewritten within one mtime tick ([#271](https://github.com/hyperi-io/scalo-py/issues/271)) ([b8d99c9](https://github.com/hyperi-io/scalo-py/commit/b8d99c900bcb3d64067486dac6f0758d76adf2c8))
+* **deployment:** size compose memory from the memory profile ([94b859c](https://github.com/hyperi-io/scalo-py/commit/94b859c100995d22eb3934bf1379796651326220))
+* **deps:** pin the scalo-rs files to v2.14.72 ([f5e4fef](https://github.com/hyperi-io/scalo-py/commit/f5e4fef9d16ff7354729624b538e44af31f2a5bd))
+* **deps:** raise filelock to 4.3.0 for 30 CVEs ([4a94c24](https://github.com/hyperi-io/scalo-py/commit/4a94c244f58c56b8f554529187a112ad0117ca31))
+* **deps:** update clickhouse/clickhouse-server Docker tag to v26.3.76.2 ([34daadc](https://github.com/hyperi-io/scalo-py/commit/34daadc76d561fb2ecb59631b6e4a1f3ea580ef2))
+* **deps:** update github-actions ([bab64d0](https://github.com/hyperi-io/scalo-py/commit/bab64d0c2560fd4161936e69c767ce38569264ac))
+* **expression:** run CEL on grippo 0.4.0 ([03104a2](https://github.com/hyperi-io/scalo-py/commit/03104a2a2c329168aba7829f8317c1b12ab738fa)), closes [#259](https://github.com/hyperi-io/scalo-py/issues/259)
+* **metrics:** keep the OTel provider up on stop_auto_update ([5b2ef82](https://github.com/hyperi-io/scalo-py/commit/5b2ef82683fcafd6091d0e306ae1540fa5a82952)), closes [#270](https://github.com/hyperi-io/scalo-py/issues/270)
+* **tests:** reload changed settings before the next test ([8582a05](https://github.com/hyperi-io/scalo-py/commit/8582a0562b5a73b314e5880a3afab15e417fc926))
+
 ## [2.32.18](https://github.com/hyperi-io/scalo-py/compare/v2.32.17...v2.32.18) (2026-12-04)
 
 ### Bug Fixes
