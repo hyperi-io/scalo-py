@@ -46,7 +46,9 @@ class TestKafkaClientIntegration:
         with KafkaClient(kafka_config) as client:
             listed = {t.name: t for t in client.list_topics()}
             assert listed[topic].partition_count == 3
-            assert set(listed) <= {t.name for t in client.list_topics(include_internal=True)}
+            # Other tests drop their topics on the shared broker between calls.
+            assert topic in {t.name for t in client.list_topics(include_internal=True)}
+            assert not any(t.is_internal for t in listed.values())
 
             metadata = client.describe_topic(topic)
             assert metadata.name == topic
