@@ -181,6 +181,14 @@ def _run(tmp_path: Path, *args: str, openssl_conf: str | None = None) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
+def _operator_file(tmp_path: Path, mode: int = 0o600) -> Path:
+    """An OpenSSL config of the operator's, closed to group and others unless ``mode`` opens it."""
+    path = tmp_path / "openssl.cnf"
+    path.write_text("# the operator's file\n", encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
 @pytest.mark.parametrize("profile", ["cnsa2", "cnsa2-strict"])
 def test_the_first_tls_client_sets_the_floor_and_python_tls_is_untouched(tmp_path, profile):
     """The self-test passes, the variable is gone again, and Python's own TLS still reaches an RSA server."""
@@ -207,8 +215,6 @@ ONE_FLOOR_CASES = [
     ("cnsa2", ["cnsa2-strict"], False, ["built"], "this client on cnsa2-strict keeps the first Kafka client's cnsa2"),
     ("cnsa2-strict", ["cnsa2"], False, ["built"], "this client on cnsa2 keeps the first Kafka client's cnsa2-strict"),
     ("cnsa2", ["cnsa2+tls12"], False, [TLS12_REFUSED], None),
-    ("cnsa2+tls12", ["cnsa2"], False, ["needs a higher TLS version floor"], None),
-    ("cnsa2+tls12", ["cnsa2+tls12"], False, ["built"], None),
     ("cnsa2+tls12", ["cnsa2"], True, ["built"], f"this client on cnsa2 keeps the first Kafka client's {OLD_API_FLOOR}"),
     ("cnsa2", ["cnsa2+tls12"], True, ["built"], f"this client on {OLD_API_FLOOR} keeps the first Kafka client's cnsa2"),
 ]
@@ -221,18 +227,13 @@ ONE_FLOOR_CASES = [
         "strict-later",
         "cnsa2-later",
         "tls12-under-written",
-        "tls13-after-tls12",
-        "tls12-twice",
         "operator-tls13-after-tls12",
         "operator-tls12-later",
     ],
 )
 def test_one_floor_per_process(tmp_path, first, later, operator, outcomes, warning):
     """A later client needing more is refused where scalo holds the floor, and only warned under an operator's file."""
-    openssl_conf = None
-    if operator:
-        openssl_conf = str(tmp_path / "openssl.cnf")
-        Path(openssl_conf).write_text("# the operator's file\n", encoding="utf-8")
+    openssl_conf = str(_operator_file(tmp_path)) if operator else None
     seen = _run(tmp_path, "floored", first, *later, openssl_conf=openssl_conf)
     assert seen["first"] == "built"
     for got, expected in zip(seen["later"], outcomes, strict=True):
@@ -243,36 +244,36 @@ def test_one_floor_per_process(tmp_path, first, later, operator, outcomes, warni
     )
 
 
-# OPENSSL_CONF: unset, an operator's file, or a path scalo writes, then what the TLS 1.2 client gets and logs
+_ADMISSION = _PARITY["kafka_floor_admission"]
+
+
 @pytest.mark.parametrize(
-    ("conf", "first", "log"),
-    [
-        (
-            None,
-            "built",
-            "WARNING kafka: OPENSSL_CONF is unset and TLS exception `old-api` enables TLS 1.2, so librdkafka's "
-            "OpenSSL also takes OpenSSL's TLS 1.3 suites "
-            "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256, where the profile allows "
-            "TLS_AES_256_GCM_SHA384",
-        ),
-        (
-            "operator",
-            "built",
-            "INFO kafka: TLS exception `old-api` enables TLS 1.2, which the operator's OpenSSL config at "
-            "OPENSSL_CONF allows or refuses",
-        ),
-        ("scalo", "kafka: " + TLS12_REFUSED, None),
-    ],
-    ids=["unset", "operator", "scalo-written"],
+    "row", _ADMISSION, ids=[f"{r['floor']}-{'tls12' if r['tls12'] else 'tls13'}" for r in _ADMISSION]
 )
-def test_a_tls12_exception_runs_with_no_floor_file(tmp_path, conf, first, log):
-    operator, scalo = tmp_path / "openssl.cnf", tmp_path / "scalo-openssl.cnf"
-    operator.write_text("# the operator's file\n", encoding="utf-8")
-    openssl_conf = {"operator": str(operator), "scalo": str(scalo)}.get(conf)
-    seen = _run(tmp_path, "floored", "cnsa2+tls12", openssl_conf=openssl_conf)
-    assert seen["first"].startswith(first)
-    assert seen["log"] == ([] if log is None else [log])
-    assert not scalo.exists()
+def test_each_openssl_conf_admits_a_client_as_scalo_rs_does(tmp_path, row):
+    """scalo-rs's admission table, but unset admits a client with no TLS 1.2 exception.
+
+    There scalo writes a floor file of its own and removes it, where scalo-rs needs ``set_openssl_conf``
+    in ``main``. A file scalo can't use is a group-writable one here.
+    """
+    written = tmp_path / "scalo-openssl.cnf"
+    openssl_conf = {
+        "unset": None,
+        "written": str(written),
+        "operator": str(_operator_file(tmp_path)) if row["floor"] == "operator" else None,
+        "failed": str(_operator_file(tmp_path, 0o666)) if row["floor"] == "failed" else None,
+    }[row["floor"]]
+    seen = _run(tmp_path, "floored", "cnsa2+tls12" if row["tls12"] else "cnsa2", openssl_conf=openssl_conf)
+    refusal = None if row["floor"] == "unset" and not row["tls12"] else row["refusal"]
+    if refusal is None:
+        assert seen["first"] == "built"
+        return
+    head, _, tail = refusal.replace("<exception>", "old-api").partition("<why>")
+    assert seen["first"].startswith(head)
+    assert seen["first"].endswith(tail)
+    if tail:
+        assert "with mode 666, where it must be owned by uid" in seen["first"]
+    assert not written.exists()
 
 
 _OVERRIDE_PROBE = r'''
@@ -371,8 +372,7 @@ def test_a_cnsa2_client_on_a_strict_floor_keeps_its_own_lists(tmp_path):
 
 
 def test_an_operators_openssl_conf_is_left_alone(tmp_path):
-    operator = tmp_path / "openssl.cnf"
-    operator.write_text("# the operator's file\n", encoding="utf-8")
+    operator = _operator_file(tmp_path)
     seen = _run(tmp_path, "floored", "cnsa2", openssl_conf=str(operator))
     assert seen["first"] == "built"
     assert seen["openssl_conf"] == str(operator)
@@ -401,5 +401,5 @@ def test_a_scalo_openssl_conf_is_rewritten_for_the_first_profile(tmp_path, exist
 
 def test_an_unwritable_scalo_openssl_conf_fails_closed(tmp_path):
     seen = _run(tmp_path, "floored", "cnsa2", openssl_conf=str(tmp_path / "missing-dir" / "openssl.cnf"))
-    assert "kafka: the OpenSSL TLS floor file" in seen["first"]
-    assert "could not be written" in seen["first"]
+    assert seen["first"].startswith("kafka: OPENSSL_CONF names a TLS floor file scalo can't use (")
+    assert "No such file or directory" in seen["first"]

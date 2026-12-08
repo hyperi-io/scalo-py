@@ -40,9 +40,11 @@ Dependencies:
 """
 
 from .client import AsyncHttpClient, HttpClient, new_idempotency_key
+from .origins import OriginError
 
 __all__ = [
     "AsyncHttpClient",
     "HttpClient",
+    "OriginError",
     "new_idempotency_key",
 ]

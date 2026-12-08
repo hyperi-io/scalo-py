@@ -2,7 +2,13 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
-## Next release -- Raised dependency floors
+## Next release -- A TLS exception reaches only the hosts it names (BEHAVIOUR CHANGE)
+
+`HttpClient` and `AsyncHttpClient` with a `tls_exception` need `origins=` (or `http_client.origins`), the URLs they reach, and raise `ValueError` without them. A request or redirect to any other origin raises `scalo.http.OriginError` before it connects. A Kafka `versions: tls12` exception loads only under an operator's OpenSSL config at `OPENSSL_CONF`. With it unset the client raises `ProfileUnavailableError` in place of the warning. A file at `OPENSSL_CONF` that scalo can't read or write, that another user owns, or that group or others can write raises `ProfileUnavailableError` for every Kafka TLS client, where it was taken as the operator's. See [api/http-client.md](api/http-client.md#tls) and [transport/kafka.md](transport/kafka.md#tls-floor).
+
+**Consumer adjustment** -- an HTTP client with an exception lists its hosts in `origins`, with any host a redirect reaches. A TLS 1.2 Kafka broker points `openssl_conf` or `extraEnv.OPENSSL_CONF` at an OpenSSL config of the app's own, owned by its user or root with mode 0600 or 0644.
+
+## 2.32.21 -- Raised dependency floors
 
 The install floors move to the versions scalo is tested on: loguru 0.8.0, typer 0.29.3, fastapi 0.165.2 (`[api]`), prometheus-client 0.26.0 and opentelemetry-exporter-prometheus 0.67b1 (`[metrics]`, `[opentelemetry]`). rich becomes a base dependency, since `scalo.cli` prints through it. starlette and pydantic-core join `[api]`, and botocore joins `[secrets-aws]` and `[secrets]`. Each came in through a dependency before, so an install that resolved before still resolves unless it pins one below its floor. typer 0.29 depends on pydantic, so the base install now carries pydantic. fastapi 0.165.2 adds its own OTLP exporters only with `auto_configure: True` or `FASTAPI_OTEL_AUTO_CONFIGURE=true`, so the default no longer doubles scalo's trace export.
 

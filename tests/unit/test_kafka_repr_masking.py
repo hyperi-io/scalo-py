@@ -42,6 +42,7 @@ def patched(monkeypatch, tmp_path):
 
     operator = tmp_path / "openssl.cnf"
     operator.write_text("# the operator's\n", encoding="utf-8")
+    operator.chmod(0o600)
     monkeypatch.setenv("OPENSSL_CONF", str(operator))
     monkeypatch.setattr(scalo.kafka.openssl_floor, "_held", None)
     with (

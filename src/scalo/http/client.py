@@ -47,7 +47,7 @@ or whose POST is a read, opts in for every request with
 
 import random
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
@@ -56,6 +56,7 @@ import stamina
 from scalo._bools import read_bool
 from scalo._retry_after import retry_after_seconds
 from scalo.crypto import CryptoProfile, TlsException, exception_from_config, ssl_context
+from scalo.http.origins import Origins
 from scalo.logger import logger
 
 # Default configuration
@@ -104,6 +105,31 @@ def _apply_crypto_posture(
         client_kwargs["verify"] = ssl_context(
             crypto_profile, cafile=cafile, capath=capath, exception=tls_exception, connection=base_url
         )
+
+
+def _bind_origins(
+    client_kwargs: dict[str, Any],
+    origins: Sequence[str] | None,
+    tls_exception: TlsException | None,
+    *,
+    asynchronous: bool,
+) -> None:
+    """Hook the ``origins`` check in front of every request and redirect the client sends.
+
+    Raises:
+        ValueError: ``tls_exception`` without ``origins``, or an origin that isn't an http or https URL.
+    """
+    if tls_exception is not None and not origins:
+        raise ValueError(
+            f"tls.exception `{tls_exception.name}` needs `origins`, the URLs this client reaches, so the exception "
+            "widens no other host's handshake"
+        )
+    if not origins:
+        return
+    bound = Origins(origins)
+    hooks = dict(client_kwargs.get("event_hooks") or {})
+    hooks["request"] = [bound.check_async if asynchronous else bound.check, *hooks.get("request", [])]
+    client_kwargs["event_hooks"] = hooks
 
 
 def _describe(error: httpx.HTTPError) -> str:
@@ -217,6 +243,9 @@ def _cascade_kwargs() -> dict[str, Any]:
         kwargs["retry_non_idempotent"] = read_bool(section["retry_non_idempotent"], "http_client.retry_non_idempotent")
     if section.get("user_agent"):
         kwargs["headers"] = {"User-Agent": str(section["user_agent"])}
+    if section.get("origins"):
+        origins = section["origins"]
+        kwargs["origins"] = [str(origins)] if isinstance(origins, str) else [str(url) for url in origins]
     tls = section.get("tls") or {}
     if tls.get("profile") is not None:
         kwargs["crypto_profile"] = CryptoProfile.parse(str(tls["profile"]))
@@ -263,6 +292,7 @@ class HttpClient:
         cafile: str | None = None,
         capath: str | None = None,
         tls_exception: TlsException | None = None,
+        origins: Sequence[str] | None = None,
         retry_non_idempotent: bool = False,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         min_retry_interval: float = MIN_RETRY_INTERVAL,
@@ -281,6 +311,9 @@ class HttpClient:
             capath: OpenSSL CA directory (optional).
             tls_exception: What the peer needs beyond the profile, such as ``public_pki`` for a
                 public CA chain (optional). See :class:`scalo.crypto.TlsException`.
+            origins: The origins the client reaches, as URLs such as ``https://api.example.com``. A
+                request or redirect to any other raises :class:`scalo.http.OriginError` unsent. Required
+                with ``tls_exception``. None reaches any origin.
             retry_non_idempotent: Retry POST and PATCH without an idempotency key. Only for
                 endpoints that dedupe, or a POST that only reads.
             connect_timeout: Seconds to wait for a connection (default: 10.0).
@@ -296,6 +329,7 @@ class HttpClient:
         self._min_retry_interval = min_retry_interval
         self._max_retry_interval = max_retry_interval
         _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath, tls_exception, base_url)
+        _bind_origins(client_kwargs, origins, tls_exception, asynchronous=False)
         self._client = httpx.Client(
             base_url=base_url or "",
             timeout=httpx.Timeout(timeout, connect=connect_timeout),
@@ -314,10 +348,10 @@ class HttpClient:
 
         Keys, as scalo-rs reads them: ``timeout_secs`` (30), ``connect_timeout_secs`` (10),
         ``max_retries`` (3), ``min_retry_interval_ms`` (100), ``max_retry_interval_ms`` (30000),
-        ``retry_non_idempotent`` (false), ``user_agent``, and ``tls.profile`` and ``tls.exception``.
+        ``retry_non_idempotent`` (false), ``user_agent``, ``origins``, and ``tls.profile`` and ``tls.exception``.
 
         Raises:
-            ValueError: An unknown ``tls.profile``, or a malformed ``tls.exception``.
+            ValueError: An unknown ``tls.profile``, a malformed ``tls.exception``, or one without ``origins``.
         """
         return cls(base_url, **(_cascade_kwargs() | kwargs))
 
@@ -514,6 +548,7 @@ class AsyncHttpClient:
         cafile: str | None = None,
         capath: str | None = None,
         tls_exception: TlsException | None = None,
+        origins: Sequence[str] | None = None,
         retry_non_idempotent: bool = False,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         min_retry_interval: float = MIN_RETRY_INTERVAL,
@@ -532,6 +567,9 @@ class AsyncHttpClient:
             capath: OpenSSL CA directory (optional).
             tls_exception: What the peer needs beyond the profile, such as ``public_pki`` for a
                 public CA chain (optional). See :class:`scalo.crypto.TlsException`.
+            origins: The origins the client reaches, as URLs such as ``https://api.example.com``. A
+                request or redirect to any other raises :class:`scalo.http.OriginError` unsent. Required
+                with ``tls_exception``. None reaches any origin.
             retry_non_idempotent: Retry POST and PATCH without an idempotency key. Only for
                 endpoints that dedupe, or a POST that only reads.
             connect_timeout: Seconds to wait for a connection (default: 10.0).
@@ -547,6 +585,7 @@ class AsyncHttpClient:
         self._min_retry_interval = min_retry_interval
         self._max_retry_interval = max_retry_interval
         _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath, tls_exception, base_url)
+        _bind_origins(client_kwargs, origins, tls_exception, asynchronous=True)
         self._client = httpx.AsyncClient(
             base_url=base_url or "",
             timeout=httpx.Timeout(timeout, connect=connect_timeout),
