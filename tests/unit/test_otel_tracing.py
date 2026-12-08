@@ -562,7 +562,10 @@ class TestTheExporterMatchesTheProtocol:
 
 @pytest.mark.skipif(not _fastapi_available(), reason="fastapi not installed")
 class TestBesideFastApi:
-    """fastapi 0.142+ adds http/protobuf exporters from ``OTEL_EXPORTER_OTLP_ENDPOINT`` unless told not to."""
+    """With auto_configure on, fastapi adds http/protobuf exporters from ``OTEL_EXPORTER_OTLP_ENDPOINT``.
+
+    fastapi 0.165.2 turns it on only for ``auto_configure: True`` or ``FASTAPI_OTEL_AUTO_CONFIGURE=true``.
+    """
 
     @staticmethod
     def _start(telemetry: dict[str, Any]) -> list[Any]:
@@ -578,14 +581,25 @@ class TestBesideFastApi:
             pass
         return _span_exporters(provider)
 
-    def test_its_default_adds_an_http_exporter_beside_scalo_s_grpc_one(self, monkeypatch):
-        """The cause of scalo-py#79: the collector's gRPC port resets every export from the HTTP one."""
+    # The http exporter beside scalo's gRPC one is scalo-py#79: the collector's gRPC port resets every HTTP export.
+    @pytest.mark.parametrize(
+        ("telemetry", "env_flag", "transports"),
+        [
+            pytest.param({}, None, ["grpc"], id="default-leaves-scalo-alone"),
+            pytest.param({}, "true", ["grpc", "http"], id="env-flag-adds-http"),
+            pytest.param({"auto_configure": True}, None, ["grpc", "http"], id="setting-adds-http"),
+            pytest.param({"auto_configure": False}, "true", ["grpc"], id="documented-setting-beats-the-env-flag"),
+        ],
+    )
+    def test_auto_configure_decides_whether_an_http_exporter_joins_scalo_s(
+        self, monkeypatch, telemetry, env_flag, transports
+    ):
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317")
-        assert sorted(_transport(e) for e in self._start({})) == ["grpc", "http"]
-
-    def test_the_documented_setting_leaves_only_scalo_s_grpc_exporter(self, monkeypatch):
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317")
-        assert [_transport(e) for e in self._start({"auto_configure": False})] == ["grpc"]
+        if env_flag is None:
+            monkeypatch.delenv("FASTAPI_OTEL_AUTO_CONFIGURE", raising=False)
+        else:
+            monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", env_flag)
+        assert sorted(_transport(e) for e in self._start(telemetry)) == transports
 
 
 @pytest.mark.skipif(not _otel_available(), reason="opentelemetry not installed")
