@@ -217,7 +217,7 @@ producer = KafkaProducer({
 
 | Key | librdkafka |
 | --- | --- |
-| `profile` | `cnsa2` (default) or `cnsa2-strict`. Over `ssl` or `sasl_ssl` it sets `ssl.cipher.suites`, `ssl.curves.list` and `ssl.sigalgs.list`. |
+| `profile` | `cnsa2` (default) or `cnsa2-strict`. `public-web` raises `ValueError`, being for clients only. Over `ssl` or `sasl_ssl` it sets `ssl.cipher.suites`, `ssl.curves.list` and `ssl.sigalgs.list`. |
 | `exception` | A TLS exception ([api/crypto.md](../api/crypto.md#exceptions)). It appends to `ssl.curves.list` and `ssl.sigalgs.list`, and its TLS 1.2 suites replace `ssl.cipher.suites`. |
 | `trust` | `native` (default) trusts the OS store and `ca_paths`, `bundle` trusts `ca_paths` alone, and `platform` is Windows only. |
 | `ca_paths` | One path or a list. One `bundle` file is `ssl.ca.location`, and any other set is one `ssl.ca.pem`. An unreadable file goes to `ssl.ca.location`, so librdkafka names it. |

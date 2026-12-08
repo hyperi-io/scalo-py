@@ -41,7 +41,7 @@ from scalo.crypto import (
 from scalo.crypto import exception as tls_exception
 from scalo.crypto.iana import data_text
 
-CNSA2, CNSA2_STRICT = CryptoProfile.CNSA2, CryptoProfile.CNSA2_STRICT
+CNSA2, CNSA2_STRICT, PUBLIC_WEB = CryptoProfile.CNSA2, CryptoProfile.CNSA2_STRICT, CryptoProfile.PUBLIC_WEB
 PARITY = json.loads(data_text("crypto_profiles_parity.json"))
 RULES = PARITY["rules"]
 
@@ -247,12 +247,15 @@ def test_each_profile_name_resolves_against_the_build(case):
 @pytest.mark.parametrize("case", PARITY["cases"], ids=[c["name"] for c in PARITY["cases"]])
 def test_a_context_runs_the_profiles_lists(case):
     profile = CryptoProfile(case["name"])
+    openssl = case["openssl_lists"]
     ctx = ssl_context(profile)
-    assert ctx.minimum_version is ssl.TLSVersion.TLSv1_3
+    assert ctx.minimum_version.name == openssl["min_protocol"].replace(".", "_")
     assert ctx.maximum_version is ssl.TLSVersion.TLSv1_3
     tls13 = [c["name"] for c in ctx.get_ciphers() if c["protocol"] == "TLSv1.3"]
-    assert tls13 == case["lists"]["ciphers"]
-    assert tls_parts(profile).min_version == "1.3"
+    assert tls13 == openssl["tls13_ciphersuites"].split(":")
+    tls12 = [c["name"] for c in ctx.get_ciphers() if c["protocol"] == "TLSv1.2"]
+    assert tls12 == (openssl["tls12_ciphers"] or scalo.crypto._TLS12_BOUND).split(":")
+    assert tls_parts(profile).min_version == openssl["min_protocol"].removeprefix("TLSv")
 
 
 @pytest.mark.parametrize("name", RULES["retired"])
@@ -296,6 +299,12 @@ TLS_PROFILES_CASES = [
         "`versions: tls12` in its connection's TLS exception",
     ),
     ("cnsa2-strict on", {"cnsa2-strict": {ALLOW_TLS12: True}}, "cnsa2-strict is TLS 1.3 only"),
+    ("public-web off", {"public-web": {ALLOW_TLS12: False}}, None),
+    (
+        "public-web on",
+        {"public-web": {ALLOW_TLS12: True}},
+        "TLS profiles: public-web offers TLS 1.2 already, so it takes no allow_tls12",
+    ),
     (
         "retired standard",
         {"standard": {ALLOW_TLS12: True}},
@@ -496,20 +505,80 @@ def test_an_exception_logs_once_with_its_reason(caplog):
     assert len(lines) == 2
     assert "connection=https://billing.example exception=billing" in lines[0]
     assert "reason=the billing API has a public CA chain profile=cnsa2" in lines[0]
-    assert "signatures=ecdsa_secp384r1_sha384,mldsa87,rsa_pkcs1_sha256," in lines[0]
+    assert "signatures=ecdsa_secp384r1_sha384,mldsa87,ecdsa_secp256r1_sha256," in lines[0]
 
 
 @pytest.mark.parametrize("profile", list(CryptoProfile))
 @pytest.mark.parametrize("suite", ["TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"])
-def test_every_profile_agrees_aes_256_gcm_alone(certs, profile, suite):
+def test_each_profile_agrees_only_its_own_suites(certs, profile, suite):
     """The server offers one suite and a group and signature every profile has, so the suite alone decides."""
     client = ssl_context(profile, cafile=certs["mldsa87"][0])
     server = _server_context(certs["mldsa87"], "X25519MLKEM768:MLKEM1024:secp384r1", suite)
-    if suite == "TLS_AES_256_GCM_SHA384":
+    if suite in profile.lists().ciphers:
         assert _pair(client, server)[:2] == ("TLSv1.3", suite)
     else:
         with pytest.raises(ssl.SSLError):
             _pair(client, server)
+
+
+# server certificate, its highest version, its groups, the (version, suite, group) public-web agrees
+PUBLIC_WEB_CASES = [
+    (
+        "a TLS 1.2 RSA site",
+        "rsa2048",
+        ssl.TLSVersion.TLSv1_2,
+        "X25519",
+        ("TLSv1.2", "ECDHE-RSA-AES256-GCM-SHA384", "x25519"),
+    ),
+    (
+        "a P-256 site on X25519",
+        "p256",
+        ssl.TLSVersion.TLSv1_3,
+        "X25519",
+        ("TLSv1.3", "TLS_AES_256_GCM_SHA384", "x25519"),
+    ),
+    (
+        "a site on X25519MLKEM768",
+        "p256",
+        ssl.TLSVersion.TLSv1_3,
+        "X25519MLKEM768:X25519",
+        ("TLSv1.3", "TLS_AES_256_GCM_SHA384", "X25519MLKEM768"),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("cert", "maximum", "groups", "agreed"), [c[1:] for c in PUBLIC_WEB_CASES], ids=[c[0] for c in PUBLIC_WEB_CASES]
+)
+def test_public_web_reaches_a_public_site_cnsa2_refuses(certs, cert, maximum, groups, agreed):
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.minimum_version = ssl.TLSVersion.TLSv1_2
+    server.maximum_version = maximum
+    server.load_cert_chain(*certs[cert])
+    server.set_groups(groups)
+    with pytest.raises(ssl.SSLError):
+        _pair(ssl_context(cafile=certs[cert][0]), server)
+    assert _pair(ssl_context(PUBLIC_WEB, cafile=certs[cert][0]), server) == agreed
+
+
+def test_public_web_keeps_cnsa2_first(certs):
+    """A server with ML-KEM-1024 and X25519 agrees ML-KEM-1024 with a public-web client."""
+    server = _server_context(certs["p384"], "X25519:MLKEM1024")
+    assert _pair(ssl_context(PUBLIC_WEB, cafile=certs["p384"][0]), server)[2] == "MLKEM1024"
+
+
+def test_a_server_or_emitter_refuses_public_web(certs):
+    cert_file, key_file = certs["p384"]
+    builds = [
+        lambda: scalo.crypto.server_ssl_context(PUBLIC_WEB, cert_file=cert_file, key_file=key_file),
+        lambda: scalo.crypto.emit_envoy_client_traffic_policy(PUBLIC_WEB),
+        lambda: scalo.crypto.emit_terraform_tfvars(PUBLIC_WEB),
+        lambda: scalo.crypto.emit_aws_lb_ssl_policy(PUBLIC_WEB),
+    ]
+    for build in builds:
+        with pytest.raises(ValueError) as raised:
+            build()
+        assert str(raised.value) == RULES["client_only_error"]
 
 
 @pytest.mark.parametrize(

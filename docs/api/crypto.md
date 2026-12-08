@@ -1,6 +1,6 @@
 # TLS profiles
 
-Every TLS client and listener scalo builds runs on a profile, `cnsa2` unless the config names `cnsa2-strict`. A peer that can't do `cnsa2` gets a TLS exception on that one connection, with a reason that is logged. The profiles are scalo-rs's, by name and by content. The HTTP client, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport, Kafka and the version check all mint their context here.
+Every TLS client and listener scalo builds runs on a profile, `cnsa2` unless the config names `cnsa2-strict`, or `public-web` on a client. A peer that can't do `cnsa2` gets a TLS exception on that one connection, with a reason that is logged. The profiles are scalo-rs's, by name and by content. The HTTP client, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport, Kafka and the version check all mint their context here.
 
 ```python
 from scalo.crypto import CryptoProfile, TlsException, ssl_context
@@ -12,19 +12,21 @@ ctx = ssl_context(exception=TlsException("billing", "public CA chain on RSA-2048
 
 ## The profiles
 
-| | `cnsa2` (default) | `cnsa2-strict` |
-| --- | --- | --- |
-| Versions | TLS 1.3 | TLS 1.3 |
-| Cipher suites | `TLS_AES_256_GCM_SHA384` | `TLS_AES_256_GCM_SHA384` |
-| Groups, in order | `MLKEM1024`, `SecP384r1MLKEM1024`, `secp384r1` | `MLKEM1024` |
-| Signatures | `ecdsa_secp384r1_sha384`, `mldsa87` | `mldsa87` |
-| Exceptions | yes | none: setting one raises `TlsExceptionError` |
+| | `cnsa2` (default) | `cnsa2-strict` | `public-web` (clients only) |
+| --- | --- | --- | --- |
+| Versions | TLS 1.3 | TLS 1.3 | TLS 1.3, TLS 1.2 |
+| Cipher suites | `TLS_AES_256_GCM_SHA384` | `TLS_AES_256_GCM_SHA384` | `TLS_AES_256_GCM_SHA384`, `TLS_AES_128_GCM_SHA256`, then ECDHE-ECDSA and ECDHE-RSA with AES-256-GCM and AES-128-GCM |
+| Groups, in order | `MLKEM1024`, `SecP384r1MLKEM1024`, `secp384r1` | `MLKEM1024` | `cnsa2`'s, then `X25519MLKEM768`, `x25519`, `secp256r1` |
+| Signatures | `ecdsa_secp384r1_sha384`, `mldsa87` | `mldsa87` | `cnsa2`'s, then `public_pki` |
+| Exceptions | yes | none: setting one raises `TlsExceptionError` | yes |
 
 `cnsa2` is CNSA 2.0 post-quantum key exchange with a classical P-384 fallback, and it takes P-384 certificates, so never call a `cnsa2` connection CNSA 2.0 compliant. `cnsa2-strict` is the CNSA 2.0 TLS profile, for hops where both ends hold ML-DSA-87 certificates. scalo-rs's [docs/tls-profiles.md](https://github.com/hyperi-io/scalo-rs/blob/main/docs/tls-profiles.md) lists who connects on each and what a handshake costs.
 
+`public-web` is for a client reaching any public site, in place of the exception each one used to need. It still sends ML-KEM-1024 first, so a site on X25519MLKEM768 or a classical group costs one more round trip. `server_ssl_context`, the config emitters and a Kafka connection raise `ValueError` on it.
+
 Python has no getter for the signature scheme a handshake used. `SSLSocket.group()` returns the agreed group, so a `cnsa2-strict` handshake shows `MLKEM1024` there. The scheme is inferred: a `cnsa2-strict` context offers `mldsa87` alone, so a handshake that completes used it. Python 3.15.2 on OpenSSL 3.5.9 completes one between two `cnsa2-strict` ends on an ML-DSA-87 chain.
 
-`CryptoProfile.parse(name)` and `CryptoProfile(name)` read a name from config. `standard`, `strong`, `commercial`, `prod`, `devtest` and `highsec` are retired and raise `ValueError` naming `cnsa2`, `fips` raises because no scalo build is a FIPS 140-3 build, and any other name raises naming the two. `CryptoProfile.DEFAULT` is `CNSA2`.
+`CryptoProfile.parse(name)` and `CryptoProfile(name)` read a name from config. `standard`, `strong`, `commercial`, `prod`, `devtest` and `highsec` are retired and raise `ValueError` naming `cnsa2`, `fips` raises because no scalo build is a FIPS 140-3 build, and any other name raises naming the three. `CryptoProfile.DEFAULT` is `CNSA2`.
 
 `profile.lists()` returns the four lists by IANA name, and `profile.openssl_lists()` in OpenSSL 3.5's names (`min_protocol`, `tls13_ciphersuites`, `tls12_ciphers`, `groups`, `sigalgs`). `src/scalo/crypto/data/crypto_profiles_parity.json`, copied from scalo-rs, holds the same lists and the presets, and the tests compare them.
 
@@ -46,7 +48,7 @@ An exception widens `cnsa2` for one connection or listener. It adds names after 
 A name matches the IANA name, the OpenSSL name or the code point (`0x1301`, or an int), with case ignored and `-` matching `_`. An axis takes one name, a comma-separated list or a list. The names accepted are the ones this build's `ssl` module and OpenSSL take, mapped to IANA names by code point through IANA's registries in `src/scalo/crypto/data/`.
 
 - `versions: tls12` adds TLS 1.2 and `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, unless `ciphers` names a TLS 1.2 suite of its own.
-- `signatures: public_pki` adds RSA PKCS#1, RSA-PSS and ECDSA on P-256 and P-521 with SHA-256, SHA-384 or SHA-512: what a public CA chain is signed with.
+- `signatures: public_pki` adds ECDSA on P-256 and P-521, RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384 or SHA-512, in scalo-rs's order: what a public CA chain is signed with. It leaves out the `rsa_pss_pss_*` schemes scalo-rs's verifier lacks.
 
 There is no group preset. `TlsExceptionError`, a `ValueError`, names the value for an unknown name, a name the profile has, an exception that widens nothing, a missing name or reason, a TLS 1.2 suite without TLS 1.2, TLS 1.2 without a TLS 1.2 suite, and any exception on `cnsa2-strict`.
 

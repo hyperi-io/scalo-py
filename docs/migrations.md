@@ -4,10 +4,10 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 ## Next release -- `cnsa2` is the default TLS profile, and a peer that can't do it gets a TLS exception (BEHAVIOUR and API CHANGE)
 
-scalo has two TLS profiles, `cnsa2` (the default) and `cnsa2-strict`, as scalo-rs 2.14.73 has. `standard`, `strong`, `commercial`, `prod`, `devtest` and `highsec` raise `ValueError`:
+scalo has three TLS profiles, `cnsa2` (the default), `cnsa2-strict` and the client-only `public-web`, as scalo-rs has. `standard`, `strong`, `commercial`, `prod`, `devtest` and `highsec` raise `ValueError`:
 
 ```text
-TLS profile `standard` is retired: name cnsa2, and give a peer that can't do cnsa2 a TLS exception on its connection (docs/tls-profiles.md)
+TLS profile `standard` is retired: name cnsa2, and give a peer that can't do cnsa2 a TLS exception on its connection
 ```
 
 A client or listener that named no profile now runs `cnsa2`: TLS 1.3, AES-256-GCM, ML-KEM-1024 then SecP384r1MLKEM1024 then P-384, and ECDSA P-384 or ML-DSA-87 certificates. That covers `HttpClient`, `AsyncHttpClient`, the version check, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport and Kafka. `tls.profiles.<name>.allow_tls12: true` raises too. TLS 1.2 is per connection, through `versions: tls12` in its exception. See [api/crypto.md](api/crypto.md#exceptions).
@@ -16,6 +16,7 @@ A client or listener that named no profile now runs `cnsa2`: TLS 1.3, AES-256-GC
 
 | Peer | Exception |
 | --- | --- |
+| any public site, from a client | `profile: public-web` in place of an exception |
 | public CA chain on RSA or P-256 | `signatures: public_pki` |
 | TLS 1.2 only (was `allow_tls12`, or `commercial`) | `versions: tls12` |
 | X25519 or P-256 key exchange only | `groups: x25519` or `groups: secp256r1` |

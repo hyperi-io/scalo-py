@@ -59,8 +59,11 @@ def config_text(profile: CryptoProfile) -> str:
 
     Returns:
         The file's text.
+
+    Raises:
+        ValueError: A client-only profile.
     """
-    lists = profile.openssl_lists()
+    lists = profile.for_server().openssl_lists()
     return (
         f"{FIRST_LINE}\n"
         "openssl_conf = scalo_openssl\n\n"
@@ -88,10 +91,16 @@ class Floor:
         profile: The profile.
         tls12: The name of the client's TLS exception when it enables TLS 1.2, which runs with no
             floor file, else None.
+
+    Raises:
+        ValueError: A client-only profile.
     """
 
     profile: CryptoProfile
     tls12: str | None = None
+
+    def __post_init__(self) -> None:
+        self.profile.for_server()
 
     def stronger_than(self, other: Floor) -> bool:
         """Return whether this floor raises ``other``'s MinProtocol or changes its TLS 1.3 Ciphersuites.

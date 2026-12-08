@@ -1,13 +1,17 @@
 """TLS profiles, which every scalo TLS client and server selects by name, and the exception that widens one.
 
 A client names a :class:`CryptoProfile` and inherits its TLS versions, suites, key-exchange groups and
-signature algorithms. It never assembles a cipher or curve list itself. The profiles are scalo-rs's, and
-both are TLS 1.3 only on TLS_AES_256_GCM_SHA384:
+signature algorithms. It never assembles a cipher or curve list itself. The profiles are scalo-rs's. The
+two CNSA 2.0 profiles are TLS 1.3 only on TLS_AES_256_GCM_SHA384:
 
 | Profile | Groups, in order | Signatures |
 | --- | --- | --- |
 | ``cnsa2`` (default) | MLKEM1024, SecP384r1MLKEM1024, P-384 | ECDSA P-384, ML-DSA-87 |
 | ``cnsa2-strict`` | MLKEM1024 | ML-DSA-87 |
+| ``public-web`` (clients only) | ``cnsa2``'s, then X25519MLKEM768, X25519, P-256 | ``cnsa2``'s, then RSA and ECDSA |
+
+``public-web`` is for a client reaching any public site: TLS 1.3 and 1.2, AES-GCM only, and the schemes
+public CAs sign with. A server, a config emitter or a Kafka connection naming it raises ``ValueError``.
 
 A peer that can't do ``cnsa2`` is reached through a :class:`TlsException` on that one connection: a
 name, a reason, and the versions, ciphers, groups and signatures it adds after the profile's own.
@@ -98,17 +102,18 @@ def _context_lists(profile: CryptoProfile, exception: TlsException | None, conne
     """
     check_cascade()
     lists = profile.openssl_lists()
+    minimum = ssl.TLSVersion[lists.min_protocol.replace(".", "_")]
     if exception is None:
         return _ContextLists(
-            ssl.TLSVersion.TLSv1_3, lists.tls13_ciphersuites, _TLS12_BOUND, lists.groups, lists.sigalgs
+            minimum, lists.tls13_ciphersuites, lists.tls12_ciphers or _TLS12_BOUND, lists.groups, lists.sigalgs
         )
     widening = widen(profile, exception)
     added = widening.openssl()
     widening.log_once(connection)
     return _ContextLists(
-        minimum=ssl.TLSVersion.TLSv1_2 if added.tls12 else ssl.TLSVersion.TLSv1_3,
+        minimum=ssl.TLSVersion.TLSv1_2 if added.tls12 else minimum,
         tls13_suites=":".join((lists.tls13_ciphersuites, *added.tls13_ciphers)),
-        tls12_suites=":".join(added.tls12_ciphers) or _TLS12_BOUND,
+        tls12_suites=":".join(s for s in (lists.tls12_ciphers, *added.tls12_ciphers) if s) or _TLS12_BOUND,
         groups=":".join((lists.groups, *added.groups)),
         sigalgs=":".join((lists.sigalgs, *added.sigalgs)),
     )
@@ -123,7 +128,7 @@ def _apply_lists(ctx: ssl.SSLContext, profile: CryptoProfile, lists: _ContextLis
     ctx.minimum_version = lists.minimum
     ctx.maximum_version = ssl.TLSVersion.TLSv1_3
     ctx.set_ciphersuites(lists.tls13_suites)
-    # Narrows TLS 1.2 to ECDHE AES-256-GCM, or to the suites a TLS 1.2 exception names.
+    # Narrows TLS 1.2 to the profile's suites and an exception's, ECDHE AES-256-GCM where neither has one.
     # nosemgrep: python.lang.security.audit.insecure-transport.ssl.no-set-ciphers.no-set-ciphers
     ctx.set_ciphers(lists.tls12_suites)
     # Tried on a throwaway context first, so a refusal never leaves ``ctx`` half set.
@@ -211,12 +216,14 @@ def server_ssl_context(
         The context.
 
     Raises:
-        ValueError: An unknown ``client_auth``, ``optional`` or ``required`` with no ``ca_files``, a
-            malformed ``tls.profiles`` cascade section, or an exception the profile refuses.
+        ValueError: A client-only profile, an unknown ``client_auth``, ``optional`` or ``required`` with
+            no ``ca_files``, a malformed ``tls.profiles`` cascade section, or an exception the profile
+            refuses.
         ProfileUnavailableError: OpenSSL refused the groups or signature algorithms.
         OSError: A certificate, key or CA file can't be read.
         ssl.SSLError: A certificate, key or CA file doesn't parse, or the key doesn't match.
     """
+    profile = profile.for_server()
     verify_mode = _CLIENT_AUTH.get(client_auth)
     if verify_mode is None:
         raise ValueError(f"TLS: client_auth `{client_auth}`: expected none, optional or required")
@@ -248,7 +255,7 @@ def tls_parts(profile: CryptoProfile = CryptoProfile.DEFAULT, *, ca_paths: list[
     return TlsParts(
         min_version=lists.min_protocol.removeprefix("TLSv"),
         curves=[_DISPLAY_GROUPS.get(group, group) for group in lists.groups.split(":")],
-        cipher_string=_TLS12_BOUND,
+        cipher_string=lists.tls12_ciphers or _TLS12_BOUND,
         ca_paths=list(ca_paths or []),
     )
 
@@ -265,16 +272,24 @@ def warn_if_downgraded(profile: CryptoProfile, negotiated_version: ssl.TLSVersio
 
 
 def emit_envoy_client_traffic_policy(profile: CryptoProfile = CryptoProfile.DEFAULT) -> str:
-    """Emit the Envoy Gateway ClientTrafficPolicy ``tls`` block for a profile."""
-    p = tls_parts(profile)
+    """Emit the Envoy Gateway ClientTrafficPolicy ``tls`` block for a profile.
+
+    Raises:
+        ValueError: A client-only profile.
+    """
+    p = tls_parts(profile.for_server())
     curves = "\n".join(f"      - {g}" for g in p.curves)
     ciphers = "\n".join(f"      - {c}" for c in p.cipher_string.split(":"))
     return f'tls:\n  minVersion: "{p.min_version}"\n  maxVersion: "1.3"\n  ecdhCurves:\n{curves}\n  ciphers:\n{ciphers}'
 
 
 def emit_terraform_tfvars(profile: CryptoProfile = CryptoProfile.DEFAULT) -> str:
-    """Emit terraform.tfvars for a TLS module from a profile."""
-    p = tls_parts(profile)
+    """Emit terraform.tfvars for a TLS module from a profile.
+
+    Raises:
+        ValueError: A client-only profile.
+    """
+    p = tls_parts(profile.for_server())
     curves = ", ".join(f'"{g}"' for g in p.curves)
     return f'tls_min_version = "{p.min_version}"\ntls_ecdh_curves = [{curves}]\ntls_ciphers     = "{p.cipher_string}"\n'
 
@@ -284,8 +299,11 @@ def emit_aws_lb_ssl_policy(profile: CryptoProfile = CryptoProfile.DEFAULT) -> tu
 
     Named bundles are not a-la-carte, so the deltas are RECORDED, not hidden
     (the managed-service caveat, machine-readable).
+
+    Raises:
+        ValueError: A client-only profile.
     """
-    p = tls_parts(profile)
+    p = tls_parts(profile.for_server())
     name = "ELBSecurityPolicy-TLS13-1-3-2021-06" if p.min_version == "1.3" else "ELBSecurityPolicy-TLS13-1-2-2021-06"
     deltas = [
         "also admits AES-128-GCM and ChaCha20-Poly1305 (the profile offers AES-256-GCM only)",

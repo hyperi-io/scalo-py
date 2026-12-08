@@ -280,9 +280,19 @@ def _ssl(merged: dict) -> dict:
 
 @pytest.mark.parametrize("case", _PARITY["cases"], ids=[c["name"] for c in _PARITY["cases"]])
 def test_kafka_sets_the_lists_scalo_rs_sets(clean_settings, case):
+    """A client-only profile, whose Kafka lists the fixture leaves null, fails the tls section's load."""
     profile = CryptoProfile(case["name"])
+    tls = {"security.protocol": "SSL", "tls": {"profile": case["name"]}}
+    if case["kafka"] is None:
+        with pytest.raises(ValueError) as raised:
+            librdkafka_tls_settings(profile)
+        assert str(raised.value) == _PARITY["rules"]["client_only_error"]
+        with pytest.raises(ValueError) as raised:
+            _merged(tls)
+        assert str(raised.value) == "kafka: tls.profile: " + _PARITY["rules"]["client_only_error"]
+        return
     assert librdkafka_tls_settings(profile) == case["kafka"]
-    merged = _merged({"security.protocol": "SSL", "tls": {"profile": case["name"]}})
+    merged = _merged(tls)
     assert {key: merged[key] for key in case["kafka"]} == case["kafka"]
 
 
@@ -319,7 +329,7 @@ def test_a_kafka_exception_widens_groups_and_signatures(clean_settings):
     merged = merge_config({"bootstrap.servers": "b:9093", "security.protocol": "SSL", "tls": tls}, ADMIN_DEFAULTS)
     assert merged["ssl.cipher.suites"] == _CNSA2_KAFKA["ssl.cipher.suites"]
     assert merged["ssl.curves.list"] == _CNSA2_KAFKA["ssl.curves.list"] + ":x25519"
-    assert merged["ssl.sigalgs.list"].startswith(_CNSA2_KAFKA["ssl.sigalgs.list"] + ":rsa_pkcs1_sha256:")
+    assert merged["ssl.sigalgs.list"].startswith(_CNSA2_KAFKA["ssl.sigalgs.list"] + ":ecdsa_secp256r1_sha256:")
     assert merged.tls_floor == Floor(CryptoProfile.CNSA2)
 
 

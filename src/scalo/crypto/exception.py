@@ -34,7 +34,7 @@ from typing import Any
 
 import scalo.crypto.iana as iana
 from scalo.crypto.iana import Registry
-from scalo.crypto.profile import CryptoProfile
+from scalo.crypto.profile import CryptoProfile, profile_list
 
 logger = logging.getLogger("scalo.crypto")
 
@@ -354,10 +354,10 @@ def _preset(axis: ExceptionAxis, name: str) -> _Preset | None:
     return next((p for p in _presets() if p.axis == axis and iana.same_name(p.name, name)), None)
 
 
-def _rule_items(rule: _Rule, registry: Registry, keep: Any) -> list[Item]:
-    """Return the build's items whose IANA name ``rule`` picks and ``keep`` accepts, skipping any it lacks."""
+def _rule_items(rule: _Rule, names: Iterable[str], keep: Any) -> list[Item]:
+    """Return the build's items among ``names`` that ``rule`` picks and ``keep`` accepts, skipping any it lacks."""
     picked = []
-    for name in iana.table(registry).values():
+    for name in names:
         if not rule.matches(name):
             continue
         item = find(rule.axis, name)
@@ -486,7 +486,9 @@ class _Resolver:
         found = [(versions, self.item(versions, iana.format_code(code))) for code in preset.versions]
         if preset.rule.axis == ExceptionAxis.SIGNATURES:
             signatures = ExceptionAxis.SIGNATURES
-            picked = _rule_items(preset.rule, Registry.SIGNATURES, lambda item: not self.is_own(signatures, item))
+            # public-web's list holds the schemes scalo-rs's verifier has, in its order: no rsa_pss_pss_*.
+            names = CryptoProfile.PUBLIC_WEB.lists().signatures
+            picked = _rule_items(preset.rule, names, lambda item: not self.is_own(signatures, item))
             found += [(signatures, item) for item in picked]
         return found
 
@@ -507,7 +509,7 @@ class _Resolver:
                     cipher_rules.append(preset)
         tls12 = any(v.code == ssl.TLSVersion.TLSv1_2.value for v in self.added[ExceptionAxis.VERSIONS])
         named_tls12 = [s for s in self.added[ExceptionAxis.CIPHERS] if not s.tls13]
-        if named_tls12 and not tls12:
+        if named_tls12 and not tls12 and ssl.TLSVersion.TLSv1_2.name not in self.own.versions:
             raise self.error(
                 ExceptionAxis.CIPHERS,
                 f"`{named_tls12[0].label}` is a TLS 1.2 suite, and the exception doesn't enable TLS 1.2: add "
@@ -516,7 +518,7 @@ class _Resolver:
         for preset in cipher_rules:
             if preset.rule.only_if_none_named and named_tls12:
                 continue
-            for item in _rule_items(preset.rule, Registry.CIPHERS, lambda item: not item.tls13):
+            for item in _rule_items(preset.rule, iana.table(Registry.CIPHERS).values(), lambda item: not item.tls13):
                 self.push(ExceptionAxis.CIPHERS, item)
         if tls12 and not any(not s.tls13 for s in self.added[ExceptionAxis.CIPHERS]):
             raise self.error(
@@ -543,7 +545,7 @@ def widen(profile: CryptoProfile, exception: TlsException) -> Widening:
             suite.
     """
     if not profile.takes_exceptions():
-        takers = " or ".join(p.value for p in CryptoProfile if p.takes_exceptions())
+        takers = profile_list(p for p in CryptoProfile if p.takes_exceptions() and not p.client_only())
         raise TlsExceptionError(
             f"TLS exception `{exception.name}`: profile {profile.value} takes no exception: name {takers} for a "
             "connection that needs one"

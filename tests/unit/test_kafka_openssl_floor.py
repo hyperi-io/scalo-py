@@ -34,7 +34,14 @@ OLD_API = {"name": "old-api", "reason": "the brokers have only TLS 1.2", "versio
 
 @pytest.mark.parametrize("case", _PARITY["cases"], ids=[c["name"] for c in _PARITY["cases"]])
 def test_the_floor_file_is_scalo_rs_byte_for_byte(case):
-    assert config_text(CryptoProfile(case["name"])) == case["config_text"]
+    """A client-only profile, whose file the fixture leaves null, writes none and builds no floor."""
+    profile = CryptoProfile(case["name"])
+    if case["config_text"] is None:
+        for build in (lambda: config_text(profile), lambda: Floor(profile)):
+            with pytest.raises(ValueError, match="is for clients only"):
+                build()
+        return
+    assert config_text(profile) == case["config_text"]
 
 
 # the floor in place, a later client's, whether the later one is stronger

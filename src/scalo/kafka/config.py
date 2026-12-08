@@ -180,9 +180,9 @@ def librdkafka_tls_settings(profile: CryptoProfile, exception: TlsException | No
         ``ssl.cipher.suites``, ``ssl.curves.list`` and ``ssl.sigalgs.list``.
 
     Raises:
-        ValueError: The exception's own refusals, or a TLS 1.3 suite in it.
+        ValueError: A client-only profile, the exception's own refusals, or a TLS 1.3 suite in it.
     """
-    lists = profile.openssl_lists()
+    lists = profile.for_server().openssl_lists()
     settings = {
         "ssl.cipher.suites": lists.tls12_ciphers or _TLS12_BOUND,
         "ssl.curves.list": lists.groups,
@@ -276,7 +276,7 @@ class KafkaTls:
         if key_share != "profile":
             raise ValueError(f"kafka: tls.key_share: unknown `{key_share}`, expected profile or classical")
         try:
-            profile = CryptoProfile(fields.get("profile", CryptoProfile.DEFAULT.value))
+            profile = CryptoProfile(fields.get("profile", CryptoProfile.DEFAULT.value)).for_server()
         except ValueError as e:
             raise ValueError(f"kafka: tls.profile: {e}") from e
         trust = str(fields.get("trust", "native"))
