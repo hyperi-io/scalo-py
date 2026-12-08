@@ -19,6 +19,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 from common.fake_kube_api import FakeKubeApi, running_fake_kube_api
 from common.fake_secrets import opaque_secret
@@ -245,6 +246,28 @@ class TestKeys:
         kube_api.before_put = corrupt
         with pytest.raises(ProviderError, match="refused as invalid: .*illegal base64 data"):
             provider.create_sync("grpc", b"x")
+
+
+# Retry-After, the wait the provider takes or None for its own backoff
+RETRY_AFTER_CASES = [
+    ("1", 1.0),
+    ("9", 2.0),
+    ("Thu, 01 Jan 1970 00:00:00 GMT", 0.0),
+    ("Thu, 01 Jan 2099 00:00:00 GMT", 2.0),
+    ("nan", None),
+    ("inf", None),
+    ("-5", None),
+    ("1e3", None),
+    ("", None),
+]
+
+
+@pytest.mark.parametrize(("value", "wait"), RETRY_AFTER_CASES, ids=[c[0] or "absent" for c in RETRY_AFTER_CASES])
+def test_retry_after_reads_seconds_and_dates_capped(value, wait):
+    from scalo.secrets.providers.kubernetes import _retry_after
+
+    headers = {"Retry-After": value} if value else {}
+    assert _retry_after(httpx.Response(429, headers=headers)) == wait
 
 
 class TestReadRetry:

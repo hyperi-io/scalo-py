@@ -35,7 +35,7 @@ flowchart LR
 
 *Figure 1. L4 Detail -- scalo-py module tiers.* Up: [L1 Context -- scalo-py](README.md#what-scalo-py-talks-to).
 
-An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The table has every edge, counting imports at module level and inside a function. Private helpers (`_env_compat`, `_yaml`, `_openapi`, `otel_backoff`, `otel_tracing`) are left out.
+An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The table has every edge, counting imports at module level and inside a function. Private helpers (`_env_compat`, `_yaml`, `_openapi`, `_retry_after`, `otel_backoff`, `otel_tracing`) are left out.
 
 | Module | Imports from scalo |
 |---|---|

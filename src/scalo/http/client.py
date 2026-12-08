@@ -45,17 +45,16 @@ or whose POST is a read, opts in for every request with
 ``retry_non_idempotent=True``.
 """
 
-import email.utils
 import random
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import stamina
 
 from scalo._bools import read_bool
+from scalo._retry_after import retry_after_seconds
 from scalo.crypto import CryptoProfile, TlsException, exception_from_config, ssl_context
 from scalo.logger import logger
 
@@ -152,18 +151,7 @@ def _is_retryable(exc: BaseException) -> bool:
 
 def _retry_after(response: httpx.Response) -> float | None:
     """Return the wait a ``Retry-After`` header asks for, in seconds, or None without a readable one."""
-    value = response.headers.get("retry-after", "").strip()
-    # RFC 9110 delay-seconds is ASCII digits, and isdigit() alone also passes superscripts and other scripts.
-    if value.isascii() and value.isdigit():
-        return float(value)
-    try:
-        when = email.utils.parsedate_to_datetime(value)
-    except TypeError, ValueError:
-        return None
-    # RFC 9110 dates are GMT, and a date with no zone, or "-0000", parses naive.
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
-    return max(0.0, (when - datetime.now(UTC)).total_seconds())
+    return retry_after_seconds(response.headers.get("retry-after", ""))
 
 
 def _backoff(replayable: bool, min_wait: float, max_wait: float) -> Callable[[Exception], bool | float]:
