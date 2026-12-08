@@ -70,7 +70,6 @@ Each module under `src/scalo/` and what you import from it:
 | `concurrency` | `run_blocking`, `make_async`, `Bulkhead`, `gather_with_timeouts` |
 | `config` | `settings`, `get_config`, `get_environment`, `get_app_name`, `init_config_directory`, `ConfigReloader`, `DirectoryConfigStore` |
 | `crypto` | `CryptoProfile`, `ssl_context`, `TlsProfiles`: the TLS profiles the HTTP client and secrets providers share |
-| `data` | data files: gitleaks rules and national-ID definitions |
 | `ddl` | `EngineResolver`, `parse_engine`: ClickHouse table-engine selection |
 | `deployment` | `DeploymentContract`, `generate_*`, `ContractIdentity`, `test_support` |
 | `expression` | `evaluate`, `evaluate_condition`, `validate`, `compile_expression` |
@@ -100,6 +99,6 @@ scalo-rs has pieces scalo-py does not, by design. It has a transport layer, with
 | Logger | `tracing` | `loguru` |
 | Metrics | `metrics` crate + `metrics-exporter-prometheus` + OTel | `prometheus-client` + `opentelemetry-*` |
 | CLI | `clap` + `src/cli/app.rs` | `typer` + `src/scalo/cli/app.py` |
-| Expression | the `cel` crate (cel-rust) | `common-expression-language`, Python bindings built on the same crate |
+| Expression | grippo and the `cel` crate (cel-rust) | grippo's Python binding, cel-rust 0.16.1 as its fallback |
 
 The doc subdirs match where the concept maps one to one. Where scalo-py lacks the concept, the subdir is absent: there is no `pipeline/`, and `transport/` covers Kafka alone.

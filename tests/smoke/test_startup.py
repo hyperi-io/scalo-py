@@ -113,13 +113,10 @@ class TestOptionalExtras:
             raise
         assert callable(HttpClient)
 
-    def test_import_expression(self):
-        try:
-            from scalo.expression import evaluate
-        except ImportError:
-            pytest.importorskip("cel", reason="expression extra not installed")
-            raise
-        assert callable(evaluate)
+    def test_import_expression_needs_no_extra(self):
+        from scalo.expression import evaluate
+
+        assert evaluate("1 + 1") == 2
 
 
 @pytest.mark.smoke
@@ -136,7 +133,6 @@ class TestOptionalExtraGuardsCannotHideBreakage:
     CASES = [
         ("prometheus_client", TestOptionalExtras.test_import_metrics),
         ("httpx", TestOptionalExtras.test_import_http),
-        ("cel", TestOptionalExtras.test_import_expression),
     ]
 
     @pytest.mark.parametrize(("dep", "check"), CASES, ids=[c[0] for c in CASES])

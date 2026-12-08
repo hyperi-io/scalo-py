@@ -59,7 +59,7 @@ Core, always installed:
 
 | Module | What it does | Deps |
 |---|---|---|
-| `logger` | Structured logging, JSON in a container. Redacts gitleaks secret patterns, credential field names, card numbers (Luhn-checked), IBANs, emails and phone numbers, and AU ABN, ACN, TFN and Medicare numbers where a keyword names them. Every level is scrubbed, and `ScrubConfig(log_levels=LogLevelsConfig(trace=False))` lets TRACE records through unscrubbed | loguru, grippo |
+| `logger` | Structured logging, JSON in a container. Redacts gitleaks secret patterns, credential field names, card numbers (Luhn-checked), IBANs, emails and phone numbers. Every level is scrubbed, and `ScrubConfig(log_levels=LogLevelsConfig(trace=False))` lets TRACE records through unscrubbed | loguru, grippo |
 | `config` | 7-layer cascade (CLI -> ENV -> .env -> YAML -> defaults) | dynaconf, pyyaml, python-dotenv, mergedeep, tomli-w, dulwich |
 | `runtime` | Detects K8s / Docker / local, resolves config and data paths | none beyond `config` and `logger` |
 | `cli` | `ServiceApp` -- subclass for `run` / `version` / `config-check` | typer |

@@ -24,7 +24,6 @@ from typing import Any
 import grippo
 
 from ..._env_compat import control_var
-from ..._grippo import panics_as_errors
 from ..filters import SensitiveDataFilter, credential_scrubber, credential_terms
 from .config import ScrubConfig
 from .metrics import ScrubMetrics
@@ -52,8 +51,9 @@ _REMOVED_SELECTORS = frozenset({"detect-secrets", "detect-secrets-minimal"})
 # grippo's id for each PII validator toggle.
 _PII_RULES = {"credit_card": "credit-card", "iban": "iban", "email": "email", "phone": "phone"}
 
-# grippo's AU national-id checks, the only national ids it carries.
-_AU_RULES = ("au-abn", "au-acn", "au-medicare", "au-tfn")
+
+# grippo rejects a shorter hash key unless told short_hash_key=True.
+_MIN_HASH_KEY_BYTES = 16
 
 # The metric label for a scrub's own failures and duration, which cover every layer at once.
 _ALL_LAYERS = "all"
@@ -72,14 +72,8 @@ class NoOpScrubber:
 
 def _rules_unknown(ids: frozenset[str]) -> list[str]:
     """Return the ids among ``ids`` that grippo's gitleaks rule set has no rule for."""
-    unknown = []
-    for rule in sorted(ids):
-        try:
-            with panics_as_errors():
-                grippo.Scrubber(layers=["secret"], only_rules=[rule])
-        except ValueError:
-            unknown.append(rule)
-    return unknown
+    known = {rule for rule, layer in grippo.known_rules() if layer == "secret"}
+    return sorted(ids - known)
 
 
 class LayeredScrubber:
@@ -121,6 +115,8 @@ class LayeredScrubber:
         # One key for the process, so a rebuild hashes a value as before it.
         self._hash_key = self._key() if self._config.hash_redaction else None
         self._lock = threading.Lock()
+        # The config's rules compiled once, so a new credential term builds a policy and compiles no regex.
+        self._rules: grippo.ScrubRules | None = None
         # (term generation, the configured scrubber, the field-name scrubber), built on first use.
         self._built: tuple[int, grippo.Scrubber, grippo.Scrubber] | None = None
 
@@ -131,12 +127,23 @@ class LayeredScrubber:
 
     @staticmethod
     def _key() -> bytes:
-        """Return ``LOG_SCRUB_HASH_KEY`` as the hash key, or a random one for this process when it is unset."""
-        configured = control_var("LOG_SCRUB_HASH_KEY") or ""
-        return configured.encode("utf-8") if configured else secrets.token_bytes(32)
+        """Return ``LOG_SCRUB_HASH_KEY`` as the hash key, or a random one for this process when it is unset.
 
-    def _options(self) -> dict[str, Any]:
-        """Return the grippo ``Scrubber`` arguments the config gives, less the credential terms."""
+        Raises:
+            ValueError: If ``LOG_SCRUB_HASH_KEY`` is set to under 16 bytes, grippo's minimum.
+        """
+        configured = (control_var("LOG_SCRUB_HASH_KEY") or "").encode("utf-8")
+        if not configured:
+            return secrets.token_bytes(32)
+        if len(configured) < _MIN_HASH_KEY_BYTES:
+            raise ValueError(
+                f"LOG_SCRUB_HASH_KEY is {len(configured)} bytes, and hash redaction needs "
+                f"at least {_MIN_HASH_KEY_BYTES}"
+            )
+        return configured
+
+    def _rule_options(self) -> dict[str, Any]:
+        """Return the grippo ``ScrubRules`` arguments the config gives."""
         config = self._config
         layers = ["field"]
         without: list[str] = []
@@ -152,21 +159,23 @@ class LayeredScrubber:
             layers.append("pii")
             validators = config.pii.validators
             without.extend(rule for toggle, rule in _PII_RULES.items() if not getattr(validators, toggle))
-            if "au" not in {country.lower() for country in validators.national_ids.enabled}:
-                without.extend(_AU_RULES)
-        if config.observe_only:
+        return {"layers": layers, "only_rules": only, "without_rules": without or None}
+
+    def _policy(self, terms: frozenset[str]) -> grippo.Scrubber:
+        """Return a scrubber over the compiled rules, masking under ``terms`` as credential names."""
+        if self._config.observe_only:
             redaction = "observe"
         elif self._hash_key is not None:
             redaction = "hash"
         else:
             redaction = "mask"
-        return {
-            "layers": layers,
-            "redaction": redaction,
-            "hash_key": self._hash_key if redaction == "hash" else None,
-            "only_rules": only,
-            "without_rules": without or None,
-        }
+        if self._rules is None:
+            self._rules = grippo.ScrubRules(**self._rule_options())
+        return self._rules.policy(
+            redaction=redaction,
+            hash_key=self._hash_key if redaction == "hash" else None,
+            credential_terms=sorted(terms),
+        )
 
     def _scrubbers(self) -> tuple[grippo.Scrubber, grippo.Scrubber]:
         """Return the configured scrubber and the field-name one, built for the credential terms held now."""
@@ -177,8 +186,7 @@ class LayeredScrubber:
                 built = self._built
                 if built is None or built[0] != generation:
                     terms = credential_terms()
-                    with panics_as_errors():
-                        full = grippo.Scrubber(credential_terms=sorted(terms), **self._options())
+                    full = self._policy(terms)
                     built = (generation, full, credential_scrubber(terms, ("field",)))
                     self._built = built
                     self._built_once(full)
@@ -209,8 +217,7 @@ class LayeredScrubber:
         """Return ``run()``, its duration observed and a failure counted before it propagates."""
         start = time.perf_counter()
         try:
-            with panics_as_errors():
-                out = run()
+            out = run()
         except Exception as exc:
             self._metrics.inc_error(_ALL_LAYERS, type(exc).__name__)
             raise
@@ -245,7 +252,7 @@ class LayeredScrubber:
             value: The record's fields, or any value.
             names_only: Mask credential values and nothing else, for a level the gate leaves unscrubbed.
             max_depth: A container this deep reads ``<depth limit>``.
-            max_strings: Keys and strings read inside containers before the rest read ``<elided>``.
+            max_strings: Keys and strings read inside containers. A container this cuts partway reads ``<elided>`` whole.
 
         Returns:
             The scrubbed copy, a value JSON can hold.
@@ -264,7 +271,7 @@ class LayeredScrubber:
         return out
 
     def __repr__(self) -> str:
-        layers = self._options()["layers"]
+        layers = self._rule_options()["layers"]
         return (
             f"LayeredScrubber(layers={layers}, enabled={self._config.enabled}, "
             f"observe_only={self._config.observe_only})"

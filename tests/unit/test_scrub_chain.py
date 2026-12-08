@@ -102,10 +102,6 @@ class TestScrubConfigDefaults:
         assert v.email is True
         assert v.phone is True
 
-    def test_national_ids_default_au_only(self):
-        v = ScrubConfig().pii.validators
-        assert v.national_ids.enabled == ["au"]
-
     def test_log_levels_defaults(self):
         lev = ScrubConfig().log_levels
         assert lev.error is True
@@ -136,9 +132,11 @@ class TestLayeredScrubberTerms:
     def test_a_field_added_after_the_first_scrub_masks_from_then_on(self):
         s = LayeredScrubber()
         assert s.scrub("chain_scrub_term=abc") == "chain_scrub_term=abc"
+        compiled = s._rules
         SensitiveDataFilter.add_sensitive_fields({"chain_scrub_term"})
         try:
             assert s.scrub("chain_scrub_term=abc") == "chain_scrub_term=[CREDENTIAL_FIELD_REDACTED]"
+            assert s._rules is compiled, "a new term builds a policy over the rules already compiled"
         finally:
             SensitiveDataFilter._custom_fields.discard("chain_scrub_term")
             SensitiveDataFilter._generation += 1
@@ -146,7 +144,7 @@ class TestLayeredScrubberTerms:
 
 class TestLayeredScrubberHash:
     def test_the_same_value_hashes_the_same_and_another_differently(self, monkeypatch):
-        monkeypatch.setenv("LOG_SCRUB_HASH_KEY", "test-key")
+        monkeypatch.setenv("LOG_SCRUB_HASH_KEY", "x" * 20)
         s = LayeredScrubber(ScrubConfig(hash_redaction=True))
         first, again, other = (
             s.scrub(f"to {address}") for address in ("a@example.com", "a@example.com", "b@example.com")
@@ -157,7 +155,7 @@ class TestLayeredScrubberHash:
     @pytest.mark.parametrize(
         ("key", "expected"),
         [
-            ("fleet-key", "[EMAIL_9743fab4ac082f3864e0dbb56f8a2115]"),
+            ("fleet-key-0123456789abcdef", "[EMAIL_5831ac0167904199ee24c79e615720e9]"),
             ("x" * 200, "[EMAIL_2639fb8ba04dbc722f378b163b660d7e]"),
         ],
     )
@@ -165,7 +163,17 @@ class TestLayeredScrubberHash:
         monkeypatch.setenv("LOG_SCRUB_HASH_KEY", key)
         assert LayeredScrubber(ScrubConfig(hash_redaction=True)).scrub("alice@example.com") == expected
 
-    @pytest.mark.parametrize("key", [b"", b"fleet-key", b"x" * 200])
+    @pytest.mark.parametrize("key", ["k", "x" * 15, "é" * 7])
+    def test_a_configured_key_under_16_bytes_is_rejected_at_build(self, monkeypatch, key):
+        monkeypatch.setenv("LOG_SCRUB_HASH_KEY", key)
+        with pytest.raises(ValueError, match="LOG_SCRUB_HASH_KEY is .* bytes"):
+            LayeredScrubber(ScrubConfig(hash_redaction=True))
+
+    def test_a_short_key_is_ignored_without_hash_redaction(self, monkeypatch):
+        monkeypatch.setenv("LOG_SCRUB_HASH_KEY", "k")
+        assert LayeredScrubber(ScrubConfig()).scrub("a@example.com") == "[EMAIL_REDACTED]"
+
+    @pytest.mark.parametrize("key", [b"x" * 16, b"fleet-key-0123456789abcdef", b"x" * 200])
     def test_the_hash_is_hmac_sha384_of_the_value_truncated_to_32_hex(self, key):
         digest = hmac.new(key, b"alice@example.com", hashlib.sha384).hexdigest()[:32]
         hashed = grippo.Scrubber(layers=["pii"], redaction="hash", hash_key=key)

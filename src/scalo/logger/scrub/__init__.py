@@ -14,7 +14,7 @@ it. grippo runs the layers the config turns on:
 - secrets: gitleaks' rules, such as AWS keys, GitHub tokens, JWTs and private keys
 - credential names: the value under ``password``, ``"token"`` and the like,
   in record fields and in text, URL passwords and bearer tokens
-- PII: card numbers, IBANs, emails, phones and AU ABN, ACN, TFN and Medicare numbers
+- PII: card numbers, IBANs, emails and phones
 
 See docs/core-pillars/scrubbing.md.
 
@@ -32,7 +32,6 @@ from .chain import LayeredScrubber, NoOpScrubber
 from .config import (
     FieldsConfig,
     LogLevelsConfig,
-    NationalIdsConfig,
     PiiConfig,
     PiiValidatorsConfig,
     ScrubConfig,
@@ -46,7 +45,6 @@ __all__ = [
     "FieldsConfig",
     "LayeredScrubber",
     "LogLevelsConfig",
-    "NationalIdsConfig",
     "NoOpScrubber",
     "PiiConfig",
     "PiiValidatorsConfig",

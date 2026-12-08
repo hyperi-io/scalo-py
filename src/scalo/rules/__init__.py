@@ -18,10 +18,6 @@ Targets are evaluated in the order the set lists them, so a row for a later targ
 test an earlier target's new value. A :class:`Clamp` then holds one target to a per-call
 allowed set, replacing anything outside it with a default and counting the replacement.
 
-Install::
-
-    pip install scalo[expression]
-
 Usage::
 
     from scalo.rules import Clamp, RuleSet
@@ -43,9 +39,6 @@ Compile errors and warnings are :class:`RuleDiagnostic` values naming the config
 location, the rule id, and for a CEL condition the byte span the scanner or parser
 found. See docs/api/rules.md.
 """
-
-# Loaded before any submodule imports cel, so a missing extra raises the ImportError that names it.
-import scalo.expression.cel
 
 from ._compiler import DEFAULT_MAX_LOOKUP_ENTRIES, MAX_TARGETS, CompileOptions
 from ._errors import RuleDiagnostic, RulesError, RulesLoadError, Severity

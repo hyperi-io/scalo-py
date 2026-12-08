@@ -9,15 +9,15 @@
 """Build fake but validator-matching PII strings at runtime.
 
 Companion to :mod:`fake_secrets`. PII content (credit cards, IBANs,
-phones, national IDs) doesn't usually trip GitHub Push Protection
+phones) doesn't usually trip GitHub Push Protection
 the way credentials do, but the same scanner-evasion technique
 keeps the test suite future-proof against any data-loss-prevention
 or content-scanning tool that operates on source bytes.
 
 Every helper returns a string that:
 
-- Passes the check grippo's PII layer runs on it (Luhn, mod-97, mod-89,
-  mod-11, an international phone number),
+- Passes the check grippo's PII layer runs on it (Luhn, mod-97, an
+  international phone number),
 - Is constructed by concatenating parts that, individually, never
   form the full pattern as a contiguous byte sequence in source.
 
@@ -111,38 +111,3 @@ def us_landline_e164() -> str:
 def uk_landline_e164() -> str:
     """UK landline in international form."""
     return "+" + "44 20 7946 0958"
-
-
-# ---------------------------------------------------------------------------
-# Australian national IDs (context-required validators)
-# ---------------------------------------------------------------------------
-
-
-def au_abn_with_context() -> str:
-    """A valid AU ABN with the required keyword anchor."""
-    digits = "53" + " 004 085 616"
-    return "ABN" + ": " + digits
-
-
-def au_abn_bare() -> str:
-    """A valid AU ABN WITHOUT context -- context-required validator
-    must not redact this."""
-    return "53" + " 004 085 616"
-
-
-def au_tfn_with_context() -> str:
-    """A valid AU TFN with the required keyword anchor (ATO test value)."""
-    digits = "123" + " 456 782"
-    return "TFN" + ": " + digits
-
-
-def au_acn_with_context() -> str:
-    """A valid AU ACN with the required keyword anchor."""
-    digits = "004" + " 085 616"
-    return "ACN" + ": " + digits
-
-
-def au_medicare_with_context() -> str:
-    """A valid AU Medicare number with the required keyword anchor."""
-    digits = "2428" + " 77813 2"
-    return "Medicare " + "card " + digits

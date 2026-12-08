@@ -31,7 +31,6 @@ from typing import Any
 from .scrub import (
     FieldsConfig,
     LogLevelsConfig,
-    NationalIdsConfig,
     PiiConfig,
     PiiValidatorsConfig,
     Scrubber,
@@ -132,7 +131,7 @@ def _legacy_to_scrub_config(
     - ``mask_sensitive=False`` -> entire scrubber disabled
     - ``masking_level="simple"`` -> field-name regex only (no L3 PII layer)
     - ``masking_level="advanced"`` -> enables L3 algorithmic PII
-      validators (credit card / IBAN / email / phone / national IDs)
+      validators (credit card / IBAN / email / phone)
     - ``masking_level="advanced-ner"`` / ``"presidio"`` -> deprecated.
       NLP/NER scrubbing was dropped from scope. Both emit deprecation
       warnings and map to ``"advanced"``.
@@ -224,15 +223,11 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
 
     def _validators(sub: dict | None) -> PiiValidatorsConfig:
         sub = sub or {}
-        nat_sub = sub.get("national_ids") or {}
         return PiiValidatorsConfig(
             credit_card=_bool(sub.get("credit_card"), True),
             iban=_bool(sub.get("iban"), True),
             email=_bool(sub.get("email"), True),
             phone=_bool(sub.get("phone"), True),
-            national_ids=NationalIdsConfig(
-                enabled=_list_str(nat_sub.get("enabled"), ["au"]),
-            ),
         )
 
     def _pii(sub: dict | None) -> PiiConfig:

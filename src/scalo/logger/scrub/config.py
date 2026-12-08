@@ -59,18 +59,6 @@ class SecretsConfig:
 
 
 @dataclass(slots=True)
-class NationalIdsConfig:
-    """National-ID checks, by ISO 3166-1 alpha-2 country code.
-
-    grippo checks AU numbers only: ABN, ACN, TFN and Medicare. ``["au"]``, the
-    default, runs them, and a list without ``"au"`` turns them off. Any other
-    country code checks nothing.
-    """
-
-    enabled: list[str] = field(default_factory=lambda: ["au"])
-
-
-@dataclass(slots=True)
 class PiiValidatorsConfig:
     """PII check toggles, each one of grippo's PII rules.
 
@@ -78,14 +66,12 @@ class PiiValidatorsConfig:
     - ``iban`` -- an IBAN that passes mod-97
     - ``email`` -- an email address, literal or percent-encoded
     - ``phone`` -- an international phone number
-    - ``national_ids`` -- the AU numbers, see :class:`NationalIdsConfig`
     """
 
     credit_card: bool = True
     iban: bool = True
     email: bool = True
     phone: bool = True
-    national_ids: NationalIdsConfig = field(default_factory=NationalIdsConfig)
 
 
 @dataclass(slots=True)

@@ -14,8 +14,6 @@ from importlib.metadata import version
 
 import pytest
 from common.fake_pii import (
-    au_abn_bare,
-    au_abn_with_context,
     email,
     visa_card,
 )
@@ -93,7 +91,7 @@ class TestScrubMetricsNoOp:
         m = ScrubMetrics()
         # All emit methods are no-ops; no exceptions, no side effects
         m.inc_match("L1", "EMAIL")
-        m.inc_redaction("L3", "AU_ABN")
+        m.inc_redaction("L3", "EMAIL")
         m.inc_error("LayeredScrubber", "ValueError")
         m.set_skipped("L1", "rule_x")
         m.observe_duration("L2", 0.001)
@@ -206,7 +204,6 @@ class TestFactoryEmitsMetrics:
         [
             pytest.param(f"contact {email()} please", {"layer": "pii", "type": "EMAIL"}, id="email"),
             pytest.param(f"paid with {visa_card()}", {"layer": "pii", "type": "CREDIT_CARD"}, id="card"),
-            pytest.param(au_abn_with_context(), {"layer": "pii", "type": "AU_ABN"}, id="abn-with-its-keyword"),
             pytest.param("password=hunter2", {"layer": "text", "type": "CREDENTIAL_FIELD"}, id="credential-pair"),
         ],
     )
@@ -217,13 +214,6 @@ class TestFactoryEmitsMetrics:
         events = self._events_by_name(backend)
         assert [ev[2] for ev in events["log_scrub_matches_total"]] == [labels]
         assert [ev[2] for ev in events["log_scrub_redactions_total"]] == [labels]
-
-    def test_an_abn_with_no_keyword_counts_nothing_since_grippo_confirms_before_it_counts(self, backend, metrics):
-        s = build_scrubber(ScrubConfig(secrets=SecretsConfig(enabled=False)), metrics=metrics)
-        s.scrub(f"Request {au_abn_bare().replace(' ', '')} logged")
-        events = self._events_by_name(backend)
-        assert events["log_scrub_matches_total"] == []
-        assert events["log_scrub_redactions_total"] == []
 
     def test_a_secret_counts_under_the_secret_layer(self, backend, metrics):
         from common.fake_secrets import aws_access_key

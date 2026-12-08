@@ -177,15 +177,6 @@ class TestSchemaParsing:
         assert cfg.pii.enabled is True
         assert not hasattr(cfg.pii, "nlp")
 
-    def test_national_ids_enabled_list(self):
-        cfg = parse_scrub_config({"pii": {"validators": {"national_ids": {"enabled": ["au", "us"]}}}})
-        assert cfg.pii.validators.national_ids.enabled == ["au", "us"]
-
-    def test_national_ids_csv_string(self):
-        # Env-var convenience -- comma-separated string converts to list
-        cfg = parse_scrub_config({"pii": {"validators": {"national_ids": {"enabled": "au, us, uk"}}}})
-        assert cfg.pii.validators.national_ids.enabled == ["au", "us", "uk"]
-
     def test_log_levels_off_trace_on_others(self):
         cfg = parse_scrub_config({"log_levels": {"trace": False, "debug": True, "info": True}})
         assert cfg.log_levels.trace is False

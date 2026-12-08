@@ -23,7 +23,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    # grippo, a required dependency, ships wheels for these three only.
+    # grippo, a required dependency, ships wheels for Linux, arm64 macOS and Windows only.
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
@@ -63,7 +63,7 @@ dependencies = [
     # 4.14.2 fixes CVE-2026-63374 and CVE-2026-64847.
     "anyio>=4.14.2",
     "asyncer>=0.0.17",
-    "grippo>=0.3.1,<0.4",
+    "grippo>=0.4,<0.5",
 ]
 
 license = "Apache-2.0"
@@ -111,10 +111,8 @@ opentelemetry = [
     "opentelemetry-exporter-otlp>=1.41.0",
     "opentelemetry-exporter-prometheus>=0.62b0",
 ]
-# 0.10.0 imports in a clean install and is built on cel-rust 0.14.5, the crate scalo-rs compiles against.
-expression = [
-    "common-expression-language>=0.10.0",
-]
+# Empty: CEL runs on grippo, a core dependency. Kept so "scalo[expression]" pins resolve.
+expression = []
 deployment = [
     "pydantic>=2.14.4",
 ]

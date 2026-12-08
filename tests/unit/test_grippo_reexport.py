@@ -32,5 +32,5 @@ def test_names_consumers_import_are_present(name):
 
 def test_installed_grippo_meets_the_floor():
     major, minor, patch = (int(part) for part in importlib.metadata.version("grippo").split(".")[:3])
-    assert (major, minor, patch) >= (0, 1, 3)
+    assert (major, minor, patch) >= (0, 4, 0)
     assert scalo.grippo.mask_url_userinfo("https://u:p@host/x") != "https://u:p@host/x"

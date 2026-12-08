@@ -8,7 +8,12 @@
 
 """Tests for the CEL expression evaluation module."""
 
-import logging
+import datetime
+import decimal
+import ipaddress
+import math
+import types
+import uuid
 
 import pytest
 
@@ -276,7 +281,7 @@ class TestEvaluate:
             pytest.param("v.size()", {"v": "\u00e9t\u00e9"}, 3, id="method-form"),
             pytest.param("size (v)", {"v": "\u2603"}, 1, id="space-before-the-call"),
             pytest.param("size(v)", {"v": ""}, 0, id="empty-string"),
-            pytest.param("size(v)", {"v": b"\xc3\xa9"}, 2, id="bytes-count-bytes"),
+            pytest.param("size(b'\\xc3\\xa9')", {}, 2, id="bytes-count-bytes"),
             pytest.param("size(v)", {"v": ["a", "b"]}, 2, id="list"),
             pytest.param("size(v)", {"v": []}, 0, id="empty-list"),
             pytest.param("size(v)", {"v": {"a": 1}}, 1, id="map"),
@@ -333,8 +338,8 @@ class TestEvaluate:
         )
         assert result is True
 
-    def test_missing_field_raises(self):
-        with pytest.raises(RuntimeError):
+    def test_missing_field_raises_naming_the_cel_error(self):
+        with pytest.raises(ValueError, match="missing_root"):
             evaluate('severity == "critical"', {})
 
     def test_invalid_expression_raises(self):
@@ -541,26 +546,85 @@ class TestBool:
     def test_condition_is_false_on_an_error(self, expr, data, expected):
         assert evaluate_condition(expr, data) is bool(expected)
 
+    def test_the_program_names_what_it_reads_and_calls(self):
+        program = compile_expression("bool(x) && y.z")
+
+        assert program.source == "bool(x) && y.z"
+        assert program.variables() == ["x", "y"]
+        assert program.functions() == ["bool"]
+
+
+_TIME = ProfileConfig(allow_time=True)
+
+
+class TestValuePolicy:
+    """A context reaches CEL as JSON, each Python value in the form scalo-rs and dfe-engine share."""
+
     @pytest.mark.parametrize(
-        ("functions", "expected"),
-        [({}, True), ({"bool": lambda _value: False}, False)],
-        ids=["gets-bool", "keeps-its-own-bool"],
+        ("value", "expected"),
+        [
+            pytest.param(datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC), "2026-01-02T03:04:05Z", id="utc"),
+            pytest.param(datetime.datetime(2026, 1, 2, 3, 4, 5), "2026-01-02T03:04:05Z", id="naive-is-utc"),
+            pytest.param(
+                datetime.datetime(2026, 1, 2, 13, 4, 5, tzinfo=datetime.timezone(datetime.timedelta(hours=10))),
+                "2026-01-02T03:04:05Z",
+                id="offset-to-utc",
+            ),
+            pytest.param(datetime.date(2026, 1, 2), "2026-01-02", id="date"),
+            pytest.param(datetime.timedelta(hours=1, milliseconds=500), "3600.5s", id="duration"),
+            pytest.param(datetime.timedelta(days=365), "31536000s", id="duration-with-no-exponent"),
+            pytest.param(datetime.timedelta(seconds=-1.5), "-1.5s", id="negative-duration"),
+            pytest.param(datetime.timedelta(microseconds=1), "0.000001s", id="one-microsecond"),
+            pytest.param(decimal.Decimal("10.10"), "10.10", id="decimal"),
+            pytest.param(uuid.UUID(int=1), "00000000-0000-0000-0000-000000000001", id="uuid"),
+            pytest.param(ipaddress.ip_address("2001:DB8::1"), "2001:db8::1", id="ip"),
+            pytest.param(ipaddress.ip_network("10.0.0.0/8"), "10.0.0.0/8", id="network"),
+        ],
     )
-    def test_a_cel_context(self, functions, expected):
-        import cel
+    def test_a_value_reads_as_its_string(self, value, expected):
+        assert evaluate("v", {"v": value}) == expected
 
-        context = cel.Context(variables={"x": "t"}, functions=functions)
-        assert compile_expression("bool(x)").execute(context) is expected
+    def test_any_mapping_is_a_context_and_a_value(self):
+        context = types.MappingProxyType({"m": types.MappingProxyType({"k": 1})})
+        assert evaluate("m.k == 1", context) is True
 
-    def test_a_failed_conversion_logs_nothing(self, caplog):
-        caplog.set_level(logging.DEBUG, logger="cel")
+    def test_a_set_reads_as_a_list(self):
+        assert evaluate("size(v)", {"v": {"a", "b"}}) == 2
 
-        assert evaluate_condition("bool(x)", {"x": "yes"}) is False
-        assert [r for r in caplog.records if r.name == "cel"] == []
+    @pytest.mark.parametrize("value", [b"x", bytearray(b"x"), object()], ids=["bytes", "bytearray", "object"])
+    def test_a_value_with_no_json_form_is_a_type_error(self, value):
+        with pytest.raises(TypeError, match="has no CEL value"):
+            evaluate("v == v", {"v": value})
+        assert evaluate_condition("v == v", {"v": value}) is False
 
-    def test_the_program_keeps_the_cel_programs_attributes(self):
-        program = compile_expression("bool(x) && y")
+    @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf], ids=["nan", "inf", "-inf"])
+    def test_a_float_json_has_no_number_for_is_refused(self, value):
+        with pytest.raises(ValueError, match="pass it as a string"):
+            evaluate("v == v", {"v": value})
 
-        assert program.source == "bool(x) && y"
-        assert sorted(program.variables()) == ["x", "y"]
-        assert "bool" in program.functions()
+    def test_a_timestamp_compares_through_timestamp(self):
+        stamp = datetime.datetime(2026, 1, 2, tzinfo=datetime.UTC)
+        program = compile_expression('timestamp(v) > timestamp("2026-01-01T00:00:00Z")', _TIME)
+        assert program.execute({"v": stamp}) is True
+
+    def test_a_duration_compares_through_duration(self):
+        program = compile_expression('duration(v) > duration("1h")', _TIME)
+        assert program.execute({"v": datetime.timedelta(hours=2)}) is True
+
+
+class TestScaloRsParity:
+    """Expressions scalo-rs's cel 0.16.1 evaluates, which grippo's fallback runs the same way."""
+
+    def test_an_ordering_with_nan_is_false(self):
+        assert evaluate("double('NaN') < 1.0") is False
+
+    @pytest.mark.parametrize(("data", "expected"), [({"_table": "t"}, True), ({}, False)], ids=["present", "absent"])
+    def test_has_on_a_bare_name_tests_the_root_field(self, data, expected):
+        assert evaluate("has(_table)", data) is expected
+
+    def test_a_two_variable_comprehension_evaluates(self):
+        profile = ProfileConfig(allow_iteration=True)
+        assert compile_expression("{'a': 1}.all(k, v, v > 0)", profile).execute({}) is True
+
+    def test_a_type_name_compares(self):
+        assert evaluate("type(1) == int") is True
