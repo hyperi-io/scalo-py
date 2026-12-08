@@ -612,27 +612,35 @@ class OpenTelemetryBackend(MetricsBackend):
             import atexit
 
             self._shut_down = False
+            self._readers_stopped = False
+
+            def _stop_readers():
+                # Once only: the SDK logs "Can't shutdown multiple times" for a second call.
+                if self._readers_stopped:
+                    return
+                self._readers_stopped = True
+                # Bounded well under a Kubernetes termination grace period:
+                # the SDK default is 30s, so an unreachable collector would
+                # otherwise hold the process open until SIGKILL.
+                for reader in metric_readers:
+                    try:
+                        reader.shutdown(timeout_millis=SHUTDOWN_FLUSH_MILLIS)
+                    except Exception:
+                        pass  # Suppress export errors at shutdown (collector may be unavailable)
 
             def _graceful_shutdown():
-                # Idempotent: stop_auto_update() shuts the same provider down, and
-                # the SDK writes "shutdown can only be called once" to stderr for
-                # the second attempt.
+                # Idempotent: the SDK writes "shutdown can only be called once" to
+                # stderr for a second provider shutdown.
                 if self._shut_down:
                     return
                 self._shut_down = True
+                _stop_readers()
                 try:
-                    # Bounded well under a Kubernetes termination grace period:
-                    # the SDK default is 30s, so an unreachable collector would
-                    # otherwise hold the process open until SIGKILL.
-                    for reader in metric_readers:
-                        try:
-                            reader.shutdown(timeout_millis=SHUTDOWN_FLUSH_MILLIS)
-                        except Exception:
-                            pass
                     self._provider.shutdown(timeout_millis=SHUTDOWN_FLUSH_MILLIS)
                 except Exception:
-                    pass  # Suppress export errors at shutdown (collector may be unavailable)
+                    pass
 
+            self._stop_readers = _stop_readers
             self._graceful_shutdown = _graceful_shutdown
 
             atexit.register(_graceful_shutdown)
@@ -879,17 +887,17 @@ class OpenTelemetryBackend(MetricsBackend):
         """
 
     def stop_auto_update(self) -> None:
-        """Stop automatic metric collection.
+        """Flush and stop every metric reader, leaving the MeterProvider up.
 
-        Shuts down the MeterProvider which flushes and stops all readers.
+        OTel keeps the first provider as the process global, and a shut-down one logs a
+        warning on every meter lookup, FastAPI's per-request one included. The atexit
+        handler shuts the provider down.
         """
-        if self.enabled and hasattr(self, "_graceful_shutdown"):
+        if self.enabled and hasattr(self, "_stop_readers"):
             try:
-                # The same bounded, idempotent path the atexit handler runs, so
-                # an explicit stop followed by process exit shuts down once.
-                self._graceful_shutdown()
+                self._stop_readers()
             except Exception as e:
-                logger.error(f"Error shutting down OpenTelemetry: {e}")
+                logger.error(f"Error stopping OpenTelemetry metric readers: {e}")
 
     def update(self) -> None:
         """Update metrics immediately.
