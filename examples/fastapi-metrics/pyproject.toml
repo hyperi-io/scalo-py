@@ -13,8 +13,8 @@ description = "Example demonstrating scalo Prometheus metrics with FastAPI"
 requires-python = ">=3.15"
 dependencies = [
     "scalo>=2.31.0",
-    "fastapi>=0.142.2",
-    "uvicorn>=0.54.0",
+    "fastapi>=0.165.2",
+    "uvicorn>=0.56.0",
     "httpx>=0.28.0",  # For testing
 ]
 

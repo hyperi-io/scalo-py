@@ -21,7 +21,8 @@ from pathlib import Path
 import pytest
 
 # Server-side packages the CLI must never load: the spec is all it reads.
-_SERVER_MODULES = ("fastapi", "starlette", "uvicorn", "mcp", "pydantic")
+# pydantic is not one of them: typer depends on it from 0.29.
+_SERVER_MODULES = ("fastapi", "starlette", "uvicorn", "mcp")
 
 _WIDGETS_SPEC = Path(__file__).resolve().parents[1] / "fixtures" / "openapi" / "widgets.yaml"
 

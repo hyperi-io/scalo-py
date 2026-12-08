@@ -44,7 +44,7 @@ Base runtime deps (transitive): dynaconf, loguru, python-dotenv, pyyaml, mergede
 | `secrets` | every `secrets-*` package above | none | [api/secrets.md](api/secrets.md) |
 | `version-check` | nothing: the check uses httpx when it is installed and is skipped without it | none | [api/version-check.md](api/version-check.md) |
 | `enhanced` | nothing | none | none |
-| `dev` | pytest, ruff, mypy, ty, bandit, pip-audit, vulture, moto, faker, pre-commit and the rest of the test and lint tools | none | for contributing to scalo-py |
+| `dev` | pytest, ruff, ty, pip-audit, vulture, moto, faker, pre-commit and the rest of the test and lint tools | none | for contributing to scalo-py |
 | `docs` | sphinx, sphinx-rtd-theme, myst-parser, sphinx-autobuild | none | for building docs |
 
 Four extras install every package of another, so list one of each pair rather than both.

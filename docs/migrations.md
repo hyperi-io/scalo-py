@@ -2,7 +2,13 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
-## Next release -- `cnsa2` is the default TLS profile, and a peer that can't do it gets a TLS exception (BEHAVIOUR and API CHANGE)
+## Next release -- Raised dependency floors
+
+The install floors move to the versions scalo is tested on: loguru 0.8.0, typer 0.29.3, fastapi 0.165.2 (`[api]`), prometheus-client 0.26.0 and opentelemetry-exporter-prometheus 0.67b1 (`[metrics]`, `[opentelemetry]`). rich becomes a base dependency, since `scalo.cli` prints through it. starlette and pydantic-core join `[api]`, and botocore joins `[secrets-aws]` and `[secrets]`. Each came in through a dependency before, so an install that resolved before still resolves unless it pins one below its floor. typer 0.29 depends on pydantic, so the base install now carries pydantic. fastapi 0.165.2 adds its own OTLP exporters only with `auto_configure: True` or `FASTAPI_OTEL_AUTO_CONFIGURE=true`, so the default no longer doubles scalo's trace export.
+
+**Consumer adjustment** -- a lock holding any of those below its new floor moves up on its next `uv lock`.
+
+## 2.32.20 -- `cnsa2` is the default TLS profile, and a peer that can't do it gets a TLS exception (BEHAVIOUR and API CHANGE)
 
 scalo has three TLS profiles, `cnsa2` (the default), `cnsa2-strict` and the client-only `public-web`, as scalo-rs has. `standard`, `strong`, `commercial`, `prod`, `devtest` and `highsec` raise `ValueError`:
 
@@ -41,7 +47,7 @@ In code, `ssl_context(exception=...)`, `server_ssl_context(exception=...)` and `
 | `config_text(profile, allow_tls12)`, `Floor(profile, allow_tls12)` | `config_text(profile)`, `Floor(profile, tls12)`, `tls12` the exception's name or None |
 | the parity fixture, in the tests | `scalo/crypto/data/crypto_profiles_parity.json`, shipped beside IANA's three TLS registries |
 
-## Next release -- A Kafka connection takes a TLS exception, and owns its TLS lists (BEHAVIOUR CHANGE)
+## 2.32.20 -- A Kafka connection takes a TLS exception, and owns its TLS lists (BEHAVIOUR CHANGE)
 
 A Kafka `tls.exception` widens `ssl.curves.list`, `ssl.sigalgs.list` and the TLS 1.2 suites in `ssl.cipher.suites`. A TLS 1.3 suite in it raises, because librdkafka takes those only from the `OPENSSL_CONF` floor file. A config or a client's defaults that set `ssl.cipher.suites`, `ssl.curves.list` or `ssl.sigalgs.list` raise `ValueError` naming the exception axis to use. `versions: tls12` builds with `OPENSSL_CONF` unset or naming an operator's file, and raises under a floor file scalo writes. See [transport/kafka.md](transport/kafka.md#tls).
 
