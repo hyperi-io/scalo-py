@@ -12,8 +12,8 @@ Reads ``tests/fixtures/patterns/pii_test_fixtures.toml`` (vendored byte-
 identical from
 ``hyperi-ai/standards/patterns/pii_test_fixtures.toml``) and verifies
 that scalo-py's validators redact every ``valid`` sample, never redact
-any ``invalid`` / ``should_NOT_match`` sample, and respect the
-context-keyword requirement for context-required validators.
+any ``invalid`` / ``should_NOT_match`` sample. Nothing here reads the
+file's AU sections.
 
 The corresponding scalo-rs test will use the same TOML to drive the
 same assertions in Rust. CI fails on any divergence.
@@ -26,7 +26,6 @@ import pytest
 
 from scalo.logger.scrub import (
     FieldsConfig,
-    NationalIdsConfig,
     PiiConfig,
     PiiValidatorsConfig,
     ScrubConfig,
@@ -60,7 +59,7 @@ BARE_CARDS = NARROWING["supersedes"]["credit_card"]["unchanged"]
 # ---------------------------------------------------------------------------
 
 
-def _scrubber_only(*, credit_card=False, iban=False, email=False, phone=False, national_ids: list[str] | None = None):
+def _scrubber_only(*, credit_card=False, iban=False, email=False, phone=False):
     """Build a scrubber with L1 + L2 off and only the requested L3 validator on."""
     return build_scrubber(
         ScrubConfig(
@@ -73,7 +72,6 @@ def _scrubber_only(*, credit_card=False, iban=False, email=False, phone=False, n
                     iban=iban,
                     email=email,
                     phone=phone,
-                    national_ids=NationalIdsConfig(enabled=national_ids or []),
                 ),
             ),
         )
@@ -190,69 +188,6 @@ class TestPhoneFixtures:
 
 
 # ---------------------------------------------------------------------------
-# Context-required validators
-# ---------------------------------------------------------------------------
-
-
-class _BaseContextRequiredTest:
-    section: str
-    label: str
-    country: str = "au"
-
-    @pytest.fixture(scope="class")
-    @classmethod
-    def s(cls):
-        return _scrubber_only(national_ids=[cls.country])
-
-    def test_valid_with_context_redact(self, s):
-        section = FIXTURES[self.section]
-        for sample in section["valid_with_context"]:
-            out = s.scrub(sample)
-            # The sample text contains the keyword + value. The full
-            # sample may not be redacted (keyword survives), but the
-            # value substring must be gone and the label must appear.
-            assert f"[{self.label}_REDACTED]" in out, (
-                f"{self.section}: valid+context {sample!r} not redacted: out={out!r}"
-            )
-
-    def test_invalid_in_context_pass_through(self, s):
-        section = FIXTURES[self.section]
-        for sample in section.get("invalid_in_context", []):
-            out = s.scrub(sample)
-            assert f"[{self.label}_REDACTED]" not in out, (
-                f"{self.section}: invalid+context {sample!r} wrongly redacted: out={out!r}"
-            )
-
-    def test_should_not_match(self, s):
-        section = FIXTURES[self.section]
-        for sample in section.get("should_NOT_match", []):
-            out = s.scrub(sample)
-            assert f"[{self.label}_REDACTED]" not in out, (
-                f"{self.section}: should_NOT_match {sample!r} wrongly redacted: out={out!r}"
-            )
-
-
-class TestAuAbnFixtures(_BaseContextRequiredTest):
-    section = "au_abn"
-    label = "AU_ABN"
-
-
-class TestAuAcnFixtures(_BaseContextRequiredTest):
-    section = "au_acn"
-    label = "AU_ACN"
-
-
-class TestAuTfnFixtures(_BaseContextRequiredTest):
-    section = "au_tfn"
-    label = "AU_TFN"
-
-
-class TestAuMedicareFixtures(_BaseContextRequiredTest):
-    section = "au_medicare"
-    label = "AU_MEDICARE"
-
-
-# ---------------------------------------------------------------------------
 # Fixture file integrity (catches accidental drift from canonical)
 # ---------------------------------------------------------------------------
 
@@ -274,10 +209,3 @@ class TestFixturesShape:
     def test_phone_has_valid_and_should_not_match(self):
         assert "valid" in FIXTURES["phone"]
         assert "should_NOT_match" in FIXTURES["phone"]
-
-    def test_every_context_section_marked_context_required(self):
-        for section in ("au_abn", "au_acn", "au_tfn", "au_medicare"):
-            assert FIXTURES[section]["context_required"] is True
-            assert FIXTURES[section]["keywords"]
-            assert FIXTURES[section]["valid_with_context"]
-            assert FIXTURES[section]["should_NOT_match"]

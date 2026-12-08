@@ -70,7 +70,6 @@ Each module under `src/scalo/` and what you import from it:
 | `concurrency` | `run_blocking`, `make_async`, `Bulkhead`, `gather_with_timeouts` |
 | `config` | `settings`, `get_config`, `get_environment`, `get_app_name`, `init_config_directory`, `ConfigReloader`, `DirectoryConfigStore` |
 | `crypto` | `CryptoProfile`, `ssl_context`, `TlsProfiles`: the TLS profiles the HTTP client and secrets providers share |
-| `data` | data files: gitleaks rules and national-ID definitions |
 | `ddl` | `EngineResolver`, `parse_engine`: ClickHouse table-engine selection |
 | `deployment` | `DeploymentContract`, `generate_*`, `ContractIdentity`, `test_support` |
 | `expression` | `evaluate`, `evaluate_condition`, `validate`, `compile_expression` |

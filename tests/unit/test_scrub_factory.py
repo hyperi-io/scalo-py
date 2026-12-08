@@ -9,13 +9,12 @@
 """build_scrubber() gives a LayeredScrubber, and each config toggle turns one grippo layer or rule on or off."""
 
 import pytest
-from common.fake_pii import au_abn_bare, au_abn_with_context, au_tfn_with_context, email, gb_iban, visa_card
+from common.fake_pii import email, gb_iban, visa_card
 from common.fake_secrets import aws_access_key, github_classic_pat, stripe_live_key
 
 from scalo.logger.scrub import (
     FieldsConfig,
     LayeredScrubber,
-    NationalIdsConfig,
     PiiConfig,
     PiiValidatorsConfig,
     Scrubber,
@@ -46,15 +45,10 @@ class TestBuildScrubberDefaults:
             pytest.param("user logged in with password=hunter2", "hunter2", id="credential-pair"),
             pytest.param(f"contact {email()} please", email(), id="email"),
             pytest.param(f"paid with {visa_card().replace(' ', '-')}", visa_card().replace(" ", "-"), id="card"),
-            pytest.param(au_abn_with_context(), au_abn_bare(), id="abn-with-its-keyword"),
         ],
     )
     def test_every_layer_runs_by_default(self, text, value):
         assert _gone(build_scrubber(), text, value)
-
-    def test_an_abn_with_no_keyword_before_it_stays(self):
-        bare = au_abn_bare().replace(" ", "")
-        assert bare in build_scrubber().scrub(f"Request {bare} logged")
 
     def test_tokens_are_grippos_rule_tokens(self):
         out = build_scrubber().scrub(f"password=hunter2 {email()} {github_classic_pat()}")
@@ -83,24 +77,6 @@ _TOGGLES = [
         False,
     ),
     (ScrubConfig(pii=PiiConfig(validators=PiiValidatorsConfig(iban=False))), f"iban {gb_iban()}", gb_iban(), False),
-    (
-        ScrubConfig(
-            fields=FieldsConfig(enabled=False),
-            pii=PiiConfig(validators=PiiValidatorsConfig(national_ids=NationalIdsConfig(enabled=[]))),
-        ),
-        au_abn_with_context(),
-        au_abn_bare(),
-        False,
-    ),
-    (
-        ScrubConfig(
-            fields=FieldsConfig(enabled=False),
-            pii=PiiConfig(validators=PiiValidatorsConfig(national_ids=NationalIdsConfig(enabled=["AU", "us"]))),
-        ),
-        au_tfn_with_context(),
-        au_tfn_with_context().split(": ")[-1],
-        True,
-    ),
 ]
 
 

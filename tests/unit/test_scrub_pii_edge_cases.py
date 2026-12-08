@@ -13,7 +13,6 @@ straight-line tests don't reach:
 
 - Multi-byte / non-ASCII content
 - Multiple matches per line
-- Context boundary (keyword exactly at proximity distance)
 - Thread-safety of one scrubber shared by many threads
 - Idempotency under repeated application
 - Empty / whitespace inputs
@@ -38,7 +37,6 @@ from scalo.logger.scrub import ScrubConfig, build_scrubber
         pii_only("iban"),
         pii_only("email"),
         pii_only("phone"),
-        pii_only("au"),
     ],
 )
 class TestEmptyInputs:
@@ -75,14 +73,6 @@ class TestMultipleMatches:
         assert "5555-5555-5555-4444" not in out
         assert out.count("[CREDIT_CARD_REDACTED]") == 2
 
-    def test_two_abns_with_keyword_both_redacted(self):
-        v = pii_only("au")
-        # Both have "abn" keyword nearby
-        out = v.scrub("Company A ABN: 53 004 085 616, Company B abn=53004085616")
-        assert "53 004 085 616" not in out
-        assert "53004085616" not in out
-        assert out.count("[AU_ABN_REDACTED]") == 2
-
 
 # ---------------------------------------------------------------------------
 # Non-ASCII content
@@ -99,14 +89,6 @@ class TestNonAsciiContent:
         # Surrounding CJK preserved byte-for-byte
         assert "顧客" in out
         assert "から連絡" in out
-
-    def test_abn_with_diacritic_company_name(self):
-        v = pii_only("au")
-        # German umlaut in surrounding text doesn't break detection
-        text = "Société Générale ABN: 53 004 085 616 paid"
-        out = v.scrub(text)
-        assert "53 004 085 616" not in out
-        assert "Société Générale" in out
 
     def test_email_local_part_with_diacritic(self):
         v = pii_only("email")
@@ -130,36 +112,6 @@ class TestNonAsciiContent:
         assert "alice@example.com" not in out
         assert "📧" in out
         assert "🚀" in out
-
-
-# ---------------------------------------------------------------------------
-# Context boundary tests for context-required validators
-# ---------------------------------------------------------------------------
-
-
-class TestContextBoundary:
-    def test_keyword_within_proximity_redacts(self):
-        v = pii_only("au")
-        # Keyword ~10 chars before -- well within default 30
-        out = v.scrub("ABN: x x x 53 004 085 616")
-        assert "53 004 085 616" not in out
-
-    def test_keyword_beyond_proximity_does_not_redact(self):
-        v = pii_only("au")
-        # Keyword 60+ chars before the candidate -- beyond default 30
-        text = "ABN section header: " + ("x " * 30) + "53 004 085 616"
-        out = v.scrub(text)
-        assert "53 004 085 616" in out, f"unexpectedly redacted: {out!r}"
-
-    def test_keyword_in_candidate_itself_does_not_count(self):
-        # "abn" appears WITHIN the digits -- should not satisfy context
-        # (we look BEFORE the candidate, not at the candidate). With
-        # the current implementation this case is moot for ABN (digits
-        # don't contain "abn") but tests the principle.
-        v = pii_only("au")
-        text = "Random text 53 004 085 616 abn"  # keyword AFTER candidate
-        out = v.scrub(text)
-        assert "53 004 085 616" in out, f"unexpectedly redacted: {out!r}"
 
 
 # ---------------------------------------------------------------------------
@@ -211,9 +163,6 @@ class TestThreadSafety:
         (pii_only("email"), "alice@example.com bob@example.com"),
         (pii_only("credit_card"), "4111-1111-1111-1111 and 5555555555554444"),
         (pii_only("iban"), "GB82WEST12345698765432"),
-        (pii_only("au"), "ABN: 53 004 085 616"),
-        (pii_only("au"), "TFN: 123 456 782"),
-        (pii_only("au"), "Medicare 2123 45670 1"),
     ],
 )
 class TestIdempotency:
@@ -238,10 +187,9 @@ class TestIdempotency:
 
 class TestLayeredCompositionPii:
     def test_every_check_runs_in_one_scrub(self):
-        text = "User alice@example.com (ABN: 53 004 085 616) paid with 4111-1111-1111-1111 to GB82WEST12345698765432"
-        out = pii_only("credit_card", "iban", "email", "phone", "au").scrub(text)
+        text = "User alice@example.com paid with 4111-1111-1111-1111 to GB82WEST12345698765432"
+        out = pii_only("credit_card", "iban", "email", "phone").scrub(text)
         assert "alice@example.com" not in out
-        assert "53 004 085 616" not in out
         assert "4111-1111-1111-1111" not in out
         assert "GB82WEST12345698765432" not in out
 

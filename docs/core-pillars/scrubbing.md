@@ -15,7 +15,7 @@ The scrubber is [grippo](https://github.com/hyperi-io/grippo-rs), a Rust library
 | L1 secrets | `secrets` | AWS keys, GitHub tokens, JWTs, private keys, third-party API keys, by gitleaks' own rule set |
 | L2 credential pairs | `fields` | `password=...`, `"token":"..."`, `CARGO_REGISTRY_TOKEN=...`, `token = "..."`, bearer tokens, URL passwords, signed URL parameters, refused header values |
 | L2 credential fields | always on | the value under a credential name in a record's fields, a dict or a header pair |
-| L3 PII | `pii` | card numbers (Luhn), IBANs (mod-97), emails (literal and percent-encoded), international phone numbers, AU ABN, ACN, TFN and Medicare |
+| L3 PII | `pii` | card numbers (Luhn), IBANs (mod-97), emails (literal and percent-encoded), international phone numbers |
 
 There is no NLP or NER layer. Each finding becomes its rule's token: `[GITHUB_PAT_REDACTED]`, `[EMAIL_REDACTED]`, and `[CREDENTIAL_FIELD_REDACTED]` for a value masked by its name. With `hash_redaction` a secret or PII value becomes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the value, keyed by `LOG_SCRUB_HASH_KEY` (16 bytes or more) or a random key per scrubber. A value masked by its name keeps the plain token.
 

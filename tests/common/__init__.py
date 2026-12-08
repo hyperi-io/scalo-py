@@ -20,8 +20,7 @@ a string that:
 
 Concrete examples -- DO use factories for: AWS keys, GitHub tokens,
 Stripe keys, JWTs, private-key blocks, credit-card numbers, IBANs,
-phone numbers in international form, and AU national IDs (ABN /
-ACN / TFN / Medicare).
+phone numbers in international form.
 
 OK to keep as inline literals: ``alice@example.com`` (RFC-2606
 placeholder domain), ``hunter2`` (well-known fake password), and

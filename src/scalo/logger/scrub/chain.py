@@ -51,8 +51,6 @@ _REMOVED_SELECTORS = frozenset({"detect-secrets", "detect-secrets-minimal"})
 # grippo's id for each PII validator toggle.
 _PII_RULES = {"credit_card": "credit-card", "iban": "iban", "email": "email", "phone": "phone"}
 
-# grippo's AU national-id checks, the only national ids it carries.
-_AU_RULES = tuple(rule for rule in grippo.PII_RULES if rule.startswith("au-"))
 
 # grippo rejects a shorter hash key unless told short_hash_key=True.
 _MIN_HASH_KEY_BYTES = 16
@@ -161,8 +159,6 @@ class LayeredScrubber:
             layers.append("pii")
             validators = config.pii.validators
             without.extend(rule for toggle, rule in _PII_RULES.items() if not getattr(validators, toggle))
-            if "au" not in {country.lower() for country in validators.national_ids.enabled}:
-                without.extend(_AU_RULES)
         return {"layers": layers, "only_rules": only, "without_rules": without or None}
 
     def _policy(self, terms: frozenset[str]) -> grippo.Scrubber:

@@ -102,10 +102,6 @@ class TestScrubConfigDefaults:
         assert v.email is True
         assert v.phone is True
 
-    def test_national_ids_default_au_only(self):
-        v = ScrubConfig().pii.validators
-        assert v.national_ids.enabled == ["au"]
-
     def test_log_levels_defaults(self):
         lev = ScrubConfig().log_levels
         assert lev.error is True

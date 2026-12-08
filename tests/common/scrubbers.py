@@ -11,7 +11,6 @@
 from scalo.logger.scrub import (
     FieldsConfig,
     LayeredScrubber,
-    NationalIdsConfig,
     PiiConfig,
     PiiValidatorsConfig,
     ScrubConfig,
@@ -21,13 +20,12 @@ from scalo.logger.scrub import (
 
 
 def pii_only(*checks: str) -> LayeredScrubber:
-    """Return a scrubber running only ``checks``: ``credit_card``, ``iban``, ``email``, ``phone`` or ``au``."""
+    """Return a scrubber running only ``checks``: ``credit_card``, ``iban``, ``email`` or ``phone``."""
     validators = PiiValidatorsConfig(
         credit_card="credit_card" in checks,
         iban="iban" in checks,
         email="email" in checks,
         phone="phone" in checks,
-        national_ids=NationalIdsConfig(enabled=["au"] if "au" in checks else []),
     )
     return build_scrubber(
         ScrubConfig(
