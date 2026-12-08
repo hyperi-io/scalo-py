@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.20](https://github.com/hyperi-io/scalo-py/compare/v2.32.19...v2.32.20) (2026-12-08)
+
+### Bug Fixes
+
+* **test:** compare the test topic across two Kafka listings ([eb1605a](https://github.com/hyperi-io/scalo-py/commit/eb1605af8dd8add4ae4532acc1425ce60dd9a204))
+* **tls:** default to cnsa2 with per-connection exceptions ([9d5ef61](https://github.com/hyperi-io/scalo-py/commit/9d5ef6160c4e6f7897fbc8b11cd8bdf51d0f8938))
+
 ## [2.32.19](https://github.com/hyperi-io/scalo-py/compare/v2.32.18...v2.32.19) (2026-12-08)
 
 ### Bug Fixes
