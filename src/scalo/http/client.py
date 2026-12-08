@@ -56,7 +56,7 @@ import httpx
 import stamina
 
 from scalo._bools import read_bool
-from scalo.crypto import CryptoProfile, ssl_context
+from scalo.crypto import CryptoProfile, TlsException, exception_from_config, ssl_context
 from scalo.logger import logger
 
 # Default configuration
@@ -77,23 +77,34 @@ def _apply_crypto_posture(
     crypto_profile: CryptoProfile | None,
     cafile: str | None,
     capath: str | None,
+    tls_exception: TlsException | None,
+    base_url: str | None,
 ) -> None:
     """Bake the scalo crypto TLS posture into httpx kwargs as ``verify``.
 
     Every scalo HTTP client inherits its profile's posture (TLS 1.3, AES-256-GCM,
     post-quantum key exchange first, verified certificates) with no per-call
-    config. Skipped when the caller passes its own context as ``verify=`` or
-    opts out with ``crypto_profile=None`` (plain httpx defaults).
+    config, widened by ``tls_exception``. Skipped when the caller passes its own
+    context as ``verify=`` or opts out with ``crypto_profile=None`` (plain httpx
+    defaults).
 
     Raises:
-        ValueError: ``verify=False``, because certificate verification is always on.
+        ValueError: ``verify=False``, because certificate verification is always on, an
+            exception the profile refuses, or ``tls_exception`` with ``verify=`` or ``crypto_profile=None``.
     """
     if client_kwargs.get("verify") is False:
         raise ValueError(
             "HttpClient verify=False: certificate verification is always on, so pass cafile= for a private CA"
         )
+    if tls_exception is not None and (crypto_profile is None or "verify" in client_kwargs):
+        raise ValueError(
+            f"HttpClient tls_exception `{tls_exception.name}` widens scalo's TLS context, so it can't go with "
+            "verify= or crypto_profile=None"
+        )
     if crypto_profile is not None and "verify" not in client_kwargs:
-        client_kwargs["verify"] = ssl_context(crypto_profile, cafile=cafile, capath=capath)
+        client_kwargs["verify"] = ssl_context(
+            crypto_profile, cafile=cafile, capath=capath, exception=tls_exception, connection=base_url
+        )
 
 
 def _describe(error: httpx.HTTPError) -> str:
@@ -218,6 +229,11 @@ def _cascade_kwargs() -> dict[str, Any]:
         kwargs["retry_non_idempotent"] = read_bool(section["retry_non_idempotent"], "http_client.retry_non_idempotent")
     if section.get("user_agent"):
         kwargs["headers"] = {"User-Agent": str(section["user_agent"])}
+    tls = section.get("tls") or {}
+    if tls.get("profile") is not None:
+        kwargs["crypto_profile"] = CryptoProfile.parse(str(tls["profile"]))
+    if tls.get("exception") is not None:
+        kwargs["tls_exception"] = exception_from_config(tls["exception"])
     return kwargs
 
 
@@ -255,9 +271,10 @@ class HttpClient:
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         *,
-        crypto_profile: CryptoProfile | None = CryptoProfile.STANDARD,
+        crypto_profile: CryptoProfile | None = CryptoProfile.DEFAULT,
         cafile: str | None = None,
         capath: str | None = None,
+        tls_exception: TlsException | None = None,
         retry_non_idempotent: bool = False,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         min_retry_interval: float = MIN_RETRY_INTERVAL,
@@ -270,11 +287,12 @@ class HttpClient:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
             retries: Retries after the first attempt (default: 3, so 4 attempts)
-            crypto_profile: TLS posture to bake in (default STANDARD, TLS 1.3, and 1.2 only with
-                ``tls.profiles.standard.allow_tls12``). ``None`` opts out (plain httpx defaults). See
-                :func:`scalo.crypto.ssl_context`.
+            crypto_profile: TLS posture to bake in (default cnsa2). ``None`` opts out (plain httpx
+                defaults). See :func:`scalo.crypto.ssl_context`.
             cafile: PEM CA file for verifying an internal-CA peer (optional).
             capath: OpenSSL CA directory (optional).
+            tls_exception: What the peer needs beyond the profile, such as ``public_pki`` for a
+                public CA chain (optional). See :class:`scalo.crypto.TlsException`.
             retry_non_idempotent: Retry POST and PATCH without an idempotency key. Only for
                 endpoints that dedupe, or a POST that only reads.
             connect_timeout: Seconds to wait for a connection (default: 10.0).
@@ -289,7 +307,7 @@ class HttpClient:
         self._retry_non_idempotent = retry_non_idempotent
         self._min_retry_interval = min_retry_interval
         self._max_retry_interval = max_retry_interval
-        _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath)
+        _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath, tls_exception, base_url)
         self._client = httpx.Client(
             base_url=base_url or "",
             timeout=httpx.Timeout(timeout, connect=connect_timeout),
@@ -308,7 +326,10 @@ class HttpClient:
 
         Keys, as scalo-rs reads them: ``timeout_secs`` (30), ``connect_timeout_secs`` (10),
         ``max_retries`` (3), ``min_retry_interval_ms`` (100), ``max_retry_interval_ms`` (30000),
-        ``retry_non_idempotent`` (false) and ``user_agent``.
+        ``retry_non_idempotent`` (false), ``user_agent``, and ``tls.profile`` and ``tls.exception``.
+
+        Raises:
+            ValueError: An unknown ``tls.profile``, or a malformed ``tls.exception``.
         """
         return cls(base_url, **(_cascade_kwargs() | kwargs))
 
@@ -501,9 +522,10 @@ class AsyncHttpClient:
         timeout: float = DEFAULT_TIMEOUT,
         retries: int = DEFAULT_RETRIES,
         *,
-        crypto_profile: CryptoProfile | None = CryptoProfile.STANDARD,
+        crypto_profile: CryptoProfile | None = CryptoProfile.DEFAULT,
         cafile: str | None = None,
         capath: str | None = None,
+        tls_exception: TlsException | None = None,
         retry_non_idempotent: bool = False,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         min_retry_interval: float = MIN_RETRY_INTERVAL,
@@ -516,11 +538,12 @@ class AsyncHttpClient:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
             retries: Retries after the first attempt (default: 3, so 4 attempts)
-            crypto_profile: TLS posture to bake in (default STANDARD, TLS 1.3, and 1.2 only with
-                ``tls.profiles.standard.allow_tls12``). ``None`` opts out (plain httpx defaults). See
-                :func:`scalo.crypto.ssl_context`.
+            crypto_profile: TLS posture to bake in (default cnsa2). ``None`` opts out (plain httpx
+                defaults). See :func:`scalo.crypto.ssl_context`.
             cafile: PEM CA file for verifying an internal-CA peer (optional).
             capath: OpenSSL CA directory (optional).
+            tls_exception: What the peer needs beyond the profile, such as ``public_pki`` for a
+                public CA chain (optional). See :class:`scalo.crypto.TlsException`.
             retry_non_idempotent: Retry POST and PATCH without an idempotency key. Only for
                 endpoints that dedupe, or a POST that only reads.
             connect_timeout: Seconds to wait for a connection (default: 10.0).
@@ -535,7 +558,7 @@ class AsyncHttpClient:
         self._retry_non_idempotent = retry_non_idempotent
         self._min_retry_interval = min_retry_interval
         self._max_retry_interval = max_retry_interval
-        _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath)
+        _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath, tls_exception, base_url)
         self._client = httpx.AsyncClient(
             base_url=base_url or "",
             timeout=httpx.Timeout(timeout, connect=connect_timeout),

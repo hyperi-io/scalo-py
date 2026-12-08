@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 
 from .._bools import read_bool
 from .._env_compat import control_var
+from ..crypto import TlsException, exception_from_config
 from .cache import DiskCache
 from .exceptions import (
     ProviderError,
@@ -149,7 +150,17 @@ def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
         ca_cert=cfg.get("ca_cert") or _vault_env("VAULT_CACERT"),
         skip_verify=bool(skip_verify),
         timeout_secs=_vault_timeout() if timeout_secs is None else timeout_secs,
+        tls_exception=_tls_exception(cfg),
     )
+
+
+def _tls_exception(cfg: Mapping[str, Any]) -> TlsException | None:
+    """Read the TLS exception under a provider section's ``tls.exception``.
+
+    Raises:
+        TlsExceptionError: What :func:`scalo.crypto.exception_from_config` refuses.
+    """
+    return exception_from_config((cfg.get("tls") or {}).get("exception"))
 
 
 def _openbao_config_from_env() -> OpenBaoConfig | None:
@@ -427,7 +438,7 @@ class SecretsManager:
         """Parse Kubernetes config. Every path defaults to where the kubelet mounts the pod's service account.
 
         Raises:
-            ValueError: No ``secret_name``, or a malformed Secret name or namespace.
+            ValueError: No ``secret_name``, a malformed Secret name or namespace, or a malformed ``tls.exception``.
         """
         if not cfg.get("secret_name"):
             raise ValueError("kubernetes secrets config needs secret_name, the Secret whose keys it reads and writes")
@@ -441,7 +452,11 @@ class SecretsManager:
             "timeout_secs",
             "conflict_retries",
         )
-        return KubernetesConfig(secret_name=cfg["secret_name"], **{name: cfg[name] for name in optional if name in cfg})
+        return KubernetesConfig(
+            secret_name=cfg["secret_name"],
+            tls_exception=_tls_exception(cfg),
+            **{name: cfg[name] for name in optional if name in cfg},
+        )
 
     async def get(
         self,

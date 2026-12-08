@@ -28,7 +28,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from scalo.crypto import CryptoProfile, TlsProfiles
+from scalo.crypto import CryptoProfile, ExceptionAxis, TlsException, TlsExceptionError, exception_from_config
+from scalo.crypto.exception import widen
+from scalo.crypto.profile import check_cascade
 from scalo.kafka.openssl_floor import Floor
 from scalo.logger.filters import is_credential_name
 
@@ -149,7 +151,57 @@ _TLS_FIELDS = (
     "pin_sha256",
     "server_name",
     "key_share",
+    "exception",
 )
+
+# The librdkafka keys that set a TLS list, and the exception axis that widens each instead.
+_TLS_LIST_KEYS = (
+    ("ssl.cipher.suites", ExceptionAxis.CIPHERS),
+    ("ssl.curves.list", ExceptionAxis.GROUPS),
+    ("ssl.sigalgs.list", ExceptionAxis.SIGNATURES),
+)
+
+# The TLS 1.2 suites librdkafka's cipher list holds a TLS 1.2 peer to while no floor file keeps TLS 1.2 off.
+_TLS12_BOUND = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+
+
+def librdkafka_tls_settings(profile: CryptoProfile, exception: TlsException | None = None) -> dict[str, str]:
+    """Return the librdkafka TLS lists for ``profile`` widened by ``exception``, as scalo-rs sets them.
+
+    librdkafka sets no TLS 1.3 suite or version per client, so an exception widens ``ssl.curves.list``
+    and ``ssl.sigalgs.list``, and its TLS 1.2 suites replace ``ssl.cipher.suites``. The version floor
+    and the TLS 1.3 suites reach OpenSSL through :mod:`scalo.kafka.openssl_floor`.
+
+    Args:
+        profile: The profile.
+        exception: What the connection adds, or None.
+
+    Returns:
+        ``ssl.cipher.suites``, ``ssl.curves.list`` and ``ssl.sigalgs.list``.
+
+    Raises:
+        ValueError: The exception's own refusals, or a TLS 1.3 suite in it.
+    """
+    lists = profile.openssl_lists()
+    settings = {
+        "ssl.cipher.suites": lists.tls12_ciphers or _TLS12_BOUND,
+        "ssl.curves.list": lists.groups,
+        "ssl.sigalgs.list": lists.sigalgs,
+    }
+    if exception is None:
+        return settings
+    added = widen(profile, exception).openssl()
+    if added.tls13_ciphers:
+        raise TlsExceptionError(
+            f"TLS exception `{exception.name}` ciphers: `{added.tls13_ciphers[0]}` is a TLS 1.3 suite, which a "
+            "Kafka connection takes only from the OPENSSL_CONF floor file, since librdkafka sets none per client"
+        )
+    if added.tls12:
+        settings["ssl.cipher.suites"] = ":".join(added.tls12_ciphers)
+    settings["ssl.curves.list"] = ":".join((lists.groups, *added.groups))
+    settings["ssl.sigalgs.list"] = ":".join((lists.sigalgs, *added.sigalgs))
+    return settings
+
 
 # Keys scalo-rs's ClientTlsConfig removed, and the key each became.
 _REMOVED_TLS_FIELDS = {
@@ -168,23 +220,31 @@ class KafkaTls:
     """The ``tls`` section of a Kafka config, scalo-rs's ``ClientTlsConfig`` as librdkafka can honour it.
 
     It sits under ``tls`` in the config dict a client takes, or under ``kafka.tls`` in the config
-    cascade when the dict has none. Per-profile settings such as ``allow_tls12`` live in the
-    cascade's ``tls.profiles`` section.
+    cascade when the dict has none.
 
     Attributes:
-        profile: The TLS profile, ``standard`` by default.
+        profile: The TLS profile, ``cnsa2`` by default.
         trust: ``native`` (default) trusts the OS store and ``ca_paths``, ``bundle`` trusts
             ``ca_paths`` alone, and ``platform`` is Windows' own store.
         ca_paths: CA PEM files, one path or a list.
         client_cert_path: Client certificate PEM for mutual TLS, with ``client_key_path``.
         client_key_path: Client private key PEM for mutual TLS, with ``client_cert_path``.
+        exception: What the brokers need beyond the profile: groups, signatures and TLS 1.2 suites.
     """
 
-    profile: CryptoProfile = CryptoProfile.STANDARD
+    profile: CryptoProfile = CryptoProfile.DEFAULT
     trust: str = "native"
     ca_paths: tuple[str, ...] = ()
     client_cert_path: str | None = None
     client_key_path: str | None = None
+    exception: TlsException | None = None
+
+    @property
+    def tls12_exception(self) -> str | None:
+        """The exception's name when it enables TLS 1.2, else None."""
+        if self.exception is None or not widen(self.profile, self.exception).tls12:
+            return None
+        return self.exception.name
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> KafkaTls:
@@ -193,8 +253,8 @@ class KafkaTls:
         Raises:
             ValueError: A removed or unknown key, an unknown profile or trust, a pin, a
                 ``server_name``, a classical ``key_share``, ``platform`` off Windows or beside CA
-                files, ``bundle`` with no CA file, half a client identity, or a malformed
-                ``tls.profiles`` cascade section.
+                files, ``bundle`` with no CA file, half a client identity, a malformed
+                ``tls.profiles`` cascade section, or an exception librdkafka can't take.
         """
         fields = {str(key).lower(): value for key, value in raw.items()}
         for key in fields:
@@ -216,7 +276,7 @@ class KafkaTls:
         if key_share != "profile":
             raise ValueError(f"kafka: tls.key_share: unknown `{key_share}`, expected profile or classical")
         try:
-            profile = CryptoProfile(fields.get("profile", CryptoProfile.STANDARD.value))
+            profile = CryptoProfile(fields.get("profile", CryptoProfile.DEFAULT.value))
         except ValueError as e:
             raise ValueError(f"kafka: tls.profile: {e}") from e
         trust = str(fields.get("trust", "native"))
@@ -239,15 +299,21 @@ class KafkaTls:
         if (cert is None) != (key is None):
             raise ValueError("kafka: tls: mutual TLS needs both client_cert_path and client_key_path")
         try:
-            TlsProfiles.from_cascade()
+            check_cascade()
         except ValueError as e:
             raise ValueError(f"kafka: {e}") from e
+        try:
+            exception = exception_from_config(fields.get("exception"))
+            librdkafka_tls_settings(profile, exception)
+        except ValueError as e:
+            raise ValueError(f"kafka: tls: {e}") from e
         return cls(
             profile=profile,
             trust=trust,
             ca_paths=ca_paths,
             client_cert_path=None if cert is None else str(cert),
             client_key_path=None if key is None else str(key),
+            exception=exception,
         )
 
     def librdkafka_properties(self, security_protocol: Any) -> dict[str, str]:
@@ -269,13 +335,9 @@ class KafkaTls:
             properties["ssl.certificate.location"] = self.client_cert_path
             properties["ssl.key.location"] = self.client_key_path
         if _runs_tls(security_protocol):
-            lists = self.profile.openssl_lists(TlsProfiles.from_cascade().allow_tls12(self.profile))
-            # With TLS 1.2 off librdkafka still takes a cipher list, so standard's TLS 1.2 suites bound it.
-            standard_tls12 = CryptoProfile.STANDARD.openssl_lists(allow_tls12=True).tls12_ciphers
-            properties["ssl.cipher.suites"] = lists.tls12_ciphers or standard_tls12
-            if lists.apply_groups_and_sigalgs:
-                properties["ssl.curves.list"] = lists.groups
-                properties["ssl.sigalgs.list"] = lists.sigalgs
+            properties.update(librdkafka_tls_settings(self.profile, self.exception))
+            if self.exception is not None:
+                widen(self.profile, self.exception).log_once("kafka")
         return properties
 
 
@@ -368,8 +430,9 @@ def merge_config(
 
     User configuration takes precedence over defaults. The ``tls`` section (see :class:`KafkaTls`)
     becomes librdkafka's ``ssl.*`` properties, and a raw ``ssl.*`` key in the user config wins
-    over the one it sets. With TLS on and no CA named, the client trusts the default CA (see
-    :func:`_default_ca_location`). Certificate verification is always on.
+    over the one it sets, except the three TLS lists the profile owns. With TLS on and no CA named,
+    the client trusts the default CA (see :func:`_default_ca_location`). Certificate verification is
+    always on.
 
     Args:
         user_config: User-provided configuration
@@ -380,8 +443,17 @@ def merge_config(
         librdkafka client from it (see :mod:`scalo.kafka.openssl_floor`).
 
     Raises:
-        ValueError: The ``tls`` section is malformed.
+        ValueError: The ``tls`` section is malformed, or the config or defaults set
+            ``ssl.cipher.suites``, ``ssl.curves.list`` or ``ssl.sigalgs.list``.
     """
+    for layer in (user_config, defaults):
+        for key in layer:
+            axis = next((axis for name, axis in _TLS_LIST_KEYS if str(key).lower() == name), None)
+            if axis is not None:
+                raise ValueError(
+                    f"kafka: `{key}` sets a TLS list scalo derives from tls.profile: widen the profile with "
+                    f"tls.exception `{axis}` instead"
+                )
     raw_config = {key: value for key, value in user_config.items() if key != "tls"}
     protocol = raw_config.get("security.protocol", defaults.get("security.protocol"))
     section = _tls_section(user_config)
@@ -414,7 +486,7 @@ def merge_config(
 
     floor = None
     if runs_tls:
-        floor = Floor(section.profile, TlsProfiles.from_cascade().allow_tls12(section.profile))
+        floor = Floor(section.profile, section.tls12_exception)
     return MergedConfig(merged, floor)
 
 

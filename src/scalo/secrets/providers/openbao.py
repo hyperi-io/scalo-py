@@ -116,14 +116,16 @@ class OpenBaoProvider(VersionedProvider):
         return headers
 
     def _get_ssl_context(self) -> ssl.SSLContext:
-        """Build the OpenBao TLS context on the default ``standard`` profile.
+        """Build the OpenBao TLS context on the default ``cnsa2`` profile, widened by ``tls_exception``.
 
         ``ca_cert`` is the trust anchor. ``skip_verify``, scalo-rs's Vault setting, drops only the
         peer-certificate check and keeps the profile's floor.
         """
         from scalo.crypto import ssl_context
 
-        ctx = ssl_context(cafile=self._config.ca_cert or None)
+        ctx = ssl_context(
+            cafile=self._config.ca_cert or None, exception=self._config.tls_exception, connection=self._config.address
+        )
         if self._config.skip_verify:
             # check_hostname goes first: CERT_NONE while it is True raises ValueError.
             ctx.check_hostname = False

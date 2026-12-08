@@ -69,7 +69,7 @@ Each module under `src/scalo/` and what you import from it:
 | `cli` | `ServiceApp`, `CommonArgs`, `VersionInfo`, re-exported Typer types, and `cli.openapi`, a CLI built from a spec (the `cli` extra) |
 | `concurrency` | `run_blocking`, `make_async`, `Bulkhead`, `gather_with_timeouts` |
 | `config` | `settings`, `get_config`, `get_environment`, `get_app_name`, `init_config_directory`, `ConfigReloader`, `DirectoryConfigStore` |
-| `crypto` | `CryptoProfile`, `ssl_context`, `TlsProfiles`: the TLS profiles the HTTP client and secrets providers share |
+| `crypto` | `CryptoProfile`, `TlsException`, `ssl_context`, `server_ssl_context`: the TLS profiles and per-connection exceptions every scalo TLS client and listener shares |
 | `ddl` | `EngineResolver`, `parse_engine`: ClickHouse table-engine selection |
 | `deployment` | `DeploymentContract`, `generate_*`, `ContractIdentity`, `test_support` |
 | `expression` | `evaluate`, `evaluate_condition`, `validate`, `compile_expression` |

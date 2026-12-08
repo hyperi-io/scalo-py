@@ -585,6 +585,25 @@ class TestManager:
             SecretsManager.from_config({"kubernetes": k8s})
         SecretsManager.from_config({"kubernetes": {**k8s, "allow_insecure_http": True}})
 
+    @pytest.mark.parametrize(
+        ("exception", "expected"),
+        [
+            (None, None),
+            ({"name": "kube", "reason": "a P-256 chain", "signatures": "ecdsa_secp256r1_sha256"}, "kube"),
+            ({"name": "kube", "reason": "a P-256 chain"}, "TLS exception `kube` widens nothing"),
+        ],
+    )
+    def test_from_config_reads_the_tls_exception(self, exception, expected):
+        from scalo.secrets.manager import SecretsManager as Manager
+
+        k8s = {"secret_name": SECRET, "tls": {"exception": exception}}
+        if expected is not None and " " in expected:
+            with pytest.raises(ValueError, match=expected):
+                Manager._parse_kubernetes_config(k8s)
+            return
+        tls_exception = Manager._parse_kubernetes_config(k8s).tls_exception
+        assert (tls_exception and tls_exception.name) == expected
+
     async def test_async_manager(self, kube_api, token_file):
         kube_api.add_secret(NAMESPACE, SECRET, {"http": b"a"})
         sm = self._manager(kube_api, token_file)

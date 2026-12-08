@@ -18,6 +18,11 @@ from pathlib import Path
 import pytest
 from confluent_kafka import TopicPartition
 
+from scalo.crypto import CryptoProfile, TlsException
+from scalo.crypto.iana import data_text
+from scalo.kafka.config import ADMIN_DEFAULTS, librdkafka_tls_settings, merge_config
+from scalo.kafka.openssl_floor import Floor
+
 # =============================================================================
 # Types and Config (Foundation)
 # =============================================================================
@@ -233,11 +238,8 @@ class TestConfigMerge:
 # The tls section
 # =============================================================================
 
-_PARITY = json.loads(
-    (Path(__file__).parents[1] / "fixtures" / "crypto_profiles_parity.json").read_text(encoding="utf-8")
-)
-_KAFKA_ROWS = [(case, row) for case in _PARITY["cases"] for row in case["settings"]]
-_STANDARD_SUITES = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
+_PARITY = json.loads(data_text("crypto_profiles_parity.json"))
+_CNSA2_KAFKA = next(case["kafka"] for case in _PARITY["cases"] if case["name"] == "cnsa2")
 _CA_ONE = "-----BEGIN CERTIFICATE-----\nONE\n-----END CERTIFICATE-----\n"
 _CA_TWO = "-----BEGIN CERTIFICATE-----\nTWO\n-----END CERTIFICATE-----\n"
 
@@ -245,12 +247,12 @@ _CA_TWO = "-----BEGIN CERTIFICATE-----\nTWO\n-----END CERTIFICATE-----\n"
 @pytest.fixture
 def clean_settings(monkeypatch):
     """A throwaway settings store with no kafka or tls section, and no CA variables."""
-    import scalo.crypto
     from scalo.config import get_config, settings
+    from scalo.crypto import exception
 
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
-    monkeypatch.setattr(scalo.crypto, "_warned_once", set())
+    monkeypatch.setattr(exception, "_logged", set())
     throwaway = get_config(load_dotenv=False, merge_existing=False)
     throwaway.configure()
     monkeypatch.setattr(settings, "_wrapped", throwaway._wrapped)
@@ -276,63 +278,90 @@ def _ssl(merged: dict) -> dict:
     return {key: value for key, value in merged.items() if key.startswith("ssl.")}
 
 
-@pytest.mark.parametrize(
-    ("case", "row"), _KAFKA_ROWS, ids=[f"{c['name']}-tls12-{r['allow_tls12']}" for c, r in _KAFKA_ROWS]
-)
-def test_kafka_sets_the_lists_scalo_rs_sets(clean_settings, case, row):
-    """Each row's Kafka lists, with null where Kafka leaves the list to OpenSSL, are scalo-rs's."""
-    if case["allow_tls12_settable"]:
-        clean_settings.set("tls", {"profiles": {case["name"]: {"allow_tls12": row["allow_tls12"]}}})
+@pytest.mark.parametrize("case", _PARITY["cases"], ids=[c["name"] for c in _PARITY["cases"]])
+def test_kafka_sets_the_lists_scalo_rs_sets(clean_settings, case):
+    profile = CryptoProfile(case["name"])
+    assert librdkafka_tls_settings(profile) == case["kafka"]
     merged = _merged({"security.protocol": "SSL", "tls": {"profile": case["name"]}})
-    for key, expected in row["kafka"].items():
-        assert merged.get(key) == expected, key
+    assert {key: merged[key] for key in case["kafka"]} == case["kafka"]
+
+
+@pytest.mark.parametrize("case", _PARITY["kafka_exceptions"], ids=[c["case"] for c in _PARITY["kafka_exceptions"]])
+def test_kafka_widens_the_lists_as_scalo_rs_does(clean_settings, case):
+    """Each exception's Kafka lists, or its refusal, are scalo-rs's, through the function and the tls section."""
+    axes = {"versions": case["versions"], "ciphers": case["ciphers"]}
+    exception = TlsException("fixture", "a fixture broker", **axes)
+    tls = {"profile": case["profile"], "exception": {"name": "fixture", "reason": "a fixture broker", **axes}}
+    outcome = case["outcome"]
+    if "refused" in outcome:
+        with pytest.raises(ValueError) as raised:
+            librdkafka_tls_settings(CryptoProfile(case["profile"]), exception)
+        assert str(raised.value) == outcome["refused"]
+        with pytest.raises(ValueError) as raised:
+            _merged({"security.protocol": "SSL", "tls": tls})
+        assert str(raised.value) == "kafka: tls: " + outcome["refused"]
+        return
+    assert librdkafka_tls_settings(CryptoProfile(case["profile"]), exception) == outcome["kafka"]
+    merged = merge_config({"bootstrap.servers": "b:9093", "security.protocol": "SSL", "tls": tls}, ADMIN_DEFAULTS)
+    assert {key: merged[key] for key in outcome["kafka"]} == outcome["kafka"]
+    assert merged.tls_floor == Floor(CryptoProfile.CNSA2, "fixture" if outcome["enables_tls12"] else None)
+
+
+def test_a_kafka_exception_widens_groups_and_signatures(clean_settings):
+    tls = {
+        "exception": {
+            "name": "msk",
+            "reason": "the brokers present a public CA chain",
+            "groups": "x25519",
+            "signatures": "public_pki",
+        }
+    }
+    merged = merge_config({"bootstrap.servers": "b:9093", "security.protocol": "SSL", "tls": tls}, ADMIN_DEFAULTS)
+    assert merged["ssl.cipher.suites"] == _CNSA2_KAFKA["ssl.cipher.suites"]
+    assert merged["ssl.curves.list"] == _CNSA2_KAFKA["ssl.curves.list"] + ":x25519"
+    assert merged["ssl.sigalgs.list"].startswith(_CNSA2_KAFKA["ssl.sigalgs.list"] + ":rsa_pkcs1_sha256:")
+    assert merged.tls_floor == Floor(CryptoProfile.CNSA2)
 
 
 # security.protocol, the tls section (a callable of the CA paths), the env, the ssl.* keys merged
 _SSL_PROPERTY_CASES = [
     ("plaintext sets nothing", "PLAINTEXT", None, {}, {}),
-    ("ssl takes probe", "SSL", None, {}, {"ssl.ca.location": "probe", "ssl.cipher.suites": _STANDARD_SUITES}),
-    (
-        "sasl_ssl any case",
-        " sasl_SSL ",
-        None,
-        {},
-        {"ssl.ca.location": "probe", "ssl.cipher.suites": _STANDARD_SUITES},
-    ),
+    ("ssl takes probe", "SSL", None, {}, {"ssl.ca.location": "probe", **_CNSA2_KAFKA}),
+    ("sasl_ssl any case", " sasl_SSL ", None, {}, {"ssl.ca.location": "probe", **_CNSA2_KAFKA}),
     (
         "SSL_CERT_FILE",
         "SSL",
         None,
         {"SSL_CERT_FILE": "/etc/ca.pem", "SSL_CERT_DIR": "/etc/certs"},
-        {"ssl.ca.location": "/etc/ca.pem", "ssl.cipher.suites": _STANDARD_SUITES},
+        {"ssl.ca.location": "/etc/ca.pem", **_CNSA2_KAFKA},
     ),
     (
         "blank SSL_CERT_FILE, SSL_CERT_DIR",
         "SSL",
         None,
         {"SSL_CERT_FILE": " ", "SSL_CERT_DIR": "/etc/certs"},
-        {"ssl.ca.location": "/etc/certs", "ssl.cipher.suites": _STANDARD_SUITES},
+        {"ssl.ca.location": "/etc/certs", **_CNSA2_KAFKA},
     ),
     (
         "bundle of one",
         "SSL",
         lambda one, _two: {"trust": "bundle", "ca_paths": one},
         {},
-        {"ssl.ca.location": "<one>", "ssl.cipher.suites": _STANDARD_SUITES},
+        {"ssl.ca.location": "<one>", **_CNSA2_KAFKA},
     ),
     (
         "bundle of two",
         "SSL",
         lambda one, two: {"trust": "bundle", "ca_paths": [one, two]},
         {},
-        {"ssl.ca.pem": _CA_ONE + "\n" + _CA_TWO + "\n", "ssl.cipher.suites": _STANDARD_SUITES},
+        {"ssl.ca.pem": _CA_ONE + "\n" + _CA_TWO + "\n", **_CNSA2_KAFKA},
     ),
     (
         "unreadable CA named",
         "SSL",
         lambda one, two: {"trust": "bundle", "ca_paths": [one, two + ".missing"]},
         {},
-        {"ssl.ca.location": "<two>.missing", "ssl.cipher.suites": _STANDARD_SUITES},
+        {"ssl.ca.location": "<two>.missing", **_CNSA2_KAFKA},
     ),
     (
         "client identity on plaintext",
@@ -342,15 +371,15 @@ _SSL_PROPERTY_CASES = [
         {"ssl.certificate.location": "<one>", "ssl.key.location": "<two>"},
     ),
     (
-        "retired highsec loads as cnsa2",
+        "profile key in any case",
         "SSL",
-        lambda one, _two: {"PROFILE": "highsec", "trust": "bundle", "ca_paths": [one]},
+        lambda one, _two: {"PROFILE": "cnsa2-strict", "trust": "bundle", "ca_paths": [one]},
         {},
         {
             "ssl.ca.location": "<one>",
-            "ssl.cipher.suites": _STANDARD_SUITES,
-            "ssl.curves.list": "MLKEM1024:SecP384r1MLKEM1024:secp384r1",
-            "ssl.sigalgs.list": "ecdsa_secp384r1_sha384:mldsa87",
+            "ssl.cipher.suites": _CNSA2_KAFKA["ssl.cipher.suites"],
+            "ssl.curves.list": "MLKEM1024",
+            "ssl.sigalgs.list": "mldsa87",
         },
     ),
 ]
@@ -391,14 +420,30 @@ def test_a_raw_ssl_key_wins_over_the_tls_section(clean_settings, ca_files):
     merged = _merged(
         {
             "security.protocol": "SSL",
-            "ssl.cipher.suites": "ECDHE-RSA-AES256-GCM-SHA384",
             "ssl.ca.location": "/raw/ca.pem",
             "tls": {"profile": "cnsa2", "trust": "bundle", "ca_paths": ca_files[0]},
         }
     )
-    assert merged["ssl.cipher.suites"] == "ECDHE-RSA-AES256-GCM-SHA384"
     assert merged["ssl.ca.location"] == "/raw/ca.pem"
-    assert merged["ssl.curves.list"] == "MLKEM1024:SecP384r1MLKEM1024:secp384r1"
+    assert merged["ssl.curves.list"] == _CNSA2_KAFKA["ssl.curves.list"]
+
+
+@pytest.mark.parametrize(
+    ("key", "axis"),
+    [("ssl.cipher.suites", "ciphers"), ("SSL.Curves.List", "groups"), ("ssl.sigalgs.list", "signatures")],
+)
+@pytest.mark.parametrize("layer", ["config", "defaults"])
+def test_a_raw_tls_list_is_refused(clean_settings, key, axis, layer):
+    """The profile owns the TLS lists, so a config or a default naming one is pointed at the exception axis."""
+    user = {"bootstrap.servers": "b:9093", "security.protocol": "SSL"}
+    defaults = dict(ADMIN_DEFAULTS)
+    (user if layer == "config" else defaults)[key] = "X25519"
+    with pytest.raises(ValueError) as raised:
+        merge_config(user, defaults)
+    assert str(raised.value) == (
+        f"kafka: `{key}` sets a TLS list scalo derives from tls.profile: widen the profile with tls.exception "
+        f"`{axis}` instead"
+    )
 
 
 @pytest.mark.parametrize("source", ["settings file", "prefixed env"])
@@ -406,14 +451,14 @@ def test_the_cascade_kafka_tls_section_applies_when_the_config_has_none(clean_se
     from scalo.config import get_config, settings
 
     if source == "settings file":
-        clean_settings.set("kafka", {"tls": {"profile": "cnsa2"}})
+        clean_settings.set("kafka", {"tls": {"profile": "cnsa2-strict"}})
     else:
-        monkeypatch.setenv("DFE_KAFKA__TLS__PROFILE", "cnsa2")
+        monkeypatch.setenv("DFE_KAFKA__TLS__PROFILE", "cnsa2-strict")
         loaded = get_config(env_prefix="DFE", load_dotenv=False, merge_existing=False)
         loaded.configure()
         monkeypatch.setattr(settings, "_wrapped", loaded._wrapped)
-    assert _merged({"security.protocol": "SSL"})["ssl.sigalgs.list"] == "ecdsa_secp384r1_sha384:mldsa87"
-    assert "ssl.sigalgs.list" not in _merged({"security.protocol": "SSL", "tls": {}})
+    assert _merged({"security.protocol": "SSL"})["ssl.sigalgs.list"] == "mldsa87"
+    assert _merged({"security.protocol": "SSL", "tls": {}})["ssl.sigalgs.list"] == _CNSA2_KAFKA["ssl.sigalgs.list"]
 
 
 # the tls section, or a tls.profiles cascade section under "profiles", and the refusal
@@ -432,6 +477,14 @@ _TLS_REFUSALS = [
     ({"key_share": "hybrid"}, "tls.key_share: unknown `hybrid`, expected profile or classical"),
     ({"profile": "strongest"}, "tls.profile: unknown TLS profile `strongest`"),
     ({"profile": "fips"}, "tls.profile: TLS profile `fips` needs a FIPS 140-3 build"),
+    ({"profile": "standard"}, "tls.profile: TLS profile `standard` is retired: name cnsa2"),
+    ({"profile": "highsec"}, "tls.profile: TLS profile `highsec` is retired: name cnsa2"),
+    (
+        {"profile": "cnsa2-strict", "exception": {"name": "a", "reason": "r", "groups": "x25519"}},
+        "tls: TLS exception `a`: profile cnsa2-strict takes no exception",
+    ),
+    ({"exception": {"name": "a", "reason": "r", "curves": "x25519"}}, "tls: TLS exception: unknown field `curves`"),
+    ({"exception": {"name": "a", "reason": "r", "groups": "x9"}}, "TLS exception `a` groups: `x9` is not one"),
     ({"trust": "system"}, "tls.trust: unknown `system`, expected native, platform or bundle"),
     ({"trust": "platform"}, "tls.trust platform is Windows only for Kafka"),
     ({"trust": "bundle"}, "tls.trust bundle needs a CA file in ca_paths"),

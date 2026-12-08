@@ -7,6 +7,8 @@ from enum import Enum
 from typing import Callable
 from urllib.parse import urlsplit
 
+from scalo.crypto.exception import TlsException
+
 
 class ProviderType(Enum):
     """Secret provider types."""
@@ -162,6 +164,9 @@ class OpenBaoConfig:
     skip_verify: bool = False
     """Skip TLS certificate verification, for dev and test only. :meth:`validate` refuses it in production."""
 
+    tls_exception: TlsException | None = None
+    """What the server needs beyond the cnsa2 TLS profile, such as ``signatures: public_pki`` for a public CA chain."""
+
     timeout_secs: int = 60
     """Seconds one request may take, a login included. ``0`` sets no limit. 60 is the Vault CLI's default."""
 
@@ -316,6 +321,9 @@ class KubernetesConfig:
 
     ca_cert: str | None = f"{_SERVICE_ACCOUNT_DIR}/ca.crt"
     """CA bundle the API server's certificate is checked against. None = the system trust store."""
+
+    tls_exception: TlsException | None = None
+    """What the API server needs beyond the cnsa2 TLS profile, such as ``signatures: ecdsa_secp256r1_sha256``."""
 
     namespace_path: str = f"{_SERVICE_ACCOUNT_DIR}/namespace"
     """File holding the pod's namespace, read when ``namespace`` is None."""

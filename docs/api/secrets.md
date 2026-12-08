@@ -88,7 +88,7 @@ Each key the `openbao` section leaves out is read from Vault's own env name, the
 | `skip_verify` | false | `VAULT_SKIP_VERIFY`: `true`, `1`, `yes` or `on` |
 | `timeout_secs` | 60, the Vault CLI's, and `0` sets no limit | `VAULT_CLIENT_TIMEOUT`: whole seconds, a trailing `s` allowed |
 
-`skip_verify` drops the server certificate check and keeps the TLS 1.3 floor, with a warning. In production, when the app environment ([core-pillars/config.md](../core-pillars/config.md)) is `production` or `prod`, `OpenBaoProvider` raises `ValueError` for it, as scalo-rs does. `ca_cert` is the way to trust a private CA.
+`skip_verify` drops the server certificate check and keeps the TLS 1.3 floor, with a warning. In production, when the app environment ([core-pillars/config.md](../core-pillars/config.md)) is `production` or `prod`, `OpenBaoProvider` raises `ValueError` for it, as scalo-rs does. `ca_cert` is the way to trust a private CA. The connection runs the `cnsa2` TLS profile, and a server outside it, such as one on a public CA chain, takes `tls.exception` in the section ([crypto.md](crypto.md#exceptions)).
 
 With no `auth.method` the method is `token` when a token is found, else `approle` when a role id and secret id are, else `kubernetes` when a role is. scalo-rs reads the same names, and its legacy `OPENBAO_*`, `BAO_*`, `VAULT_TLS_SKIP_VERIFY` and `VAULT_CA_CERT` as well, but only when the config has no `secrets.openbao` section. A section there must be complete.
 
@@ -143,7 +143,7 @@ A write reads the Secret, changes one key and replaces the object with the `reso
 
 A read answered 429 or 5xx, or not answered, is tried 3 times in all, honouring `Retry-After` up to 2 s. A replace is never repeated, because one whose answer was lost may have landed. The health check logs a warning with the reason when the Secret stops being readable, and once more when it recovers.
 
-The other settings are `namespace`, `api_server`, `token_path`, `ca_cert` (`None` = the system trust store), `namespace_path` and `timeout_secs`. An `http://` `api_server` is refused, because it would send the token in cleartext, unless `allow_insecure_http` is set. A token file holding anything but an RFC 6750 bearer token is an `AuthenticationError` that names the file and never its content.
+The other settings are `namespace`, `api_server`, `token_path`, `ca_cert` (`None` = the system trust store), `namespace_path`, `timeout_secs` and `tls.exception`, which an API server on a P-256 or RSA chain needs beside the `cnsa2` TLS profile ([crypto.md](crypto.md#exceptions)). An `http://` `api_server` is refused, because it would send the token in cleartext, unless `allow_insecure_http` is set. A token file holding anything but an RFC 6750 bearer token is an `AuthenticationError` that names the file and never its content.
 
 A pod mounting the Secret sees a write after the kubelet's next sync of the mount. A `subPath` mount never does.
 

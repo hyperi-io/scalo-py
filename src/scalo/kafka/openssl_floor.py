@@ -18,6 +18,10 @@ scalo makes sure Python's OpenSSL has started, writes the floor file, points ``O
 and builds the client. A self-test then checks that librdkafka refuses a TLS 1.2 server and a TLS
 1.3 server offering only AES-128-GCM, and fails closed with :class:`ProfileUnavailableError` if it
 doesn't. An ``OPENSSL_CONF`` the environment already sets is handled as scalo-rs handles it.
+
+A first client whose TLS exception enables TLS 1.2 gets no floor file, and a later client without
+one is refused. A TLS 1.2 exception is refused under a floor scalo wrote, and where ``OPENSSL_CONF``
+names a file scalo writes.
 """
 
 import datetime
@@ -45,20 +49,18 @@ FIRST_LINE = "# scalo: the TLS floor and TLS 1.3 suites for Kafka clients, rewri
 _SELF_TEST_SECONDS = 2.0
 
 
-def config_text(profile: CryptoProfile, tls12: bool) -> str:
+def config_text(profile: CryptoProfile) -> str:
     """Return the OpenSSL config setting ``profile``'s floor, scalo-rs's file byte for byte.
+
+    An exception never changes it: each client widens its own lists, and TLS 1.2 runs with no file.
 
     Args:
         profile: The profile.
-        tls12: Whether TLS 1.2 is on, for a profile that has it.
 
     Returns:
         The file's text.
     """
-    lists = profile.openssl_lists(tls12)
-    groups = (
-        f"Groups = {lists.groups}\nSignatureAlgorithms = {lists.sigalgs}\n" if lists.apply_groups_and_sigalgs else ""
-    )
+    lists = profile.openssl_lists()
     return (
         f"{FIRST_LINE}\n"
         "openssl_conf = scalo_openssl\n\n"
@@ -69,8 +71,13 @@ def config_text(profile: CryptoProfile, tls12: bool) -> str:
         "[scalo_tls]\n"
         f"MinProtocol = {lists.min_protocol}\n"
         f"Ciphersuites = {lists.tls13_ciphersuites}\n"
-        f"{groups}"
+        f"Groups = {lists.groups}\n"
+        f"SignatureAlgorithms = {lists.sigalgs}\n"
     )
+
+
+# OpenSSL's TLS 1.3 suites when no config sets them.
+_OPENSSL_TLS13_DEFAULT = "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256"
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,32 +86,32 @@ class Floor:
 
     Attributes:
         profile: The profile.
-        tls12: Whether TLS 1.2 is on.
+        tls12: The name of the client's TLS exception when it enables TLS 1.2, which runs with no
+            floor file, else None.
     """
 
     profile: CryptoProfile
-    tls12: bool
+    tls12: str | None = None
 
     def stronger_than(self, other: Floor) -> bool:
-        """Return whether this floor's file raises ``other``'s MinProtocol or changes its TLS 1.3 Ciphersuites.
+        """Return whether this floor raises ``other``'s MinProtocol or changes its TLS 1.3 Ciphersuites.
 
         Groups and signature algorithms don't count: each client sets its own in ``ssl.curves.list`` and
         ``ssl.sigalgs.list``, which override the file's.
         """
-        mine = self.profile.openssl_lists(self.tls12)
-        theirs = other.profile.openssl_lists(other.tls12)
-        raises_min = mine.min_protocol == "TLSv1.3" and theirs.min_protocol == "TLSv1.2"
+        raises_min = self.tls12 is None and other.tls12 is not None
+        mine, theirs = self.profile.openssl_lists(), other.profile.openssl_lists()
         return raises_min or mine.tls13_ciphersuites != theirs.tls13_ciphersuites
 
     def __str__(self) -> str:
-        return f"{self.profile.value}{' with TLS 1.2' if self.tls12 else ''}"
+        return self.profile.value + (f" with TLS 1.2 (exception `{self.tls12}`)" if self.tls12 else "")
 
 
 # The floor the process's first Kafka TLS client set, or None before it, with the lock that orders them.
 _held: Floor | None = None
 _held_lock = threading.Lock()
 
-# Whether scalo wrote the held floor's file, so a later client needing more can be refused.
+# Whether scalo holds the held floor, so a later client needing more can be refused.
 _written = False
 
 
@@ -119,8 +126,8 @@ def build_client[T](factory: Callable[[Any], T], config: dict[str, Any]) -> T:
         The client.
 
     Raises:
-        ProfileUnavailableError: The floor can't be set, librdkafka ignored it, or a client asks
-            for a stronger floor than the process holds.
+        ProfileUnavailableError: The floor can't be set, librdkafka ignored it, a client asks for a
+            stronger floor than the process holds, or a client enables TLS 1.2 under a floor scalo wrote.
     """
     floor = getattr(config, "tls_floor", None)
     if floor is not None:
@@ -145,6 +152,8 @@ def apply(floor: Floor) -> None:
             _held = floor
             return
         held, written = _held, _written
+    if written and floor.tls12 and not held.tls12:
+        raise _tls12_refused(floor.tls12)
     if written and floor.stronger_than(held):
         raise ProfileUnavailableError(
             f"kafka: this client's TLS profile {floor} needs a higher TLS version floor or other TLS 1.3 suites than "
@@ -157,6 +166,16 @@ def apply(floor: Floor) -> None:
             floor,
             held,
         )
+
+
+def _tls12_refused(exception: str) -> ProfileUnavailableError:
+    """The error for a client whose exception enables TLS 1.2 under a floor scalo writes."""
+    return ProfileUnavailableError(
+        f"kafka: tls.exception `{exception}` enables TLS 1.2, but the floor file scalo wrote at OPENSSL_CONF holds "
+        "every Kafka client in the process to TLS 1.3: turn the floor off by leaving OPENSSL_CONF unset "
+        '(`openssl_conf: ""` in the deployment contract), or point it at an OpenSSL config of your own, which scalo '
+        "leaves alone"
+    )
 
 
 def _is_ours(path: Path) -> bool:
@@ -180,21 +199,43 @@ def _write_whole(path: Path, text: str) -> None:
 def _set_first(floor: Floor) -> bool:
     """Point librdkafka's OpenSSL at ``floor`` before its first client, and prove it took.
 
+    A client whose exception enables TLS 1.2 gets no floor file, since the file holds TLS 1.3.
+
     Returns:
-        Whether scalo wrote the floor file, False where ``OPENSSL_CONF`` names an operator's.
+        Whether scalo holds the floor, False where ``OPENSSL_CONF`` names an operator's file.
 
     Raises:
-        ProfileUnavailableError: See :func:`build_client`.
+        ProfileUnavailableError: See :func:`build_client`, or a TLS 1.2 exception where ``OPENSSL_CONF``
+            names a file scalo writes.
     """
     # Python's OpenSSL reads OPENSSL_CONF once, at its first context, so it starts before the variable changes.
     ssl.create_default_context()
     named = os.environ.get("OPENSSL_CONF", "")
     if named.strip() and not _is_ours(Path(named)):
-        logger.info(
-            "kafka: OPENSSL_CONF names %s, a file scalo did not write, so its TLS floor is the operator's", named
-        )
+        if floor.tls12:
+            logger.info(
+                "kafka: TLS exception `%s` enables TLS 1.2, which the operator's OpenSSL config at OPENSSL_CONF "
+                "allows or refuses",
+                floor.tls12,
+            )
+        else:
+            logger.info(
+                "kafka: OPENSSL_CONF names %s, a file scalo did not write, so its TLS floor is the operator's", named
+            )
         return False
-    text = config_text(floor.profile, floor.tls12)
+    if floor.tls12 and named.strip():
+        raise _tls12_refused(floor.tls12)
+    if floor.tls12:
+        lists = floor.profile.openssl_lists()
+        logger.warning(
+            "kafka: OPENSSL_CONF is unset and TLS exception `%s` enables TLS 1.2, so librdkafka's OpenSSL also takes "
+            "OpenSSL's TLS 1.3 suites %s, where the profile allows %s",
+            floor.tls12,
+            _OPENSSL_TLS13_DEFAULT,
+            lists.tls13_ciphersuites,
+        )
+        return True
+    text = config_text(floor.profile)
     if named.strip():
         try:
             _write_whole(Path(named), text)
@@ -327,9 +368,10 @@ def _self_test(floor: Floor) -> None:
                 f"kafka: the TLS floor self-test for {floor} could not complete a handshake its floor allows, "
                 "so the floor can't be shown to hold"
             )
-        refused = {"TLS 1.3 with AES-128-GCM alone": server(suites="TLS_AES_128_GCM_SHA256")}
-        if not floor.tls12:
-            refused["TLS 1.2"] = server(maximum=ssl.TLSVersion.TLSv1_2)
+        refused = {
+            "TLS 1.3 with AES-128-GCM alone": server(suites="TLS_AES_128_GCM_SHA256"),
+            "TLS 1.2": server(maximum=ssl.TLSVersion.TLSv1_2),
+        }
         for what, context in refused.items():
             if _handshake(context, client).version is not None:
                 raise ProfileUnavailableError(

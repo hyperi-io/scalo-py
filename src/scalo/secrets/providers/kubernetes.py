@@ -268,7 +268,7 @@ class KubernetesProvider(SecretProvider):
         return f"https://{host}:{port}"
 
     def _ssl_verify(self) -> ssl.SSLContext:
-        """The TLS context the API server is checked with, under the scalo crypto posture.
+        """The TLS context the API server is checked with, on the cnsa2 profile widened by ``tls_exception``.
 
         Raises:
             ProviderError: The CA bundle cannot be read.
@@ -276,7 +276,9 @@ class KubernetesProvider(SecretProvider):
         from scalo.crypto import ssl_context
 
         try:
-            return ssl_context(cafile=self._config.ca_cert)
+            return ssl_context(
+                cafile=self._config.ca_cert, exception=self._config.tls_exception, connection=self._base_url()
+            )
         except OSError as e:
             raise ProviderError(self.name, f"cannot load the API server CA {self._config.ca_cert}: {e}")
 
