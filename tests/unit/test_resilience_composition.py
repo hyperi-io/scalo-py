@@ -13,6 +13,8 @@ see why -- and so accidental inversion in callers shows up loudly."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import stamina
 
 from scalo.resilience.circuit_breaker import (
@@ -35,7 +37,9 @@ def _flaky(threshold: int):
     return call, calls
 
 
-_FAST = {"wait_initial": 0.001, "wait_max": 0.005, "wait_jitter": 0.001}
+def _fast_retry(on: type[Exception], attempts: int) -> Iterator[stamina.Attempt]:
+    """stamina's retry_context with millisecond waits."""
+    return iter(stamina.retry_context(on=on, attempts=attempts, wait_initial=0.001, wait_max=0.005, wait_jitter=0.001))
 
 
 def test_breaker_outside_retry_one_failure_counts_as_one():
@@ -48,7 +52,7 @@ def test_breaker_outside_retry_one_failure_counts_as_one():
     for _ in range(2):  # two logical calls
         try:
             with cb:
-                for attempt in stamina.retry_context(on=ConnectionError, attempts=2, **_FAST):
+                for attempt in _fast_retry(ConnectionError, 2):
                     with attempt:
                         call()
         except Exception:
@@ -69,7 +73,7 @@ def test_retry_outside_breaker_burns_retries_on_open_circuit():
 
     rejections = {"n": 0}
     try:
-        for attempt in stamina.retry_context(on=Exception, attempts=3, **_FAST):
+        for attempt in _fast_retry(Exception, 3):
             with attempt:
                 rejections["n"] += 1
                 with cb:
@@ -91,7 +95,7 @@ def test_breaker_outside_retry_eventual_success():
     call, calls = _flaky(threshold=1)  # fails once, then succeeds
 
     with cb:
-        for attempt in stamina.retry_context(on=ConnectionError, attempts=3, **_FAST):
+        for attempt in _fast_retry(ConnectionError, 3):
             with attempt:
                 result = call()
                 assert result == "ok"
