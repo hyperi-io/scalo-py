@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.21](https://github.com/hyperi-io/scalo-py/compare/v2.32.20...v2.32.21) (2026-12-09)
+
+### Bug Fixes
+
+* **deps:** update dependencies to 9 Dec 2026 releases ([5cdd70c](https://github.com/hyperi-io/scalo-py/commit/5cdd70c66b9e85eb2a635f6dde1e314118c68c88))
+
 ## [2.32.20](https://github.com/hyperi-io/scalo-py/compare/v2.32.19...v2.32.20) (2026-12-08)
 
 ### Bug Fixes
