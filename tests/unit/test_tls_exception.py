@@ -40,7 +40,7 @@ def test_the_iana_tables_name_each_code_point(registry, code, name):
 def test_the_fixture_axes_are_the_exception_axes():
     assert PARITY["exception"]["axes"] == [axis.value for axis in ExceptionAxis]
     assert PARITY["exception"]["name_max"] == tls_exception.NAME_MAX
-    assert PARITY["exception"]["name_reserved_any_case"] == [tls_exception.NO_EXCEPTION]
+    assert PARITY["exception"]["name_reserved_any_case"] == list(tls_exception.RESERVED_NAMES)
 
 
 @pytest.mark.parametrize("preset", PRESETS, ids=[p["name"] for p in PRESETS])
@@ -61,6 +61,10 @@ DECLARE_CASES = [
     ("a space", "old api", "r", {"groups": "x25519"}, "use at most 63 letters, digits"),
     ("no name", "", "r", {"groups": "x25519"}, "TLS exception: `name` is required"),
     ("none", "None", "r", {"groups": "x25519"}, "TLS exception name `None` is reserved"),
+    ("a profile name", "public-web", "r", {"groups": "x25519"}, "`public-web` is reserved: it names a TLS profile"),
+    ("a profile name in caps", "CNSA2", "r", {"groups": "x25519"}, "`CNSA2` is reserved: it names a TLS profile"),
+    ("the strict profile", "Cnsa2-Strict", "r", {"groups": "x25519"}, "`Cnsa2-Strict` is reserved"),
+    ("a profile name inside", "public-web-legacy", "r", {"groups": "x25519"}, None),
     ("no reason", "a", " ", {"groups": "x25519"}, "`reason` is required: say why this peer can't do profile cnsa2"),
     ("no axis", "a", "r", {}, "TLS exception `a` widens nothing: set versions, ciphers, groups or signatures"),
     ("empty items", "a", "r", {"groups": " , "}, "widens nothing"),

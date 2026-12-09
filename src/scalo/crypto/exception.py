@@ -44,6 +44,10 @@ NAME_MAX = 63
 # The exception label on a connection with none, so no exception takes it.
 NO_EXCEPTION = "none"
 
+# Names no exception takes in any case: a public-web client with no exception labels its handshakes
+# `public-web`, so an exception named after a profile would share its series.
+RESERVED_NAMES = (NO_EXCEPTION, *(profile.value for profile in CryptoProfile))
+
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
 
@@ -155,6 +159,11 @@ class TlsException:
             raise TlsExceptionError(
                 f"TLS exception name `{name}` is reserved: `{NO_EXCEPTION}` labels the handshakes of a connection "
                 "with no exception"
+            )
+        if name.lower() in RESERVED_NAMES:
+            raise TlsExceptionError(
+                f"TLS exception name `{name}` is reserved: it names a TLS profile, so its handshakes would share "
+                "that profile's label"
             )
         if not self.reason.strip():
             raise TlsExceptionError(
@@ -556,6 +565,7 @@ def widen(profile: CryptoProfile, exception: TlsException) -> Widening:
 __all__ = [
     "NAME_MAX",
     "NO_EXCEPTION",
+    "RESERVED_NAMES",
     "ExceptionAxis",
     "Item",
     "OpenSslAdditions",

@@ -2,66 +2,66 @@
 files:
   src/scalo/crypto/data/crypto_profiles_parity.json:
     path: tests/fixtures/crypto_profiles_parity.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
-    sha256: ae64d5ea4dd04910c3e25b7e3c690efb0a73cf4565603be76aff7d65d00ec0c9
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
+    sha256: 0f04a7c1bfe4c24c50fff69921e5f5c7f993dea06883f6664eaffef046e3e047
     source: hyperi-io/scalo-rs
   src/scalo/crypto/data/tls-parameters-4.csv:
     path: src/crypto/iana/tls-parameters-4.csv
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: 949ed87e901bb77314a96ad5a7b78c0b4b38ec56d16425efa2057a2efbd1570f
     source: hyperi-io/scalo-rs
   src/scalo/crypto/data/tls-parameters-8.csv:
     path: src/crypto/iana/tls-parameters-8.csv
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: d35959b23d588f8b4daa038788f168227cc1e909500a8a4d8412b0f6aeffbc17
     source: hyperi-io/scalo-rs
   src/scalo/crypto/data/tls-signaturescheme.csv:
     path: src/crypto/iana/tls-signaturescheme.csv
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: df70d06b074d8ef96d978ac83f5b3e232d04b59bb88a986dbc73a2242513dbf9
     source: hyperi-io/scalo-rs
   src/scalo/deployment/data/contract.schema.json:
     path: charts/scalo-service/schema/deployment-contract.v4.schema.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: 915e6849e3823c2b06835ff672abf837fab23f02c072e773470f3d97f095c22b
     source: hyperi-io/scalo-rs
   tests/fixtures/contract-parity/deployment-contract.json:
     path: tests/fixtures/contract-parity/deployment-contract.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: fcc9738f30230bdaf471609a8c186e12e6cce3ed55d4337fef50e3cc716792e2
     source: hyperi-io/scalo-rs
   tests/fixtures/contract-parity/v1-output.txt:
     path: tests/fixtures/contract-parity/v1-output.txt
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: e49fb285e62ac440bbb67494d0403d5ab0362b2ccbb9f3a1e9fa097fab86e7c7
     source: hyperi-io/scalo-rs
   tests/fixtures/env_typing_parity.json:
     path: tests/fixtures/env_typing_parity.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: 67e420a9224749b01ba2bd21d59c45a3cdd46fc05849f31c4140fb56acbd48b2
     source: hyperi-io/scalo-rs
   tests/fixtures/json_log_line_parity.json:
     path: tests/fixtures/json_log_line_parity.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: 08d90b9de46081e95161326184b2dfb34590507c67c9e7cd35253be3acc608f1
     source: hyperi-io/scalo-rs
   tests/fixtures/probe_bodies_parity.json:
     path: tests/fixtures/probe_bodies_parity.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: e2b16bf3aee68849ba77822ebeba6eae03cdddfdb85bb95848d0c22525c9002d
     source: hyperi-io/scalo-rs
   tests/fixtures/rules_corpus.json:
     path: tests/fixtures/rules_corpus.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: 5b7f6fc5e257644f604d53b938553a2e0771e0b10712485032bcde80f05baf7c
     source: hyperi-io/scalo-rs
   tests/fixtures/secrets_cache_envelope.json:
     path: tests/fixtures/secrets_cache_envelope.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: 7e3d75852b81f93bd818ea3bf74a10d674434fecb990dcf6e7c58d3223492cc5
     source: hyperi-io/scalo-rs
   tests/fixtures/secrets_stale_parity.json:
     path: tests/fixtures/secrets_stale_parity.json
-    ref: 6c44c9aaf6a41e16fdc988d407fb702b31aaff74
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: 0052925e83080cff38e658b5cbebbff027d7530cc2382a5cf7cfd7c9429244ba
     source: hyperi-io/scalo-rs
