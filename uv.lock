@@ -791,15 +791,15 @@ grpc = [
 
 [[package]]
 name = "grippo"
-version = "0.4.0"
+version = "0.4.2"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e1/89/6b11e4732286b5326dcff14b27e2664882e6d68c50e575c312bbb48ce91e/grippo-0.4.0-cp314-abi3-macosx_11_0_arm64.whl", hash = "sha256:734f869937bca57a70c072491d5a08f42b54ddaec4f5c3d1f11fc5dfb6fe9ece", size = 3355910, upload-time = "2026-12-08T09:10:40.449Z" },
-    { url = "https://files.pythonhosted.org/packages/14/49/e930a6aabbc543ef062a63b093705427b98dc4623ebdd7012ae73c66f3ff/grippo-0.4.0-cp314-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:a9d80b8cebff03edb93a6add9450b1386abbcf03c3a28095c6a8b7bc0e92e3df", size = 3233457, upload-time = "2026-12-08T09:10:42.766Z" },
-    { url = "https://files.pythonhosted.org/packages/b0/67/a3d199feb092d91695e3106a6982fd794e7ffe8e81974cce3f5f04d6384b/grippo-0.4.0-cp314-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:6b6487507a474cf4de9abc8474233c042e767dfac3fb029d702f616ae798f943", size = 3431992, upload-time = "2026-12-08T09:10:45.052Z" },
-    { url = "https://files.pythonhosted.org/packages/c8/02/03f2bfafdc7431a9d407665b2326c80a4fa0beca4d2dfda470924659b659/grippo-0.4.0-cp314-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:4f1a91000a1c4bd0d3e3a60e9c73bceb6bc05d3cf9ed51849576c18fddb7de60", size = 3232720, upload-time = "2026-12-08T09:10:47.248Z" },
-    { url = "https://files.pythonhosted.org/packages/5a/28/f90947edec586adfb607cf5fd9f0416392fd818372697b9a2a5a2a7e4a61/grippo-0.4.0-cp314-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:5326d035ea6db9053a9232177cc4eaf5751b6f9725c430cf603cf52c4127f12d", size = 3425616, upload-time = "2026-12-08T09:10:49.532Z" },
-    { url = "https://files.pythonhosted.org/packages/f6/91/57a24fc0eeb1593fbd85a97d7b6ecd96499791689059954e9f6cfc02b7d5/grippo-0.4.0-cp314-abi3-win_amd64.whl", hash = "sha256:70e0e4d4e1a062d6cef4e0f22789655a1fba6f2e848aa53168a0b665df750bc5", size = 3234385, upload-time = "2026-12-08T09:10:51.8Z" },
+    { url = "https://files.pythonhosted.org/packages/76/51/32b8c6bd438dd37a1ad0177209630bd648c66e0c697f050ca8226498af91/grippo-0.4.2-cp314-abi3-macosx_11_0_arm64.whl", hash = "sha256:77ac310b8540fc4949eb5678a6bd5996002efbc9eae71aa570b9c3f5cdff6821", size = 3374174, upload-time = "2026-12-09T19:06:15.46Z" },
+    { url = "https://files.pythonhosted.org/packages/73/f6/4f3b0834fc3294d5774c0468dc5faca8f876e61d8a48fc520759f9b51b97/grippo-0.4.2-cp314-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:537b2868ae5af0aa9d64e7bbb03327654a514600e9bcbe2ef706234bfe8cd897", size = 3250733, upload-time = "2026-12-09T19:06:17.851Z" },
+    { url = "https://files.pythonhosted.org/packages/4c/99/6a278ae781a1769ef0a254aa3ea19e10423eacc38ce2f196f5bf1eba3f58/grippo-0.4.2-cp314-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:964a2fc845f14a8a579026977ea54cff203b165c1693e1dacb1b887caf4c9aad", size = 3443495, upload-time = "2026-12-09T19:06:20.295Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/42/577271b4a64089225bba27874d587282f52e6760b013e373f7f7299f1c5b/grippo-0.4.2-cp314-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:e8e8768a9bd4717250611a0a67f2699e6b7460bf5e8fdebc0caf8bda0ea92c31", size = 3250522, upload-time = "2026-12-09T19:06:22.646Z" },
+    { url = "https://files.pythonhosted.org/packages/96/ce/b9e3b53ae41a673bba1f4136ca6140de8e6bfe5136f4b07cf4c88b4975eb/grippo-0.4.2-cp314-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:b75e8346496e99c096ef5d8ff13a23a44c6823d5abe86cb81947552410deec3d", size = 3439370, upload-time = "2026-12-09T19:06:24.927Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/a3/acac0a80f58035b1b96d3e8c6a912bb66056448c4f47453bf2ae6571f9e3/grippo-0.4.2-cp314-abi3-win_amd64.whl", hash = "sha256:7f733d2ead460b7b871f7fba396f26b7173b26763e95d5fe5181051c2ace3207", size = 3249941, upload-time = "2026-12-09T19:06:27.073Z" },
 ]
 
 [[package]]
