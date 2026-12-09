@@ -46,13 +46,16 @@ def test_the_fixture_axes_are_the_exception_axes():
 
 def test_the_catalogue_holds_the_fixture_entries_in_order():
     assert [entry.name for entry in catalogue.entries()] == [case["name"] for case in CATALOGUE_CASES]
-    assert catalogue.find("MOZILLA_intermediate").name == "mozilla-intermediate"
+    found = catalogue.find("MOZILLA_intermediate")
+    assert found is not None
+    assert found.name == "mozilla-intermediate"
     assert catalogue.find("mozilla-old") is None
 
 
 @pytest.mark.parametrize("case", CATALOGUE_CASES, ids=[c["name"] for c in CATALOGUE_CASES])
 def test_each_catalogue_entry_expands_to_its_fixture_case(case):
     entry = catalogue.find(case["name"])
+    assert entry is not None
     for axis in ExceptionAxis:
         assert list(entry.names(axis)) == case[axis], axis
         assert case[axis], axis
@@ -265,6 +268,7 @@ def test_extends_keeps_a_named_item_it_added_once():
 
 def test_iana_recommended_drops_what_openssl_lacks():
     entry = catalogue.find("iana-recommended")
+    assert entry is not None
     lacking = [name for axis in ExceptionAxis for name in entry.names(axis) if tls_exception.find(axis, name) is None]
     assert lacking == [
         "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256",
