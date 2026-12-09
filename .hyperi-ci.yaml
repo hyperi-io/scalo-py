@@ -26,6 +26,7 @@ vendor:
       src/crypto/iana/tls-parameters-4.csv: src/scalo/crypto/data/tls-parameters-4.csv
       src/crypto/iana/tls-parameters-8.csv: src/scalo/crypto/data/tls-parameters-8.csv
       src/crypto/iana/tls-signaturescheme.csv: src/scalo/crypto/data/tls-signaturescheme.csv
+      src/crypto/tlsref/guidelines-6.0.json: src/scalo/crypto/data/tlsref-guidelines-6.0.json
       tests/fixtures/probe_bodies_parity.json: tests/fixtures/probe_bodies_parity.json
 
 test:

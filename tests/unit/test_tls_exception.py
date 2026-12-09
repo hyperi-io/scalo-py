@@ -12,12 +12,13 @@ import json
 
 import pytest
 
-from scalo.crypto import CryptoProfile, ExceptionAxis, TlsException, TlsExceptionError, exception_from_config
+from scalo.crypto import CryptoProfile, ExceptionAxis, TlsException, TlsExceptionError, catalogue, exception_from_config
 from scalo.crypto import exception as tls_exception
-from scalo.crypto.iana import Registry, data_text, table
+from scalo.crypto.iana import Registry, data_text, recommended, table
 
 PARITY = json.loads(data_text("crypto_profiles_parity.json"))
 PRESETS = PARITY["exception"]["presets"]
+CATALOGUE_CASES = PARITY["catalogue"]["cases"]
 VERSIONS, CIPHERS, GROUPS, SIGNATURES = ExceptionAxis
 
 
@@ -43,6 +44,28 @@ def test_the_fixture_axes_are_the_exception_axes():
     assert PARITY["exception"]["name_reserved_any_case"] == list(tls_exception.RESERVED_NAMES)
 
 
+def test_the_catalogue_holds_the_fixture_entries_in_order():
+    assert [entry.name for entry in catalogue.entries()] == [case["name"] for case in CATALOGUE_CASES]
+    assert catalogue.find("MOZILLA_intermediate").name == "mozilla-intermediate"
+    assert catalogue.find("mozilla-old") is None
+
+
+@pytest.mark.parametrize("case", CATALOGUE_CASES, ids=[c["name"] for c in CATALOGUE_CASES])
+def test_each_catalogue_entry_expands_to_its_fixture_case(case):
+    entry = catalogue.find(case["name"])
+    for axis in ExceptionAxis:
+        assert list(entry.names(axis)) == case[axis], axis
+        assert case[axis], axis
+
+
+def test_recommended_reads_each_registry_by_its_header():
+    ciphers = recommended(Registry.CIPHERS)
+    assert "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384" in ciphers
+    assert "TLS_RSA_WITH_AES_128_CBC_SHA" not in ciphers
+    assert recommended(Registry.GROUPS) == ("secp256r1", "secp384r1", "x25519", "x448", "X25519MLKEM768")
+    assert "rsa_pkcs1_sha1" not in recommended(Registry.SIGNATURES)
+
+
 @pytest.mark.parametrize("preset", PRESETS, ids=[p["name"] for p in PRESETS])
 def test_each_preset_rule_picks_scalo_rs_vectors(preset):
     found = tls_exception._preset(ExceptionAxis(preset["axis"]), preset["name"])
@@ -66,7 +89,9 @@ DECLARE_CASES = [
     ("the strict profile", "Cnsa2-Strict", "r", {"groups": "x25519"}, "`Cnsa2-Strict` is reserved"),
     ("a profile name inside", "public-web-legacy", "r", {"groups": "x25519"}, None),
     ("no reason", "a", " ", {"groups": "x25519"}, "`reason` is required: say why this peer can't do profile cnsa2"),
-    ("no axis", "a", "r", {}, "TLS exception `a` widens nothing: set versions, ciphers, groups or signatures"),
+    ("no axis", "a", "r", {}, "TLS exception `a` widens nothing: set extends, versions, ciphers, groups or signatures"),
+    ("extends alone", "a", "r", {"extends": "mozilla-intermediate, iana-recommended"}, None),
+    ("an empty extends", "a", "r", {"extends": " , "}, "widens nothing: set extends"),
     ("empty items", "a", "r", {"groups": " , "}, "widens nothing"),
 ]
 
@@ -107,8 +132,12 @@ def test_an_axis_takes_a_comma_list_a_list_or_a_code_point(value, names):
         ("tls12", "TLS exception: `exception` is not a mapping"),
         ({"name": "a", "reason": "r", "curves": "x25519"}, "unknown field `curves`"),
         ({"name": "a", "groups": "x25519"}, "`reason` is required"),
+        (
+            {"name": "s3", "reason": "r", "extends": ["mozilla-intermediate", "iana-recommended"]},
+            TlsException("s3", "r", extends="mozilla-intermediate, iana-recommended"),
+        ),
     ],
-    ids=["none", "mapping", "any case", "not a mapping", "unknown field", "no reason"],
+    ids=["none", "mapping", "any case", "not a mapping", "unknown field", "no reason", "extends"],
 )
 def test_exception_from_config(raw, expected):
     if isinstance(expected, str):
@@ -175,6 +204,26 @@ RESOLVE_CASES = [
     ("an unknown group", {"groups": "x448x"}, "TLS exception `edge` groups: `x448x` is not one this build has"),
     ("an unknown preset", {"signatures": "public-pki-2"}, "`public-pki-2` is not one this build has"),
     ("TLS 1.1", {"versions": "TLSv1_1"}, "`TLSv1_1` is not one this build has"),
+    (
+        "extends mozilla-modern",
+        {"extends": "mozilla-modern"},
+        {
+            CIPHERS: ("TLS_AES_128_GCM_SHA256", "TLS_CHACHA20_POLY1305_SHA256"),
+            GROUPS: ("X25519MLKEM768", "x25519", "secp256r1"),
+            SIGNATURES: ("ecdsa_secp256r1_sha256",),
+        },
+    ),
+    (
+        "an unknown entry",
+        {"extends": "mozilla-old"},
+        "TLS exception `edge` extends `mozilla-old`: not a configuration scalo has: use `mozilla-modern`, "
+        "`mozilla-intermediate`, `iana-recommended`",
+    ),
+    (
+        "a named item the profile has, after extends",
+        {"extends": "mozilla-modern", "groups": "secp384r1"},
+        "`secp384r1` is already in profile cnsa2",
+    ),
 ]
 
 
@@ -197,6 +246,53 @@ def test_a_tls13_suite_leaves_the_tls12_preset_its_suites():
     exception = TlsException("edge", "r", versions="tls12", ciphers="TLS_AES_128_GCM_SHA256")
     widening = tls_exception.widen(CryptoProfile.CNSA2, exception)
     assert widening.labels(CIPHERS) == ("TLS_AES_128_GCM_SHA256", *TLS12_SUITES)
+
+
+def test_extends_keeps_a_named_item_it_added_once():
+    exception = TlsException("edge", "r", extends="Mozilla_Intermediate", groups="x25519")
+    additions = tls_exception.widen(CryptoProfile.CNSA2, exception).openssl()
+    assert additions.tls12
+    assert additions.tls12_ciphers == (
+        "ECDHE-ECDSA-AES128-GCM-SHA256",
+        "ECDHE-RSA-AES128-GCM-SHA256",
+        "ECDHE-ECDSA-AES256-GCM-SHA384",
+        "ECDHE-RSA-AES256-GCM-SHA384",
+        "ECDHE-ECDSA-CHACHA20-POLY1305",
+        "ECDHE-RSA-CHACHA20-POLY1305",
+    )
+    assert additions.groups == ("X25519MLKEM768", "x25519", "secp256r1")
+
+
+def test_iana_recommended_drops_what_openssl_lacks():
+    entry = catalogue.find("iana-recommended")
+    lacking = [name for axis in ExceptionAxis for name in entry.names(axis) if tls_exception.find(axis, name) is None]
+    assert lacking == [
+        "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256",
+        "TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384",
+        "TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256",
+    ]
+    widening = tls_exception.widen(CryptoProfile.CNSA2, TlsException("edge", "r", extends="iana-recommended"))
+    assert widening.tls12
+    assert "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256" not in widening.labels(CIPHERS)
+    assert {"ecdsa_secp521r1_sha512", "ed25519"} <= set(widening.labels(SIGNATURES))
+
+
+def test_an_entry_that_adds_nothing_is_refused():
+    held = catalogue.Entry(
+        "held",
+        {
+            "versions": (),
+            "ciphers": ("TLS_AES_256_GCM_SHA384", "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256"),
+            "groups": (),
+            "signatures": (),
+        },
+    )
+    resolver = tls_exception._Resolver(CryptoProfile.CNSA2, TlsException("edge", "r", groups="x25519"))
+    with pytest.raises(TlsExceptionError) as raised:
+        resolver.entry(held)
+    assert (
+        str(raised.value) == "TLS exception `edge` extends `held`: it adds nothing to profile cnsa2 that this build has"
+    )
 
 
 def test_the_openssl_additions_split_the_suites_by_version():
@@ -223,6 +319,7 @@ PUBLIC_WEB_CASES = [
     ("ed25519", {"signatures": "ed25519"}, {SIGNATURES: ("ed25519",)}),
     ("public_pki", {"signatures": "public_pki"}, "preset `public_pki` adds nothing to profile public-web"),
     ("tls12", {"versions": "tls12"}, "is already in profile public-web, and an exception only adds"),
+    ("extends mozilla-modern", {"extends": "mozilla-modern"}, {CIPHERS: ("TLS_CHACHA20_POLY1305_SHA256",)}),
 ]
 
 

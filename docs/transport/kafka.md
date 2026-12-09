@@ -225,7 +225,7 @@ producer = KafkaProducer({
 
 With TLS on and no CA named, `ssl.ca.location` is `SSL_CERT_FILE`, else `SSL_CERT_DIR`, else `probe`. Another raw `ssl.*` key wins over the section's. `pin_sha256`, `server_name`, a `classical` `key_share`, `bundle` with no CA file and half an identity raise `ValueError`, and so do the keys scalo-rs removed, naming their replacement.
 
-The profile owns the three TLS lists, so a config or a client's defaults that set `ssl.cipher.suites`, `ssl.curves.list` or `ssl.sigalgs.list` raise `ValueError` naming the exception axis to use. An exception with a TLS 1.3 suite raises too, because librdkafka takes those only from the floor file. A broker on a public CA chain, Amazon MSK among them, takes `public_pki`:
+The profile owns the three TLS lists, so a config or a client's defaults that set `ssl.cipher.suites`, `ssl.curves.list` or `ssl.sigalgs.list` raise `ValueError` naming the exception axis to use. An exception with a TLS 1.3 suite raises too, because librdkafka takes those only from the floor file, and so does `extends`, since every entry adds one: name the entry's TLS 1.2 suites, groups and signatures instead. A broker on a public CA chain, Amazon MSK among them, takes `public_pki`:
 
 ```python
 "tls": {

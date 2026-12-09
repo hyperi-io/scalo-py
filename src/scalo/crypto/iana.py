@@ -59,6 +59,17 @@ def table(registry: Registry) -> dict[int, str]:
     return dict(sorted(names.items()))
 
 
+@functools.cache
+def recommended(registry: Registry) -> tuple[str, ...]:
+    """Return the descriptions of the rows ``registry`` marks ``Y`` in its Recommended column, in registry order."""
+    rows = csv.reader(io.StringIO(data_text(registry.value)))
+    header = next(rows, [])
+    if "Recommended" not in header:
+        return ()
+    column = header.index("Recommended")
+    return tuple(row[1] for row in rows if len(row) > column and row[column].strip() == "Y")
+
+
 def _code(registry: Registry, value: str) -> int | None:
     """Return the code point a registry row's value names, None for a range."""
     match registry:
@@ -104,4 +115,4 @@ def format_code(code: int) -> str:
     return f"0x{code:04X}"
 
 
-__all__ = ["Registry", "data_text", "format_code", "name", "parse_code", "same_name", "table"]
+__all__ = ["Registry", "data_text", "format_code", "name", "parse_code", "recommended", "same_name", "table"]
