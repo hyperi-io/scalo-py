@@ -2,7 +2,7 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
-## Next release -- A TLS exception reaches only the hosts it names (BEHAVIOUR CHANGE)
+## 2.32.22 -- A TLS exception reaches only the hosts it names (BEHAVIOUR CHANGE)
 
 `HttpClient` and `AsyncHttpClient` with a `tls_exception` need `origins=` (or `http_client.origins`), the URLs they reach, and raise `ValueError` without them. A request or redirect to any other origin raises `scalo.http.OriginError` before it connects. A Kafka `versions: tls12` exception loads only under an operator's OpenSSL config at `OPENSSL_CONF`. With it unset the client raises `ProfileUnavailableError` in place of the warning. A file at `OPENSSL_CONF` that scalo can't read or write, that another user owns, or that group or others can write raises `ProfileUnavailableError` for every Kafka TLS client, where it was taken as the operator's. See [api/http-client.md](api/http-client.md#tls) and [transport/kafka.md](transport/kafka.md#tls-floor).
 
