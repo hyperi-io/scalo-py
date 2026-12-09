@@ -23,7 +23,7 @@ import pytest
 from scalo.crypto import CryptoProfile
 from scalo.crypto.iana import data_text
 from scalo.kafka.config import merge_config
-from scalo.kafka.openssl_floor import Floor, config_text
+from scalo.kafka.openssl_floor import Floor, Offer, admission, config_text, parse_client_hello, probe_refusal
 
 _SRC = Path(__file__).parents[2] / "src"
 _PARITY = json.loads(data_text("crypto_profiles_parity.json"))
@@ -181,10 +181,14 @@ def _run(tmp_path: Path, *args: str, openssl_conf: str | None = None) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def _operator_file(tmp_path: Path, mode: int = 0o600) -> Path:
+# An operator's OpenSSL config holding cnsa2's floor, which a file scalo didn't write must do itself.
+OPERATOR_TEXT = "# the operator's file\n" + config_text(CNSA2).partition("\n")[2]
+
+
+def _operator_file(tmp_path: Path, mode: int = 0o600, text: str = OPERATOR_TEXT) -> Path:
     """An OpenSSL config of the operator's, closed to group and others unless ``mode`` opens it."""
     path = tmp_path / "openssl.cnf"
-    path.write_text("# the operator's file\n", encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     path.chmod(mode)
     return path
 
@@ -202,8 +206,8 @@ def test_the_first_tls_client_sets_the_floor_and_python_tls_is_untouched(tmp_pat
 
 def test_a_plaintext_client_built_first_makes_the_tls_client_fail_closed(tmp_path):
     seen = _run(tmp_path, "plaintext-first", "cnsa2")
-    assert "librdkafka agreed" in seen["first"]
-    assert "an earlier Kafka client started it before the floor was set" in seen["first"]
+    assert seen["first"].startswith("kafka: librdkafka's OpenSSL offers TLS 1.3 suites ")
+    assert seen["first"].endswith("OpenSSL started before scalo wrote the floor file at OPENSSL_CONF: " + PY_STARTED)
 
 
 TLS12_REFUSED = "tls.exception `old-api` enables TLS 1.2, but the floor file scalo wrote at OPENSSL_CONF"
@@ -376,7 +380,7 @@ def test_an_operators_openssl_conf_is_left_alone(tmp_path):
     seen = _run(tmp_path, "floored", "cnsa2", openssl_conf=str(operator))
     assert seen["first"] == "built"
     assert seen["openssl_conf"] == str(operator)
-    assert operator.read_text(encoding="utf-8") == "# the operator's file\n"
+    assert operator.read_text(encoding="utf-8") == OPERATOR_TEXT
     assert seen["log"] == [
         f"INFO kafka: OPENSSL_CONF names {operator}, a file scalo did not write, so its TLS floor is the operator's"
     ]
@@ -403,3 +407,159 @@ def test_an_unwritable_scalo_openssl_conf_fails_closed(tmp_path):
     seen = _run(tmp_path, "floored", "cnsa2", openssl_conf=str(tmp_path / "missing-dir" / "openssl.cnf"))
     assert seen["first"].startswith("kafka: OPENSSL_CONF names a TLS floor file scalo can't use (")
     assert "No such file or directory" in seen["first"]
+
+
+# what the operator's file holds, the client's profile, the outcome or None for built, the TLS 1.2 line logged
+OPERATOR_PROBE_CASES = [
+    ("empty", "cnsa2", "kafka: librdkafka's OpenSSL offers TLS 1.3 suites ", None),
+    ("tls12", "cnsa2", "kafka: librdkafka's OpenSSL offers TLS 1.2, which profile cnsa2 takes only with", None),
+    ("tls12", "cnsa2+tls12", None, "INFO kafka: TLS exception `old-api` enables TLS 1.2, which librdkafka offers"),
+    ("tls13", "cnsa2+tls12", None, "WARNING kafka: TLS exception `old-api` enables TLS 1.2, but librdkafka doesn't"),
+]
+OPERATOR_TEXTS = {
+    "empty": "# the operator's file\n",
+    "tls12": OPERATOR_TEXT.replace("MinProtocol = TLSv1.3", "MinProtocol = TLSv1.2"),
+    "tls13": OPERATOR_TEXT,
+}
+
+
+@pytest.mark.parametrize(
+    ("held", "profile", "refusal", "logged"),
+    OPERATOR_PROBE_CASES,
+    ids=[f"{held}-{profile}" for held, profile, _, _ in OPERATOR_PROBE_CASES],
+)
+def test_the_probe_holds_an_operators_file_to_the_floor(tmp_path, held, profile, refusal, logged):
+    """OpenSSL's own TLS 1.3 suites, or TLS 1.2 for a client with no exception, refuse; a missing TLS 1.2 warns."""
+    operator = _operator_file(tmp_path, text=OPERATOR_TEXTS[held])
+    seen = _run(tmp_path, "floored", profile, openssl_conf=str(operator))
+    if refusal is None:
+        assert seen["first"] == "built"
+    else:
+        assert seen["first"].startswith(refusal)
+    exception_lines = [line for line in seen["log"] if "enables TLS 1.2" in line]
+    assert [line.startswith(logged) for line in exception_lines] == ([] if logged is None else [True])
+
+
+def _client_hello(*, legacy=0x0303, suites=(0x1302,), versions=(0x0304,), extensions=None):
+    """A ClientHello record offering ``suites`` and, in supported_versions, ``versions``."""
+    listed = b"".join(v.to_bytes(2) for v in versions)
+    supported = (43).to_bytes(2) + (len(listed) + 1).to_bytes(2) + bytes([len(listed)]) + listed
+    ext = supported if extensions is None else extensions
+    codes = b"".join(c.to_bytes(2) for c in suites)
+    body = (
+        legacy.to_bytes(2)
+        + bytes(32)
+        + b"\x00"
+        + len(codes).to_bytes(2)
+        + codes
+        + b"\x01\x00"
+        + len(ext).to_bytes(2)
+        + ext
+    )
+    handshake = b"\x01" + len(body).to_bytes(3) + body
+    return b"\x16\x03\x01" + len(handshake).to_bytes(2) + handshake
+
+
+# the ClientHello, what it offers: (TLS 1.2, TLS 1.3 suites)
+HELLO_CASES = [
+    ("tls13 only", _client_hello(), (False, ("TLS_AES_256_GCM_SHA384",))),
+    (
+        "tls12 offered",
+        _client_hello(suites=(0x1302, 0x1301, 0xC02C), versions=(0x0304, 0x0303)),
+        (True, ("TLS_AES_256_GCM_SHA384", "TLS_AES_128_GCM_SHA256")),
+    ),
+    (
+        "ccm",
+        _client_hello(suites=(0x1302, 0x1304, 0x1305)),
+        (False, ("TLS_AES_256_GCM_SHA384", "TLS_AES_128_CCM_SHA256", "TLS_AES_128_CCM_8_SHA256")),
+    ),
+    ("grease is no version", _client_hello(versions=(0x3A3A, 0x0304)), (False, ("TLS_AES_256_GCM_SHA384",))),
+    ("no supported_versions", _client_hello(extensions=b""), (True, ("TLS_AES_256_GCM_SHA384",))),
+]
+
+
+@pytest.mark.parametrize(("hello", "offer"), [c[1:] for c in HELLO_CASES], ids=[c[0] for c in HELLO_CASES])
+def test_a_client_hello_parses_to_what_it_offers(hello, offer):
+    parsed = parse_client_hello(hello)
+    assert parsed is not None
+    assert (parsed.tls12, parsed.tls13) == offer
+    for cut in (0, 3, 5, len(hello) - 1):
+        assert parse_client_hello(hello[:cut]) is None
+
+
+def test_a_client_hello_split_over_two_records_parses():
+    hello = _client_hello()
+    handshake = hello[5:]
+    split = b"".join(b"\x16\x03\x03" + len(part).to_bytes(2) + part for part in (handshake[:10], handshake[10:]))
+    assert parse_client_hello(split) == Offer(tls12=False, tls13=("TLS_AES_256_GCM_SHA384",))
+
+
+@pytest.mark.parametrize(
+    ("data", "error"),
+    [
+        (b"\x17\x03\x03\x00\x01\x00", "TLS record type 0x17 is not a handshake"),
+        (b"\x16\x03\x03\x00\x04\x02\x00\x00\x00", "handshake type 2 is not a ClientHello"),
+        (b"\x16\x03\x03\x00\x06\x01\x00\x00\x02\x03\x03", "the ClientHello ends inside a field"),
+    ],
+    ids=["not a handshake", "a ServerHello", "truncated body"],
+)
+def test_bytes_that_are_no_client_hello_raise(data, error):
+    with pytest.raises(ValueError, match=error):
+        parse_client_hello(data)
+
+
+_PROBE_ADMISSION = _PARITY["kafka_probe_admission"]
+OPERATOR_CONF = "/etc/kafka/openssl.cnf"
+# scalo-rs's fix for a floor file read too late names its own setup calls.
+RS_STARTED = (
+    "build Kafka clients after config::setup, or call scalo::transport::kafka::set_openssl_conf first thing in main"
+)
+PY_STARTED = "build Kafka TLS clients before any other Kafka client"
+
+
+def _probe_id(row: dict) -> str:
+    offered = row["offered"]
+    read = "none" if offered is None else f"{'tls12+' if offered['tls12'] else ''}{len(offered['tls13'])}-suites"
+    return f"{row['floor']}-{'tls12' if row['tls12'] else 'tls13'}-{read}"
+
+
+@pytest.mark.parametrize("row", _PROBE_ADMISSION, ids=[_probe_id(r) for r in _PROBE_ADMISSION])
+def test_each_probe_reading_admits_a_client_as_scalo_rs_does(row):
+    """scalo-rs's probe table byte for byte, but for the fix that names its setup calls."""
+    floor = Floor(CNSA2, "old-api" if row["tls12"] else None)
+    operator = OPERATOR_CONF if row["floor"] == "operator" else None
+    offered = row["offered"]
+    if offered is None:
+        offer = probe_refusal(Floor(CNSA2), "timed out")
+    else:
+        offer = Offer(offered["tls12"], tuple(offered["tls13"]))
+    refusal = row["refusal"]
+    if refusal is not None:
+        refusal = refusal.replace("<exception>", "old-api").replace("<path>", OPERATOR_CONF)
+        refusal = refusal.replace("<why>", "timed out").replace(RS_STARTED, PY_STARTED)
+    assert admission(offer, floor, operator=operator) == refusal
+
+
+# what the probe read, the client's floor, the operator's file or None, the refusal or None
+ADMISSION_CASES = [
+    (
+        Offer(False, ("TLS_AES_256_GCM_SHA384", "TLS_AES_128_CCM_SHA256")),
+        Floor(CNSA2),
+        OPERATOR_CONF,
+        "kafka: librdkafka's OpenSSL offers TLS 1.3 suites TLS_AES_128_CCM_SHA256, where profile cnsa2 allows "
+        f"TLS_AES_256_GCM_SHA384: set Ciphersuites = TLS_AES_256_GCM_SHA384 in the OpenSSL config at {OPERATOR_CONF}",
+    ),
+    (
+        Offer(True, ("TLS_AES_256_GCM_SHA384",)),
+        Floor(STRICT),
+        None,
+        "kafka: librdkafka's OpenSSL offers TLS 1.2, which profile cnsa2-strict takes only with a tls.exception "
+        f"enabling it: OpenSSL started before scalo wrote the floor file at OPENSSL_CONF: {PY_STARTED}",
+    ),
+    (Offer(False, ()), Floor(CNSA2), None, None),
+]
+
+
+@pytest.mark.parametrize(("offer", "floor", "operator", "refusal"), ADMISSION_CASES, ids=["ccm", "strict", "no-suites"])
+def test_admission_refuses_what_the_floor_should_have_held(offer, floor, operator, refusal):
+    assert admission(offer, floor, operator=operator) == refusal

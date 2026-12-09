@@ -15,9 +15,11 @@ file once, when the process builds its first librdkafka client.
 
 Python's own OpenSSL reads the same variable at its own start. So before the first Kafka TLS client
 scalo makes sure Python's OpenSSL has started, writes the floor file, points ``OPENSSL_CONF`` at it,
-and builds the client. A self-test then checks that librdkafka refuses a TLS 1.2 server and a TLS
-1.3 server offering only AES-128-GCM, and fails closed with :class:`ProfileUnavailableError` if it
-doesn't. An ``OPENSSL_CONF`` the environment already sets is handled as scalo-rs handles it.
+and builds the client. Under that file or an operator's, a probe client then sends its ClientHello to
+a loopback listener, which reads the versions and TLS 1.3 suites it offers. A TLS 1.3 suite outside the
+profile, no ClientHello within 5 seconds, or TLS 1.2 for a client with no exception enabling it fails
+closed with :class:`ProfileUnavailableError`. An ``OPENSSL_CONF`` the environment already sets is
+handled as scalo-rs handles it.
 
 A TLS exception that enables TLS 1.2 loads only under an operator's OpenSSL config at
 ``OPENSSL_CONF``, which sets the TLS 1.3 suites for every Kafka client in the process. An operator's
@@ -25,8 +27,6 @@ file must be owned by this user or root, and so must the directory it sits in, w
 by group or others (a sticky directory excepted). Anything else there fails every Kafka TLS client.
 """
 
-import datetime
-import ipaddress
 import logging
 import os
 import socket
@@ -40,15 +40,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scalo.crypto import CryptoProfile, ProfileUnavailableError, server_ssl_context
+import scalo.crypto.iana as iana
+from scalo.crypto import CryptoProfile, ProfileUnavailableError
+from scalo.crypto.iana import Registry
 
 logger = logging.getLogger(__name__)
 
 # The first line of every file scalo writes, which marks it as scalo's.
 FIRST_LINE = "# scalo: the TLS floor and TLS 1.3 suites for Kafka clients, rewritten at start"
 
-# How long the self-test waits for each loopback handshake.
-_SELF_TEST_SECONDS = 2.0
+# How long the probe waits for librdkafka's ClientHello.
+_PROBE_SECONDS = 5.0
+
+# TLS 1.3's version and cipher suite code points, and the supported_versions extension.
+_TLS13 = 0x0304
+_TLS13_SUITES = range(0x1301, 0x1306)
+_SUPPORTED_VERSIONS = 43
 
 
 def config_text(profile: CryptoProfile) -> str:
@@ -125,6 +132,12 @@ _held_lock = threading.Lock()
 # Whether scalo holds the held floor, so a later client needing more can be refused.
 _written = False
 
+# What the probe read under the held floor, or why it read nothing, which refuses every later client.
+_offer: Offer | str | None = None
+
+# The operator's OpenSSL config that OPENSSL_CONF named at the first client, or None where scalo wrote the floor.
+_operator: str | None = None
+
 
 def build_client[T](factory: Callable[[Any], T], config: dict[str, Any]) -> T:
     """Build a librdkafka client from ``config``, setting the TLS floor first when it runs TLS.
@@ -156,15 +169,30 @@ def apply(floor: Floor) -> None:
     Raises:
         ProfileUnavailableError: See :func:`build_client`.
     """
-    global _held, _written
+    global _held, _written, _offer, _operator
     with _held_lock:
-        if _held is None:
-            _written = _set_first(floor)
+        first = _held is None
+        if first:
+            _written, _offer, _operator = _set_first(floor)
             _held = floor
-            return
-        held, written = _held, _written
-    if written and floor.tls12:
-        raise _tls12_refused(floor.tls12)
+        held, written, offer, operator = _held, _written, _offer, _operator
+    if offer is not None and (refusal := admission(offer, floor, operator=operator)):
+        raise ProfileUnavailableError(refusal)
+    if not written and floor.tls12 and isinstance(offer, Offer):
+        if offer.tls12:
+            logger.info(
+                "kafka: TLS exception `%s` enables TLS 1.2, which librdkafka offers under the operator's OpenSSL config "
+                "at OPENSSL_CONF",
+                floor.tls12,
+            )
+        else:
+            logger.warning(
+                "kafka: TLS exception `%s` enables TLS 1.2, but librdkafka doesn't offer it under the operator's "
+                "OpenSSL config at OPENSSL_CONF, so a TLS 1.2 broker fails the handshake",
+                floor.tls12,
+            )
+    if first:
+        return
     if written and floor.stronger_than(held):
         raise ProfileUnavailableError(
             f"kafka: this client's TLS profile {floor} needs a higher TLS version floor or other TLS 1.3 suites than "
@@ -270,14 +298,15 @@ def _write_whole(path: Path, text: str) -> None:
     staged.replace(path)
 
 
-def _set_first(floor: Floor) -> bool:
-    """Point librdkafka's OpenSSL at ``floor`` before its first client, and prove it took.
+def _set_first(floor: Floor) -> tuple[bool, Offer | str, str | None]:
+    """Point librdkafka's OpenSSL at ``floor`` before its first client, and probe what it offers.
 
     With ``OPENSSL_CONF`` unset or empty scalo writes the floor to a file of its own for the
     first client and removes it again, where scalo-rs refuses the client.
 
     Returns:
-        Whether scalo holds the floor, False where ``OPENSSL_CONF`` names an operator's file.
+        Whether scalo holds the floor (False where ``OPENSSL_CONF`` names an operator's file), what the
+        probe read or why it read nothing, and the operator's file or None.
 
     Raises:
         ProfileUnavailableError: See :func:`build_client`, a TLS 1.2 exception anywhere but under an
@@ -297,18 +326,10 @@ def _set_first(floor: Floor) -> bool:
         if not ours:
             if why := _foreign(Path(named)):
                 raise _unusable(floor, f"{named}: {why}")
-            if floor.tls12:
-                logger.info(
-                    "kafka: TLS exception `%s` enables TLS 1.2, which the operator's OpenSSL config at OPENSSL_CONF "
-                    "allows or refuses",
-                    floor.tls12,
-                )
-            else:
-                logger.info(
-                    "kafka: OPENSSL_CONF names %s, a file scalo did not write, so its TLS floor is the operator's",
-                    named,
-                )
-            return False
+            logger.info(
+                "kafka: OPENSSL_CONF names %s, a file scalo did not write, so its TLS floor is the operator's", named
+            )
+            return False, _probed(floor), named
         if floor.tls12:
             raise _tls12_refused(floor.tls12)
     text = config_text(floor.profile)
@@ -317,144 +338,244 @@ def _set_first(floor: Floor) -> bool:
             _write_whole(Path(named), text)
         except OSError as e:
             raise _unusable(floor, f"{named}: {e}") from e
-        _self_test(floor)
+        offer = _probed(floor)
         logger.info("kafka: OpenSSL TLS floor set to %s in %s", floor, named)
-        return True
+        return True, offer, None
     handle, written = tempfile.mkstemp(prefix="scalo-openssl-", suffix=".cnf")
     try:
         with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
             out.write(text)
         os.environ["OPENSSL_CONF"] = written
         try:
-            _self_test(floor)
+            offer = _probed(floor)
         finally:
             # librdkafka's OpenSSL has read the file, so child processes need neither it nor the variable.
             del os.environ["OPENSSL_CONF"]
     finally:
         Path(written).unlink(missing_ok=True)
     logger.info("kafka: OpenSSL TLS floor set to %s", floor)
-    return True
+    return True, offer, None
 
 
-@dataclass(slots=True)
-class _Outcome:
-    """What one loopback server saw of the self-test client's handshake."""
-
-    version: str | None = None
-    failed: bool = False
-
-
-def _certificate(directory: Path, profile: CryptoProfile) -> tuple[str, str]:
-    """Write a throwaway certificate for 127.0.0.1 the profile accepts, returning (cert, key) paths."""
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec, mldsa
-    from cryptography.x509.oid import NameOID
-
-    strict = profile is CryptoProfile.CNSA2_STRICT
-    key = mldsa.MLDSA87PrivateKey.generate() if strict else ec.generate_private_key(ec.SECP384R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "scalo Kafka TLS floor self-test")])
-    now = datetime.datetime.now(datetime.UTC)
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(minutes=5))
-        .not_valid_after(now + datetime.timedelta(hours=1))
-        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
-        .sign(key, None if strict else hashes.SHA384())
-    )
-    cert_file, key_file = directory / "cert", directory / "key"
-    cert_file.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
-    key_file.write_bytes(
-        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
-    )
-    return str(cert_file), str(key_file)
+def _probed(floor: Floor) -> Offer | str:
+    """Return what :func:`_probe` read, or its refusal, which then holds for every Kafka TLS client."""
+    try:
+        return _probe(floor)
+    except ProfileUnavailableError as e:
+        return str(e)
 
 
 class _Quiet:
-    """A librdkafka logger that drops the self-test's expected connection failures."""
+    """A librdkafka logger that drops the probe's expected connection failures."""
 
     def log(self, *_args: object) -> None:
         return None
 
 
-def _handshake(server: ssl.SSLContext, client_config: Mapping[str, Any]) -> _Outcome:
-    """Run one librdkafka client against a loopback server on ``server``, returning what the server saw."""
-    from confluent_kafka import Producer
+@dataclass(frozen=True, slots=True)
+class Offer:
+    """What librdkafka's ClientHello offered under the floor.
 
-    outcome = _Outcome()
-    with socket.create_server(("127.0.0.1", 0)) as listener:
-        listener.settimeout(_SELF_TEST_SECONDS)
+    Attributes:
+        tls12: Whether it offered TLS 1.2 or lower.
+        tls13: Its TLS 1.3 suites by IANA name, in its order.
+    """
 
-        def accept() -> None:
-            try:
-                conn, _ = listener.accept()
-            except OSError:
-                return
-            conn.settimeout(_SELF_TEST_SECONDS)
-            try:
-                with server.wrap_socket(conn, server_side=True) as tls:
-                    outcome.version = tls.version()
-            except ssl.SSLError, OSError:
-                outcome.failed = True
-
-        thread = threading.Thread(target=accept, name="scalo-kafka-tls-self-test", daemon=True)
-        thread.start()
-        port = listener.getsockname()[1]
-        producer = Producer({**client_config, "bootstrap.servers": f"127.0.0.1:{port}", "logger": _Quiet()})
-        thread.join(_SELF_TEST_SECONDS + 0.5)
-        del producer
-    return outcome
+    tls12: bool
+    tls13: tuple[str, ...]
 
 
-def _self_test(floor: Floor) -> None:
-    """Check that librdkafka refuses what ``floor`` refuses, against loopback servers.
+class _Reader:
+    """Reads big-endian fields off a ClientHello, raising ValueError past its end."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data, self.at = data, 0
+
+    def take(self, size: int) -> bytes:
+        if self.at + size > len(self.data):
+            raise ValueError("the ClientHello ends inside a field")
+        self.at += size
+        return self.data[self.at - size : self.at]
+
+    def number(self, size: int) -> int:
+        return int.from_bytes(self.take(size))
+
+    def vector(self, size: int) -> bytes:
+        """Return a field whose length the next ``size`` bytes give."""
+        return self.take(self.number(size))
+
+    def left(self) -> bool:
+        return self.at < len(self.data)
+
+
+def _is_grease(version: int) -> bool:
+    return version & 0x0F0F == 0x0A0A and version >> 8 == version & 0xFF
+
+
+def parse_client_hello(data: bytes) -> Offer | None:
+    """Return what a ClientHello at the start of ``data`` offers, or None while ``data`` holds only part of it.
 
     Raises:
-        ProfileUnavailableError: librdkafka ignored the floor, or couldn't reach the server the floor allows.
+        ValueError: ``data`` doesn't start with a TLS ClientHello.
     """
+    payload, at = b"", 0
+    while True:
+        if len(data) < at + 5:
+            return None
+        if data[at] != 0x16:
+            raise ValueError(f"TLS record type {data[at]:#04x} is not a handshake")
+        end = at + 5 + int.from_bytes(data[at + 3 : at + 5])
+        if len(data) < end:
+            return None
+        payload += data[at + 5 : end]
+        at = end
+        if len(payload) >= 4:
+            if payload[0] != 1:
+                raise ValueError(f"handshake type {payload[0]} is not a ClientHello")
+            size = 4 + int.from_bytes(payload[1:4])
+            if len(payload) >= size:
+                return _read_offer(payload[4:size])
+
+
+def _read_offer(body: bytes) -> Offer:
+    hello = _Reader(body)
+    versions = [hello.number(2)]
+    hello.take(32)
+    hello.vector(1)
+    suites = _Reader(hello.vector(2))
+    hello.vector(1)
+    extensions = _Reader(hello.vector(2) if hello.left() else b"")
+    while extensions.left():
+        kind, field = extensions.number(2), _Reader(extensions.vector(2))
+        if kind == _SUPPORTED_VERSIONS:
+            listed = _Reader(field.vector(1))
+            versions = [listed.number(2) for _ in range(len(listed.data) // 2)]
+    codes = [suites.number(2) for _ in range(len(suites.data) // 2)]
+    tls13 = tuple(iana.name(Registry.CIPHERS, c) or iana.format_code(c) for c in codes if c in _TLS13_SUITES)
+    return Offer(tls12=any(v < _TLS13 and not _is_grease(v) for v in versions), tls13=tls13)
+
+
+def _probe(floor: Floor) -> Offer:
+    """Read the ClientHello one librdkafka client on ``floor`` sends to a loopback listener, completing no handshake.
+
+    Raises:
+        ProfileUnavailableError: No ClientHello was read within the deadline.
+    """
+    from confluent_kafka import Producer
+
     from scalo.kafka.config import KafkaTls
 
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="scalo-kafka-tls-") as directory:
-        cert_file, key_file = _certificate(Path(directory), floor.profile)
-        properties = KafkaTls(profile=floor.profile).librdkafka_properties("ssl")
+    deadline = started + _PROBE_SECONDS
+    seen: list[Offer | str] = []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(_PROBE_SECONDS)
+
+        def read() -> None:
+            try:
+                conn, _ = listener.accept()
+            except OSError as e:
+                seen.append(f"no connection: {e}")
+                return
+            data = b""
+            with conn:
+                try:
+                    while (offer := parse_client_hello(data)) is None:
+                        conn.settimeout(max(deadline - time.monotonic(), 0.01))
+                        chunk = conn.recv(65536)
+                        if not chunk:
+                            seen.append("the connection closed before a whole ClientHello")
+                            return
+                        data += chunk
+                except (OSError, ValueError) as e:
+                    seen.append(str(e))
+                    return
+            seen.append(offer)
+
+        thread = threading.Thread(target=read, name="scalo-kafka-tls-probe", daemon=True)
+        thread.start()
         client = {
-            **properties,
+            **KafkaTls(profile=floor.profile).librdkafka_properties("ssl"),
             "security.protocol": "ssl",
-            "ssl.ca.location": cert_file,
-            "socket.timeout.ms": int(_SELF_TEST_SECONDS * 1000),
+            "bootstrap.servers": f"127.0.0.1:{listener.getsockname()[1]}",
             "reconnect.backoff.ms": 60000,
             "reconnect.backoff.max.ms": 60000,
+            "logger": _Quiet(),
         }
-
-        def server(maximum: ssl.TLSVersion | None = None, suites: str | None = None) -> ssl.SSLContext:
-            context = server_ssl_context(floor.profile, cert_file=cert_file, key_file=key_file)
-            if maximum is not None:
-                context.minimum_version = context.maximum_version = maximum
-            if suites is not None:
-                context.set_ciphersuites(suites)
-            return context
-
-        if _handshake(server(), client).version is None:
-            raise ProfileUnavailableError(
-                f"kafka: the TLS floor self-test for {floor} could not complete a handshake its floor allows, "
-                "so the floor can't be shown to hold"
-            )
-        refused = {
-            "TLS 1.3 with AES-128-GCM alone": server(suites="TLS_AES_128_GCM_SHA256"),
-            "TLS 1.2": server(maximum=ssl.TLSVersion.TLSv1_2),
-        }
-        for what, context in refused.items():
-            if _handshake(context, client).version is not None:
-                raise ProfileUnavailableError(
-                    f"kafka: librdkafka agreed {what} below the {floor} floor, so its OpenSSL ignored the floor file: "
-                    "it shares Python's OpenSSL, or an earlier Kafka client started it before the floor was set"
-                )
-    logger.debug("kafka: TLS floor self-test for %s took %.2fs", floor, time.monotonic() - started)
+        producer = Producer(client)
+        thread.join(max(deadline - time.monotonic(), 0) + 0.5)
+        del producer
+    outcome = seen[0] if seen else f"none within {_PROBE_SECONDS:g}s"
+    if not isinstance(outcome, Offer):
+        raise ProfileUnavailableError(probe_refusal(floor, outcome))
+    logger.debug(
+        "kafka: TLS floor probe for %s took %.2fs: TLS 1.2 %s, TLS 1.3 suites %s",
+        floor,
+        time.monotonic() - started,
+        "offered" if outcome.tls12 else "not offered",
+        ":".join(outcome.tls13),
+    )
+    return outcome
 
 
-__all__ = ["FIRST_LINE", "Floor", "apply", "build_client", "config_text"]
+def probe_refusal(floor: Floor, why: str) -> str:
+    """Return the refusal for every Kafka TLS client when the probe on ``floor`` read no ClientHello, and ``why``."""
+    return (
+        f"kafka: the TLS floor self-test read no ClientHello from librdkafka on loopback ({why}), so profile "
+        f"{floor.profile.value}'s floor can't be shown to hold"
+    )
+
+
+def admission(offer: Offer | str, floor: Floor, operator: str | None) -> str | None:
+    """Return why a client on ``floor`` is refused under what the probe read, or None to admit it.
+
+    The order is scalo-rs's: a TLS 1.2 exception under scalo's file, then no ClientHello, then a TLS 1.3
+    suite outside the profile, then TLS 1.2 on offer for a client with no TLS 1.2 exception.
+
+    Args:
+        offer: What librdkafka's ClientHello offered, or why the probe read none.
+        floor: The client's floor.
+        operator: The operator's OpenSSL config ``OPENSSL_CONF`` names, or None where scalo wrote the floor.
+
+    Returns:
+        The refusal, or None.
+    """
+    if operator is None and floor.tls12:
+        return str(_tls12_refused(floor.tls12))
+    if isinstance(offer, str):
+        return offer
+    profile = floor.profile.value
+    allowed = floor.profile.openssl_lists().tls13_ciphersuites
+    # scalo-rs's text up to the colon, then the fix this library has.
+    started = (
+        "OpenSSL started before scalo wrote the floor file at OPENSSL_CONF: build Kafka TLS clients before any "
+        "other Kafka client"
+    )
+    if outside := [suite for suite in offer.tls13 if suite not in allowed.split(":")]:
+        fix = started if operator is None else f"set Ciphersuites = {allowed} in the OpenSSL config at {operator}"
+        return (
+            f"kafka: librdkafka's OpenSSL offers TLS 1.3 suites {':'.join(outside)}, where profile {profile} "
+            f"allows {allowed}: {fix}"
+        )
+    if offer.tls12 and not floor.tls12:
+        fix = (
+            started
+            if operator is None
+            else f"set MinProtocol = TLSv1.3 in the OpenSSL config at {operator}, or give the client tls.exception "
+            "`versions: tls12`"
+        )
+        return f"kafka: librdkafka's OpenSSL offers TLS 1.2, which profile {profile} takes only with a tls.exception enabling it: {fix}"
+    return None
+
+
+__all__ = [
+    "FIRST_LINE",
+    "Floor",
+    "Offer",
+    "admission",
+    "apply",
+    "build_client",
+    "config_text",
+    "parse_client_hello",
+    "probe_refusal",
+]

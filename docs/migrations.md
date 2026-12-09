@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.25 -- An operator's `OPENSSL_CONF` must hold the Kafka TLS floor (BEHAVIOUR CHANGE)
+
+A probe reads librdkafka's ClientHello once per process, under scalo's floor file and an operator's alike. A TLS 1.3 suite outside the profile, or no ClientHello, raises `ProfileUnavailableError` for every Kafka TLS client. TLS 1.2 on offer raises it for a client with no TLS 1.2 exception. An operator's file was taken on trust before. See [transport/kafka.md](transport/kafka.md#tls-floor).
+
+**Consumer adjustment** -- an operator's OpenSSL config sets `MinProtocol` and `Ciphersuites` to the profile's, as scalo's floor file does, with `MinProtocol = TLSv1.2` where a client's exception enables TLS 1.2.
+
 ## 2.32.24 -- grippo 0.4.2 masks more of a credential flag and a JSON string (BEHAVIOUR CHANGE)
 
 The lock moves from grippo 0.4.0 to 0.4.2. `grippo>=0.4,<0.5` already admits both, so any scalo 2.32.x install picks the new output up:
