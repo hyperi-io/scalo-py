@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.22](https://github.com/hyperi-io/scalo-py/compare/v2.32.21...v2.32.22) (2026-12-09)
+
+### Bug Fixes
+
+* **ci:** clear the ty and semgrep warnings on main ([2bc2471](https://github.com/hyperi-io/scalo-py/commit/2bc24711a71d8cf0bafb0b46ced6eff4a6bc409d)), closes [#278](https://github.com/hyperi-io/scalo-py/issues/278)
+* **tls:** bind TLS exceptions to origins and TLS floors ([f40d017](https://github.com/hyperi-io/scalo-py/commit/f40d017b0dc857ba5a8b4d4a0ad5f4e29a4e1c98))
+
 ## [2.32.21](https://github.com/hyperi-io/scalo-py/compare/v2.32.20...v2.32.21) (2026-12-09)
 
 ### Bug Fixes
