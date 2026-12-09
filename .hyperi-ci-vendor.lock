@@ -20,6 +20,11 @@ files:
     ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
     sha256: df70d06b074d8ef96d978ac83f5b3e232d04b59bb88a986dbc73a2242513dbf9
     source: hyperi-io/scalo-rs
+  src/scalo/crypto/data/tlsref-guidelines-6.0.json:
+    path: src/crypto/tlsref/guidelines-6.0.json
+    ref: 7fc5ed71d9964476d78e7e30378760642ad87a42
+    sha256: d687ec847524adbba61d46be40182f6cafdd72d8d3720a53b6dfb982acb5c228
+    source: hyperi-io/scalo-rs
   src/scalo/deployment/data/contract.schema.json:
     path: charts/scalo-service/schema/deployment-contract.v4.schema.json
     ref: 7fc5ed71d9964476d78e7e30378760642ad87a42

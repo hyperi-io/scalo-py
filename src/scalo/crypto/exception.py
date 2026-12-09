@@ -32,6 +32,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import scalo.crypto.catalogue as catalogue
 import scalo.crypto.iana as iana
 from scalo.crypto.iana import Registry
 from scalo.crypto.profile import CryptoProfile, profile_list
@@ -93,14 +94,16 @@ class TlsException:
     Each axis takes names the build has, code points such as ``0x1301``, or a preset:
     ``versions: tls12`` adds TLS 1.2 and, unless ``ciphers`` names a TLS 1.2 suite, the ECDHE
     AES-256-GCM suites, and ``signatures: public_pki`` adds the RSA and ECDSA schemes public CAs sign
-    with. Every name goes after the profile's own, so the profile's stay preferred, and none is
-    removed. An axis takes a list or one comma-separated string. Config builds it through this
+    with. ``extends`` names a published configuration, ``mozilla-modern``, ``mozilla-intermediate`` or
+    ``iana-recommended``, and adds every item of it the profile lacks and OpenSSL has. Every name goes
+    after the profile's own, so the profile's stay preferred, and none is removed. An axis takes a list or one comma-separated string. Config builds it through this
     constructor too.
 
     Attributes:
-        name: Letters, digits, ``.``, ``_`` and ``-``, at most 63, and not ``none``. Labels the
-            exception in its startup log line.
+        name: Letters, digits, ``.``, ``_`` and ``-``, at most 63, and not ``none`` or a profile name.
+            Labels the exception in its startup log line.
         reason: Why this peer can't do cnsa2, logged once at startup.
+        extends: Published configurations to add, such as ``mozilla-intermediate``.
         versions: TLS versions to add, such as ``tls12``.
         ciphers: Cipher suites to add.
         groups: Key-exchange groups to add.
@@ -114,6 +117,7 @@ class TlsException:
 
     name: str
     reason: str
+    extends: tuple[str, ...]
     versions: tuple[str, ...]
     ciphers: tuple[str, ...]
     groups: tuple[str, ...]
@@ -124,6 +128,7 @@ class TlsException:
         name: str,
         reason: str,
         *,
+        extends: str | Iterable[str] = (),
         versions: AxisNames = (),
         ciphers: AxisNames = (),
         groups: AxisNames = (),
@@ -133,10 +138,12 @@ class TlsException:
 
         Raises:
             TlsExceptionError: The name is empty, too long, holds another character or is ``none``
-                in any case, the reason is blank, or no axis names anything.
+                or a profile name in any case, the reason is blank, or neither ``extends`` nor any axis
+                names anything.
         """
         object.__setattr__(self, "name", str(name))
         object.__setattr__(self, "reason", str(reason))
+        object.__setattr__(self, "extends", _names(extends))
         object.__setattr__(self, "versions", _names(versions))
         object.__setattr__(self, "ciphers", _names(ciphers))
         object.__setattr__(self, "groups", _names(groups))
@@ -170,13 +177,13 @@ class TlsException:
                 f"TLS exception `{name}`: `reason` is required: say why this peer can't do profile "
                 f"{CryptoProfile.DEFAULT.value}"
             )
-        if not any(self.names(axis) for axis in ExceptionAxis):
+        if not self.extends and not any(self.names(axis) for axis in ExceptionAxis):
             raise TlsExceptionError(
-                f"TLS exception `{name}` widens nothing: set versions, ciphers, groups or signatures"
+                f"TLS exception `{name}` widens nothing: set extends, versions, ciphers, groups or signatures"
             )
 
 
-_CONFIG_KEYS = ("name", "reason", *ExceptionAxis)
+_CONFIG_KEYS = ("name", "reason", "extends", *ExceptionAxis)
 
 
 def exception_from_config(raw: Any) -> TlsException | None:
@@ -202,7 +209,9 @@ def exception_from_config(raw: Any) -> TlsException | None:
             f"TLS exception: unknown field `{unknown[0]}`, expected one of {', '.join(_CONFIG_KEYS)}"
         )
     axes = {axis.value: fields[axis.value] or () for axis in ExceptionAxis if axis.value in fields}
-    return TlsException(str(fields.get("name") or ""), str(fields.get("reason") or ""), **axes)
+    return TlsException(
+        str(fields.get("name") or ""), str(fields.get("reason") or ""), extends=fields.get("extends") or (), **axes
+    )
 
 
 # --- What the build has -------------------------------------------------------
@@ -501,7 +510,30 @@ class _Resolver:
             found += [(signatures, item) for item in picked]
         return found
 
+    def entry(self, entry: catalogue.Entry) -> None:
+        """Add the items of ``entry`` the profile lacks and the build has, refusing an entry that adds none."""
+        adds = False
+        for axis in ExceptionAxis:
+            for name in entry.names(axis):
+                found = find(axis, name)
+                if found is not None and not self.is_own(axis, found):
+                    self.push(axis, found)
+                    adds = True
+        if not adds:
+            raise TlsExceptionError(
+                f"TLS exception `{self.exception.name}` extends `{entry.name}`: it adds nothing to profile "
+                f"{self.profile.value} that this build has"
+            )
+
     def resolve(self) -> Widening:
+        for name in self.exception.extends:
+            entry = catalogue.find(name)
+            if entry is None:
+                raise TlsExceptionError(
+                    f"TLS exception `{self.exception.name}` extends `{name}`: not a configuration scalo has: use "
+                    f"{catalogue.names()}"
+                )
+            self.entry(entry)
         cipher_rules: list[_Preset] = []
         for axis in ExceptionAxis:
             for name in self.exception.names(axis):
@@ -550,7 +582,7 @@ def widen(profile: CryptoProfile, exception: TlsException) -> Widening:
 
     Raises:
         TlsExceptionError: The profile takes no exception, a name is unknown or already in the profile,
-            a preset adds nothing, a TLS 1.2 suite comes without TLS 1.2, or TLS 1.2 without a TLS 1.2
+            an ``extends`` entry is unknown or adds nothing, a preset adds nothing, a TLS 1.2 suite comes without TLS 1.2, or TLS 1.2 without a TLS 1.2
             suite.
     """
     if not profile.takes_exceptions():

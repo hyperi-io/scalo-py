@@ -190,6 +190,12 @@ def librdkafka_tls_settings(profile: CryptoProfile, exception: TlsException | No
     }
     if exception is None:
         return settings
+    if exception.extends:
+        raise TlsExceptionError(
+            f"TLS exception `{exception.name}` extends `{exception.extends[0]}`: every entry adds a TLS 1.3 suite, "
+            "which a Kafka connection takes only from the OPENSSL_CONF floor file: name the entry's TLS 1.2 "
+            "suites, groups and signatures instead"
+        )
     added = widen(profile, exception).openssl()
     if added.tls13_ciphers:
         raise TlsExceptionError(

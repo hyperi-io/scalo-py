@@ -40,6 +40,7 @@ An exception widens `cnsa2` for one connection or listener. It adds names after 
 | --- | --- | --- |
 | `name` | required: letters, digits, `.`, `_` and `-`, at most 63, and not `none`, `cnsa2`, `cnsa2-strict` or `public-web` in any case | `old-billing-api` |
 | `reason` | required: why this peer can't do `cnsa2` | `vendor appliance, TLS 1.2 only` |
+| `extends` | published configurations, below | `mozilla-intermediate` |
 | `versions` | TLS versions, or the preset `tls12` | `tls12` |
 | `ciphers` | cipher suites | `TLS_AES_128_GCM_SHA256` |
 | `groups` | key-exchange groups | `x25519`, `secp256r1` |
@@ -50,9 +51,19 @@ A name matches the IANA name, the OpenSSL name or the code point (`0x1301`, or a
 - `versions: tls12` adds TLS 1.2 and `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, unless `ciphers` names a TLS 1.2 suite of its own.
 - `signatures: public_pki` adds ECDSA on P-256 and P-521, RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384 or SHA-512, in scalo-rs's order: what a public CA chain is signed with. It leaves out the `rsa_pss_pss_*` schemes scalo-rs's verifier lacks.
 
-There is no group preset. `TlsExceptionError`, a `ValueError`, names the value for an unknown name, a name the profile has, an exception that widens nothing, a missing name or reason, a TLS 1.2 suite without TLS 1.2, TLS 1.2 without a TLS 1.2 suite, and any exception on `cnsa2-strict`.
+`extends` adds a published configuration in one name. Each entry adds every item the profile lacks and OpenSSL has, in the entry's order, before the exception's own names:
 
-`TlsException(name, reason, *, versions=(), ciphers=(), groups=(), signatures=())` builds one in code, and `exception_from_config(mapping)` reads a config's `exception` mapping through the same constructor. `ssl_context` and `server_ssl_context` take `exception=` and `connection=`, which names the connection in the log line. `HttpClient` and `AsyncHttpClient` take `tls_exception=`, and `from_cascade()` reads `http_client.tls.exception`. The version check reads `version_check.tls.exception`, and Kafka its `tls.exception` ([transport/kafka.md](../transport/kafka.md#tls)).
+| Entry | Source | Adds to `cnsa2` |
+| --- | --- | --- |
+| `mozilla-modern` | Mozilla's modern configuration, TLSRef server-side TLS guidelines 6.0 | `TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`, `X25519MLKEM768`, `x25519`, `secp256r1`, `ecdsa_secp256r1_sha256` |
+| `mozilla-intermediate` | Mozilla's intermediate configuration, the same file | modern's, then TLS 1.2, the six ECDHE AES-GCM and ChaCha20 suites, and RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384 or SHA-512 |
+| `iana-recommended` | every row IANA marks Recommended in the TLS cipher suite, group and signature scheme registries, and TLS 1.2 | intermediate's items, `TLS_AES_128_CCM_SHA256`, `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, `x448`, `ecdsa_secp521r1_sha512`, `ed25519`, `ed448` and the three `rsa_pss_pss` schemes |
+
+OpenSSL lacks the other three ECDHE-PSK suites, so `iana-recommended` drops them. scalo-rs drops the items rustls lacks as well, so it adds less than the list above. `src/scalo/crypto/data/tlsref-guidelines-6.0.json` is the TLSRef file as published (MPL-2.0), and `crypto_profiles_parity.json` holds each entry's items.
+
+There is no group preset. `TlsExceptionError`, a `ValueError`, names the value for an unknown name, a name the profile has, an unknown `extends` entry or one that adds nothing, an exception that widens nothing, a missing name or reason, a TLS 1.2 suite without TLS 1.2, TLS 1.2 without a TLS 1.2 suite, and any exception on `cnsa2-strict`.
+
+`TlsException(name, reason, *, extends=(), versions=(), ciphers=(), groups=(), signatures=())` builds one in code, and `exception_from_config(mapping)` reads a config's `exception` mapping through the same constructor. `ssl_context` and `server_ssl_context` take `exception=` and `connection=`, which names the connection in the log line. `HttpClient` and `AsyncHttpClient` take `tls_exception=`, and `from_cascade()` reads `http_client.tls.exception`. The version check reads `version_check.tls.exception`, and Kafka its `tls.exception` ([transport/kafka.md](../transport/kafka.md#tls)).
 
 ```yaml
 version_check:

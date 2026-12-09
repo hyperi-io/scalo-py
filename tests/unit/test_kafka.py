@@ -333,6 +333,18 @@ def test_a_kafka_exception_widens_groups_and_signatures(clean_settings):
     assert merged.tls_floor == Floor(CryptoProfile.CNSA2)
 
 
+def test_a_kafka_exception_refuses_extends(clean_settings):
+    """Every entry adds a TLS 1.3 suite, which librdkafka can't set per client."""
+    tls = {"exception": {"name": "msk", "reason": "r", "extends": "mozilla-intermediate"}}
+    with pytest.raises(ValueError) as raised:
+        _merged({"security.protocol": "SSL", "tls": tls})
+    assert str(raised.value) == (
+        "kafka: tls: TLS exception `msk` extends `mozilla-intermediate`: every entry adds a TLS 1.3 suite, which a "
+        "Kafka connection takes only from the OPENSSL_CONF floor file: name the entry's TLS 1.2 suites, groups and "
+        "signatures instead"
+    )
+
+
 # security.protocol, the tls section (a callable of the CA paths), the env, the ssl.* keys merged
 _SSL_PROPERTY_CASES = [
     ("plaintext sets nothing", "PLAINTEXT", None, {}, {}),
