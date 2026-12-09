@@ -2,6 +2,17 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.24 -- grippo 0.4.2 masks more of a credential flag and a JSON string (BEHAVIOUR CHANGE)
+
+The lock moves from grippo 0.4.0 to 0.4.2. `grippo>=0.4,<0.5` already admits both, so any scalo 2.32.x install picks the new output up:
+
+- A flag's whole shell argument is masked: `--password "abc""hunter2"`, `--password abc"hunter2"`, `--password 'abc'hunter2` and `--password abc\"hunter2` no longer leave `hunter2`.
+- A custom mask inside a JSON string is escaped, and a JSON number after a quoted credential key takes a quoted mask.
+- A bearer token ends at its string's closing quote, so `{"msg":"sent bearer abc"}` keeps its `"}`.
+- Exceptions hold through any depth of renamed containers, and log exemptions are checked across the whole record.
+
+**Consumer adjustment** -- update any test that asserts the 0.4.0 masked text for these inputs.
+
 ## 2.32.23 -- A TLS exception can't take a profile's name (BEHAVIOUR CHANGE)
 
 A `TlsException` named `cnsa2`, `cnsa2-strict` or `public-web`, in any case, raises `TlsExceptionError`, as `none` does. A `public-web` client with no exception labels its handshakes `public-web`, so an exception of that name would share the series. See [api/crypto.md](api/crypto.md#exceptions).
