@@ -28,7 +28,7 @@ from loguru import logger
 
 from scalo.logger.filters import SensitiveDataFilter, is_credential_name
 from scalo.logger.logger import setup
-from scalo.logger.scrub import PiiConfig, ScrubConfig, SecretsConfig, build_scrubber
+from scalo.logger.scrub import LayeredScrubber, PiiConfig, ScrubConfig, SecretsConfig, build_scrubber
 
 CORPUS_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "patterns" / "credential_masking_parity.json"
 CORPUS = json.loads(CORPUS_PATH.read_text(encoding="utf-8"))
@@ -48,7 +48,7 @@ SUPERSEDED = {
     "coarse_cases": ("should_mask", NARROWING["supersedes"]["coarse_cases"]),
 }
 
-SECTIONS = ("parent_cases", "text_cases", "url_cases", "structured_cases", "coarse_cases")
+SECTIONS = ("parent_cases", "text_cases", "url_cases", "structured_cases", "coarse_cases", "hash_cases")
 
 
 def _fill(text: str, mask: str = MASK_VALUE) -> str:
@@ -195,6 +195,15 @@ def test_a_coarse_case_is_masked_or_left_as_the_corpus_says(case):
     text = _fill(case["input"])
 
     assert (PAIRS.scrub(text) != text) is case["should_mask"]
+
+
+@pytest.mark.parametrize("case", _cases("hash_cases"))
+def test_a_value_is_hashed_as_the_corpus_says(monkeypatch, case):
+    monkeypatch.setenv("LOG_SCRUB_HASH_KEY", case["key"])
+
+    hashed = LayeredScrubber(ScrubConfig(hash_redaction=True))
+
+    assert hashed.scrub(_fill(case["input"])) == _fill(case["expected"])
 
 
 @pytest.mark.parametrize("case", _cases("structured_cases"))
