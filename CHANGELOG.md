@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.23](https://github.com/hyperi-io/scalo-py/compare/v2.32.22...v2.32.23) (2026-12-09)
+
+### Bug Fixes
+
+* **test:** run hash_cases from scalo-rs ([63a4a20](https://github.com/hyperi-io/scalo-py/commit/63a4a20fe5faf04425bf8fee515bc38609a11be5))
+* **tls:** let an exception extend a published config ([c0197ae](https://github.com/hyperi-io/scalo-py/commit/c0197ae3f41bd516eaa72eb829abcb115291ece8))
+* **tls:** reserve profile names as TLS exception names ([6112083](https://github.com/hyperi-io/scalo-py/commit/61120839ddda416fa061408e8e6ab7842951eaa3))
+
 ## [2.32.22](https://github.com/hyperi-io/scalo-py/compare/v2.32.21...v2.32.22) (2026-12-09)
 
 ### Bug Fixes
