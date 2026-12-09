@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.24](https://github.com/hyperi-io/scalo-py/compare/v2.32.23...v2.32.24) (2026-12-09)
+
+### Bug Fixes
+
+* **deps:** lock grippo 0.4.2 ([a9e8d16](https://github.com/hyperi-io/scalo-py/commit/a9e8d16060e0ba1a7b81bb9003187d6591bff55c))
+* **deps:** pin scalo-rs v2.14.77 ([bcefbd6](https://github.com/hyperi-io/scalo-py/commit/bcefbd672133c26cd21c2ed9fffcd4786ddfe68d))
+* **test:** narrow catalogue.find before use ([90bee76](https://github.com/hyperi-io/scalo-py/commit/90bee76953a99f924996e0316b4f402bcd6a0357))
+
 ## [2.32.23](https://github.com/hyperi-io/scalo-py/compare/v2.32.22...v2.32.23) (2026-12-09)
 
 ### Bug Fixes
