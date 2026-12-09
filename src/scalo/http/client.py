@@ -154,11 +154,11 @@ def _retry_after(response: httpx.Response) -> float | None:
     return retry_after_seconds(response.headers.get("retry-after", ""))
 
 
-def _backoff(replayable: bool, min_wait: float, max_wait: float) -> Callable[[Exception], bool | float]:
+def _backoff(replayable: bool, min_wait: float, max_wait: float) -> Callable[[BaseException], bool | float]:
     """Return a stamina hook giving each retry's wait: the server's ``Retry-After``, else a jittered doubling."""
     failures = 0
 
-    def hook(exc: Exception) -> bool | float:
+    def hook(exc: BaseException) -> bool | float:
         nonlocal failures
         if not replayable or not _is_retryable(exc):
             return False

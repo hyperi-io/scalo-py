@@ -123,7 +123,7 @@ class _TransientRead(Exception):
         return f"_TransientRead({self.args[0]!r})"
 
 
-def _retry_read(exc: Exception) -> bool | float:
+def _retry_read(exc: BaseException) -> bool | float:
     """The stamina hook: repeat a transient read, after Retry-After when the API server sent one."""
     if not isinstance(exc, _TransientRead):
         return False

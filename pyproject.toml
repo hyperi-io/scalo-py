@@ -374,7 +374,7 @@ no_tips = true
 index-strategy = "unsafe-best-match"
 # Supply-chain cooldown, normally "7 days". A CVE fix bypasses it with a per-package entry.
 # Pinned to a fixed cut-off so the lock holds still over the Christmas freeze. Restore "7 days" after it.
-exclude-newer = "2026-12-08T21:30:00Z"
+exclude-newer = "2026-12-08T21:30:00Z"  # nosemgrep: package_managers.uv.uv-missing-dependency-cooldown.uv-missing-dependency-cooldown -- risk accepted to #278
 # grippo is our own package, so its releases skip the cooldown.
 exclude-newer-package = { grippo = false }
 # Security floors on transitive packages, over what their dependents declare.
