@@ -820,7 +820,7 @@ def test_http_client_takes_a_tls_exception(tls12_server):
     url, ca = tls12_server
     with HttpClient(cafile=ca, retries=0) as client, pytest.raises(httpx.ConnectError):
         client.get(url)
-    with HttpClient(cafile=ca, retries=0, tls_exception=TLS12) as client:
+    with HttpClient(cafile=ca, retries=0, tls_exception=TLS12, origins=[url]) as client:
         assert client.get(url).status_code == 200
 
 
@@ -829,7 +829,9 @@ def test_http_client_reads_its_tls_exception_from_the_cascade(clean_tls, tls12_s
 
     url, ca = tls12_server
     exception = {"name": "old-api", "reason": "TLS 1.2 only", "versions": "tls12"}
-    clean_tls.set("http_client", {"max_retries": 0, "tls": {"profile": "cnsa2", "exception": exception}})
+    clean_tls.set(
+        "http_client", {"max_retries": 0, "origins": [url], "tls": {"profile": "cnsa2", "exception": exception}}
+    )
     with HttpClient.from_cascade(cafile=ca) as client:
         assert client.get(url).status_code == 200
     clean_tls.set("http_client", {"tls": {"profile": "standard"}})

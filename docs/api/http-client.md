@@ -101,6 +101,8 @@ client.get("/search", params={"q": "term", "limit": 10})
 
 Both clients build their TLS context with `scalo.crypto.ssl_context` and a TLS profile, `cnsa2` unless `crypto_profile=` names `cnsa2-strict` or `public-web`: TLS 1.3 on AES-256-GCM, ML-KEM-1024 or P-384, a P-384 or ML-DSA-87 chain, and the peer's certificate and hostname verified. `CryptoProfile.PUBLIC_WEB` reaches any public site, adding TLS 1.2, AES-128-GCM, X25519, P-256 and RSA or ECDSA chains after `cnsa2`. Any other peer outside `cnsa2` needs `tls_exception=TlsException(...)`, or `http_client.tls.exception` for `from_cascade()`, which reads `http_client.tls.profile` too. `cafile=` or `capath=` trusts that CA in place of the system store, and `crypto_profile=None` falls back to plain httpx defaults. A `verify=` context, like the CA bundle in the example above, replaces the scalo context outright, and `verify=False` raises `ValueError`. [crypto.md](crypto.md) has the profiles.
 
+`origins=["https://api.example.com"]`, or `http_client.origins`, lists the scheme, host and port the client reaches. A request or redirect to any other origin raises `scalo.http.OriginError`, an `httpx.RequestError`, before it connects, and is never retried. A `tls_exception` needs `origins`, so the widened handshake reaches only those hosts, and the client raises `ValueError` without them. None means any origin. A `base_url` is not taken as one, as scalo-rs's client has none.
+
 Always close the client -- its connection pool lives until you do. The pool takes httpx's default limits (100 connections, 20 kept alive), and `limits=httpx.Limits(...)` passes through to change them. No response size cap is applied, so a body streams in whole whatever its length.
 
 ```python

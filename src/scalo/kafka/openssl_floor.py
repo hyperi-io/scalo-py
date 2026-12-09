@@ -19,9 +19,10 @@ and builds the client. A self-test then checks that librdkafka refuses a TLS 1.2
 1.3 server offering only AES-128-GCM, and fails closed with :class:`ProfileUnavailableError` if it
 doesn't. An ``OPENSSL_CONF`` the environment already sets is handled as scalo-rs handles it.
 
-A first client whose TLS exception enables TLS 1.2 gets no floor file, and a later client without
-one is refused. A TLS 1.2 exception is refused under a floor scalo wrote, and where ``OPENSSL_CONF``
-names a file scalo writes.
+A TLS exception that enables TLS 1.2 loads only under an operator's OpenSSL config at
+``OPENSSL_CONF``, which sets the TLS 1.3 suites for every Kafka client in the process. An operator's
+file must be owned by this user or root, and so must the directory it sits in, with neither writable
+by group or others (a sticky directory excepted). Anything else there fails every Kafka TLS client.
 """
 
 import datetime
@@ -30,6 +31,7 @@ import logging
 import os
 import socket
 import ssl
+import stat
 import tempfile
 import threading
 import time
@@ -52,7 +54,7 @@ _SELF_TEST_SECONDS = 2.0
 def config_text(profile: CryptoProfile) -> str:
     """Return the OpenSSL config setting ``profile``'s floor, scalo-rs's file byte for byte.
 
-    An exception never changes it: each client widens its own lists, and TLS 1.2 runs with no file.
+    An exception never changes it: each client widens its own lists.
 
     Args:
         profile: The profile.
@@ -89,8 +91,8 @@ class Floor:
 
     Attributes:
         profile: The profile.
-        tls12: The name of the client's TLS exception when it enables TLS 1.2, which runs with no
-            floor file, else None.
+        tls12: The name of the client's TLS exception when it enables TLS 1.2, which loads only
+            under an operator's file, else None.
 
     Raises:
         ValueError: A client-only profile.
@@ -161,7 +163,7 @@ def apply(floor: Floor) -> None:
             _held = floor
             return
         held, written = _held, _written
-    if written and floor.tls12 and not held.tls12:
+    if written and floor.tls12:
         raise _tls12_refused(floor.tls12)
     if written and floor.stronger_than(held):
         raise ProfileUnavailableError(
@@ -181,21 +183,84 @@ def _tls12_refused(exception: str) -> ProfileUnavailableError:
     """The error for a client whose exception enables TLS 1.2 under a floor scalo writes."""
     return ProfileUnavailableError(
         f"kafka: tls.exception `{exception}` enables TLS 1.2, but the floor file scalo wrote at OPENSSL_CONF holds "
-        "every Kafka client in the process to TLS 1.3: turn the floor off by leaving OPENSSL_CONF unset "
-        '(`openssl_conf: ""` in the deployment contract), or point it at an OpenSSL config of your own, which scalo '
-        "leaves alone"
+        "every Kafka client in the process to TLS 1.3: point OPENSSL_CONF at an OpenSSL config of your own, which "
+        "scalo leaves alone"
+    )
+
+
+def _tls12_unset(floor: Floor, exception: str) -> ProfileUnavailableError:
+    """The error for a client whose exception enables TLS 1.2 with no ``OPENSSL_CONF`` to set the TLS 1.3 suites."""
+    return ProfileUnavailableError(
+        f"kafka: tls.exception `{exception}` enables TLS 1.2, but OPENSSL_CONF is unset, so librdkafka's OpenSSL "
+        f"would also take OpenSSL's TLS 1.3 suites {_OPENSSL_TLS13_DEFAULT}, where the profile allows "
+        f"{floor.profile.openssl_lists().tls13_ciphersuites}: point OPENSSL_CONF at an OpenSSL config of your own, "
+        "which sets the TLS 1.3 suites"
+    )
+
+
+def _unusable(floor: Floor, why: str) -> ProfileUnavailableError:
+    """The error for every client while ``OPENSSL_CONF`` names a file scalo can't use."""
+    return ProfileUnavailableError(
+        f"kafka: OPENSSL_CONF names a TLS floor file scalo can't use ({why}), so librdkafka's OpenSSL would run "
+        f"without profile {floor.profile.value}'s floor: point OPENSSL_CONF at a path scalo can write, or at an "
+        "OpenSSL config of your own"
     )
 
 
 def _is_ours(path: Path) -> bool:
-    """Return whether ``path`` is free for scalo to write: missing, or scalo's."""
+    """Return whether ``path`` is free for scalo to write: missing, or scalo's.
+
+    Raises:
+        OSError: The file can't be read.
+        UnicodeDecodeError: The file isn't UTF-8.
+    """
     try:
         with path.open(encoding="utf-8") as text:
             return text.readline().rstrip("\n") == FIRST_LINE
     except FileNotFoundError:
         return True
-    except OSError, UnicodeDecodeError:
-        return False
+
+
+def _untrusted(what: str, info: os.stat_result, me: int) -> str | None:
+    """Why ``info`` lets a user other than ``me`` or root change the operator's file, or None.
+
+    ``what`` is ``file``, ``link`` (whose own mode never matters) or ``directory`` (open only when
+    writable by group or others and not sticky).
+    """
+    mode = stat.S_IMODE(info.st_mode)
+    writable = mode & 0o022 != 0
+    closed, rule = {
+        "file": (not writable, "not writable by group or others"),
+        "link": (True, "whatever its mode"),
+        "directory": (not writable or mode & stat.S_ISVTX != 0, "not writable by group or others unless sticky"),
+    }[what]
+    if closed and info.st_uid in (me, 0):
+        return None
+    return f"the {what} is owned by uid {info.st_uid} with mode {mode:o}, where it must be owned by uid {me} or root, {rule}"
+
+
+def _foreign(path: Path) -> str | None:
+    """Why the file at ``path`` isn't an operator's, or None when it is.
+
+    It is when this process's user or root owns the file, any link to it and the directories both
+    sit in, and no one else can change any of them. Without POSIX file modes any file is the operator's.
+    """
+    if os.name != "posix":
+        return None
+    me = os.geteuid()
+    try:
+        named = path.lstat()
+        if stat.S_ISLNK(named.st_mode) and (why := _untrusted("link", named, me)):
+            return why
+        target = path.resolve(strict=True)
+        if why := _untrusted("file", target.stat(), me):
+            return f"{target}: {why}"
+        for directory in dict.fromkeys((path.parent, target.parent)):
+            if why := _untrusted("directory", directory.stat(), me):
+                return f"{directory}: {why}"
+    except OSError as e:
+        return str(e)
+    return None
 
 
 def _write_whole(path: Path, text: str) -> None:
@@ -208,48 +273,50 @@ def _write_whole(path: Path, text: str) -> None:
 def _set_first(floor: Floor) -> bool:
     """Point librdkafka's OpenSSL at ``floor`` before its first client, and prove it took.
 
-    A client whose exception enables TLS 1.2 gets no floor file, since the file holds TLS 1.3.
+    With ``OPENSSL_CONF`` unset or empty scalo writes the floor to a file of its own for the
+    first client and removes it again, where scalo-rs refuses the client.
 
     Returns:
         Whether scalo holds the floor, False where ``OPENSSL_CONF`` names an operator's file.
 
     Raises:
-        ProfileUnavailableError: See :func:`build_client`, or a TLS 1.2 exception where ``OPENSSL_CONF``
-            names a file scalo writes.
+        ProfileUnavailableError: See :func:`build_client`, a TLS 1.2 exception anywhere but under an
+            operator's file, or a file at ``OPENSSL_CONF`` scalo can't use.
     """
     # Python's OpenSSL reads OPENSSL_CONF once, at its first context, so it starts before the variable changes.
     ssl.create_default_context()
     named = os.environ.get("OPENSSL_CONF", "")
-    if named.strip() and not _is_ours(Path(named)):
+    if not named.strip():
         if floor.tls12:
-            logger.info(
-                "kafka: TLS exception `%s` enables TLS 1.2, which the operator's OpenSSL config at OPENSSL_CONF "
-                "allows or refuses",
-                floor.tls12,
-            )
-        else:
-            logger.info(
-                "kafka: OPENSSL_CONF names %s, a file scalo did not write, so its TLS floor is the operator's", named
-            )
-        return False
-    if floor.tls12 and named.strip():
-        raise _tls12_refused(floor.tls12)
-    if floor.tls12:
-        lists = floor.profile.openssl_lists()
-        logger.warning(
-            "kafka: OPENSSL_CONF is unset and TLS exception `%s` enables TLS 1.2, so librdkafka's OpenSSL also takes "
-            "OpenSSL's TLS 1.3 suites %s, where the profile allows %s",
-            floor.tls12,
-            _OPENSSL_TLS13_DEFAULT,
-            lists.tls13_ciphersuites,
-        )
-        return True
+            raise _tls12_unset(floor, floor.tls12)
+    else:
+        try:
+            ours = _is_ours(Path(named))
+        except (OSError, UnicodeDecodeError) as e:
+            raise _unusable(floor, f"{named}: {e}") from e
+        if not ours:
+            if why := _foreign(Path(named)):
+                raise _unusable(floor, f"{named}: {why}")
+            if floor.tls12:
+                logger.info(
+                    "kafka: TLS exception `%s` enables TLS 1.2, which the operator's OpenSSL config at OPENSSL_CONF "
+                    "allows or refuses",
+                    floor.tls12,
+                )
+            else:
+                logger.info(
+                    "kafka: OPENSSL_CONF names %s, a file scalo did not write, so its TLS floor is the operator's",
+                    named,
+                )
+            return False
+        if floor.tls12:
+            raise _tls12_refused(floor.tls12)
     text = config_text(floor.profile)
     if named.strip():
         try:
             _write_whole(Path(named), text)
         except OSError as e:
-            raise ProfileUnavailableError(f"kafka: the OpenSSL TLS floor file {named} could not be written: {e}") from e
+            raise _unusable(floor, f"{named}: {e}") from e
         _self_test(floor)
         logger.info("kafka: OpenSSL TLS floor set to %s in %s", floor, named)
         return True
