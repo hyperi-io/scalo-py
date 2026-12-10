@@ -10,8 +10,6 @@
 credential keys. Logs, exception traces, and debug dumps frequently
 embed repr() output -- raw passwords there leak to disk."""
 
-from __future__ import annotations
-
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -32,19 +30,15 @@ def _config_with_creds() -> dict:
 
 
 @pytest.fixture
-def patched(monkeypatch, tmp_path):
+def patched(monkeypatch):
     """Patch all confluent_kafka client constructors so we can instantiate
     without a real broker.
 
-    An operator's OPENSSL_CONF owns the TLS floor, so no floor self-test runs in this shared process.
+    The TLS floor is stubbed out, and test_kafka_openssl_floor.py covers it.
     """
     import scalo.kafka.openssl_floor
 
-    operator = tmp_path / "openssl.cnf"
-    operator.write_text("# the operator's\n", encoding="utf-8")
-    operator.chmod(0o600)
-    monkeypatch.setenv("OPENSSL_CONF", str(operator))
-    monkeypatch.setattr(scalo.kafka.openssl_floor, "_held", None)
+    monkeypatch.setattr(scalo.kafka.openssl_floor, "apply", lambda _floor: None)
     with (
         patch("scalo.kafka.client.AdminClient", return_value=MagicMock()),
         patch("scalo.kafka.producer.Producer", return_value=MagicMock()),

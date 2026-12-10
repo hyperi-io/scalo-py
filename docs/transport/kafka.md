@@ -243,10 +243,10 @@ librdkafka has no setting for the version floor or the TLS 1.3 suites, so they r
 | --- | --- |
 | unset | writes a temporary file, unset and deleted again after the first client |
 | names a missing file, or one starting with scalo's marker line | rewrites it for the first client's profile |
-| names an operator's file, owned by this user or root and closed to others | leaves it alone, logs once that the floor is the operator's, runs no self-test, and only warns a later client that needs more |
+| names an operator's file, owned by this user or root and closed to others | leaves it alone, logs once that the floor is the operator's, probes it as below, and only warns a later client that needs more |
 | names a file scalo can't read, can't write, or that another user owns or can write, or that sits in such a directory | raises `ProfileUnavailableError` for every Kafka TLS client, naming the path and why |
 
-A self-test then proves the floor, once per process: librdkafka must reach a loopback server the profile allows, and be refused by one offering TLS 1.2 and one offering TLS 1.3 with AES-128-GCM alone. If it isn't, the client raises `ProfileUnavailableError`, whatever the profile. It takes about 0.2 s.
+A probe then reads what librdkafka offers, once per process: one producer connects to a loopback listener, which reads its ClientHello and hangs up. No ClientHello inside 5 s, or a TLS 1.3 suite outside the profile, raises `ProfileUnavailableError` for every Kafka TLS client. TLS 1.2 on offer raises it for a client with no exception enabling TLS 1.2.
 
 A floor file there when the process starts holds Python's own OpenSSL too, which reads `OPENSSL_CONF` at its first context. Its default contexts then take `cnsa2`'s lists and refuse an RSA server.
 
@@ -255,7 +255,7 @@ The file holds TLS 1.3, so a client whose exception enables TLS 1.2 loads only u
 | `OPENSSL_CONF` | A TLS 1.2 exception |
 | --- | --- |
 | unset | raises `ProfileUnavailableError`, naming the TLS 1.3 suites OpenSSL would add, `TLS_CHACHA20_POLY1305_SHA256` and `TLS_AES_128_GCM_SHA256` |
-| names an operator's file | builds, logging that the operator's file allows or refuses TLS 1.2 |
+| names an operator's file | builds, logging an info line when librdkafka offers TLS 1.2 and a warning when it doesn't |
 | names a file scalo writes | raises `ProfileUnavailableError`, naming an operator's file as the way through |
 
 A TLS 1.2 broker needs `openssl_conf` in the deployment contract, or `extraEnv.OPENSSL_CONF`, pointed at an OpenSSL config of your own mounted into the pod. scalo-rs refuses a client with `OPENSSL_CONF` unset whatever its exception, where scalo-py writes a floor file of its own.
