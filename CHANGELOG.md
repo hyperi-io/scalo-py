@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.25](https://github.com/hyperi-io/scalo-py/compare/v2.32.24...v2.32.25) (2026-12-10)
+
+### Bug Fixes
+
+* **kafka:** check the TLS floor against librdkafka's ClientHello ([7c77a78](https://github.com/hyperi-io/scalo-py/commit/7c77a7888bbadfb6729c698cd6582d9604f56bd8))
+
 ## [2.32.24](https://github.com/hyperi-io/scalo-py/compare/v2.32.23...v2.32.24) (2026-12-09)
 
 ### Bug Fixes
