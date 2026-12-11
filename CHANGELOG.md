@@ -3,6 +3,15 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.26](https://github.com/hyperi-io/scalo-py/compare/v2.32.25...v2.32.26) (2026-12-11)
+
+### Bug Fixes
+
+* **ci:** pick the scalo-rs pin bump runner by visibility ([d02ebe4](https://github.com/hyperi-io/scalo-py/commit/d02ebe446c95d5abf8dc5b65635f93451177e393))
+* **ci:** turn off the uv cache in the scalo-rs pin bump ([8a023be](https://github.com/hyperi-io/scalo-py/commit/8a023be3ae9bfac4c14572807fc255b5bef7e0f2))
+* **deps:** pin scalo-rs v2.14.79 ([758f5fd](https://github.com/hyperi-io/scalo-py/commit/758f5fd0e2f8178497e9b4d25ad31a00ed582dc0))
+* **deps:** take grippo 0.4.3 ([f5c62d7](https://github.com/hyperi-io/scalo-py/commit/f5c62d7c0d2be58bda0c06741d875971a52575ef))
+
 ## [2.32.25](https://github.com/hyperi-io/scalo-py/compare/v2.32.24...v2.32.25) (2026-12-10)
 
 ### Bug Fixes
