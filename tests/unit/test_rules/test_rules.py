@@ -190,6 +190,44 @@ class TestWhenLowering:
         assert _engine(rules, 1) == "cel"
         assert rules.evaluate({"_source": "false"}).value("_org_id") == "o"
 
+    @pytest.mark.parametrize(
+        ("record", "fired"),
+        [
+            ({"f39": {"v": 1}}, "r39"),
+            ({"f3": {"v": 1}, "f39": {"v": 1}}, "r3"),
+            ({"f31": {"v": 1}, "f32": {"v": 1}}, "r31"),
+            ({"f39": {"v": 2}}, None),
+            ({"f39": 1}, None),
+        ],
+        ids=["last-set", "first-row-wins", "across-the-set-boundary", "no-row-holds", "parent-not-an-object"],
+    )
+    def test_rows_past_one_sets_field_paths_split_into_sets_in_order(self, record, fired):
+        rows = [row(f"r{i}", "_source", {"value": f"r{i}"}, when=f"f{i}.v == 1") for i in range(40)]
+        rules = compile_set(two_targets(*rows))
+
+        assert len(rules._set.lowered[0].groups) > 1
+        assert rules.evaluate(record).value("_source") == fired
+
+    @pytest.mark.parametrize(
+        ("first", "second", "fired"),
+        [
+            ("bool(flag)", 'x == "a"', "first"),
+            ('x == "a"', "bool(flag)", "first"),
+            ('x == "b"', "bool(flag)", "second"),
+        ],
+        ids=["cel-before-lowered", "lowered-before-cel", "lowered-fails-cel-holds"],
+    )
+    def test_declared_order_holds_across_cel_and_lowered_rows(self, first, second, fired):
+        rules = compile_set(
+            two_targets(
+                row("first", "_source", {"value": "first"}, when=first),
+                row("second", "_source", {"value": "second"}, when=second),
+            )
+        )
+
+        assert {_engine(rules, 0), _engine(rules, 1)} == {"cel", "lowered"}
+        assert rules.evaluate({"flag": "true", "x": "a"}).value("_source") == fired
+
 
 class TestActions:
     def test_a_from_row_that_finds_nothing_falls_through_to_the_next(self):

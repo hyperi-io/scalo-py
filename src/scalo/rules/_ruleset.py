@@ -435,9 +435,16 @@ class RuleSet:
         assigned: list[Assignment | None] = [None] * len(compiled.targets)
         fired: list[int | None] = [None] * len(compiled.targets)
         for target, rows in enumerate(compiled.ranges):
+            # The target's `when` rows that hold, run together on the first one reached.
+            lowered: frozenset[int] | None = None
             for index in rows:
                 rule = compiled.rules[index]
-                if not self._holds(rule.condition, record, assigned, target):
+                if isinstance(rule.condition, LoweredCondition):
+                    if lowered is None:
+                        lowered = self._lowered_holding(record, assigned, target)
+                    if index not in lowered:
+                        continue
+                elif not self._holds(rule.condition, record, assigned, target):
                     continue
                 value = self._resolve(rule.action, record, assigned, target)
                 if value is not None:
@@ -503,29 +510,47 @@ class RuleSet:
         if isinstance(condition, AllOf):
             holds = all(self._holds(part, record, assigned, target) for part in condition.parts)
             return holds != condition.negate
-        return self._lowered_holds(condition, record, assigned, target)
+        raise TypeError(f"{type(condition).__name__} runs through _lowered_holding")
 
-    def _lowered_holds(
+    def _lowered_holding(
         self,
-        condition: LoweredCondition,
         record: Mapping[str, Any],
         assigned: list[Assignment | None],
         target: int,
-    ) -> bool:
-        """Run the lowered checks on the record's JSON, with each earlier target's new value in place."""
+    ) -> frozenset[int]:
+        """Return the rule indices of the target's ``when`` rows that hold on the record's JSON.
+
+        The JSON is written once, with each earlier target's new value in place.
+        """
         if not isinstance(record, Mapping):
-            return False
-        view = dict(record)
+            return frozenset()
         compiled = self._set
+        view = dict(record)
         for index in range(target):
             earlier = assigned[index]
             if earlier is not None and len(compiled.target_segments[index]) == 1:
                 view[compiled.target_segments[index][0]] = earlier.value
         try:
             text = record_json(view)
-            return condition.program.matches(text)
-        except TypeError, ValueError, grippo.PanicError:
-            return False
+        except TypeError, ValueError:
+            return frozenset()
+        lowered = compiled.lowered[target]
+        holding: set[int] = set()
+        alone = list(lowered.alone)
+        for group in lowered.groups:
+            try:
+                holding.update(group.rows[place] for place in group.programs.matching(text))
+            except ValueError, grippo.PanicError:
+                # Row by row, so one row's panic fails that row alone.
+                alone.extend(group.rows)
+        for index in alone:
+            condition = compiled.rules[index].condition
+            try:
+                if isinstance(condition, LoweredCondition) and condition.program.matches(text):
+                    holding.add(index)
+            except ValueError, grippo.PanicError:
+                continue
+        return frozenset(holding)
 
     def _resolve(
         self,
