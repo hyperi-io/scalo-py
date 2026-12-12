@@ -93,6 +93,12 @@ def credential_terms(extra: Iterable[str] = ()) -> frozenset[str]:
     return SENSITIVE_FIELDS | SensitiveDataFilter._custom_fields | {term.lower() for term in extra}
 
 
+@functools.cache
+def _credential_rules() -> grippo.ScrubRules:
+    """Return grippo's field and text layers, compiled once for every credential scrubber."""
+    return grippo.ScrubRules(layers=_CREDENTIAL_LAYERS)
+
+
 @functools.lru_cache(maxsize=16)
 def credential_scrubber(terms: frozenset[str], layers: tuple[ScrubLayer, ...] = _CREDENTIAL_LAYERS) -> grippo.Scrubber:
     """Return a grippo scrubber that masks the value under every name ``terms`` make a credential.
@@ -102,12 +108,12 @@ def credential_scrubber(terms: frozenset[str], layers: tuple[ScrubLayer, ...] = 
         layers: grippo's ``field`` layer for structures, ``text`` for pairs in text, or both.
 
     Returns:
-        A scrubber running those layers alone.
+        A policy running those layers alone, over rules compiled once per process.
 
     Raises:
         grippo.PanicError: grippo panicked building it.
     """
-    return grippo.Scrubber(layers=layers, credential_terms=sorted(terms))
+    return _credential_rules().policy(layers=layers, credential_terms=sorted(terms))
 
 
 class SensitiveDataFilter(logging.Filter):

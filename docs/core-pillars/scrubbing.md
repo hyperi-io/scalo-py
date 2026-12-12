@@ -15,13 +15,13 @@ The scrubber is [grippo](https://github.com/hyperi-io/grippo-rs), a Rust library
 | L1 secrets | `secrets` | AWS keys, GitHub tokens, JWTs, private keys, third-party API keys, by gitleaks' own rule set |
 | L2 credential pairs | `fields` | `password=...`, `"token":"..."`, `CARGO_REGISTRY_TOKEN=...`, `token = "..."`, bearer tokens, URL passwords, signed URL parameters, refused header values |
 | L2 credential fields | always on | the value under a credential name in a record's fields, a dict or a header pair |
-| L3 PII | `pii` | card numbers (Luhn), IBANs (mod-97), emails (literal and percent-encoded), international phone numbers. `logging.scrub.pii.regions` adds grippo's checks for each region named, such as `[au]` |
+| L3 PII | `pii` | card numbers (Luhn), IBANs (mod-97), emails (literal and percent-encoded), international phone numbers. `logger.scrub.pii.regions` adds grippo's checks for each region named, such as `[au]` |
 
 There is no NLP or NER layer. Each finding becomes its rule's token: `[GITHUB_PAT_REDACTED]`, `[EMAIL_REDACTED]`, and `[CREDENTIAL_FIELD_REDACTED]` for a value masked by its name. With `hash_redaction` a secret or PII value becomes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the value, keyed by `LOG_SCRUB_HASH_KEY` (16 bytes or more) or a random key per scrubber. A value masked by its name keeps the plain token.
 
 L1 runs the gitleaks configuration grippo ships, and reports what gitleaks would: each rule's entropy threshold, the global allowlist and the rule's own allowlists judge the secret, so `AKIA` followed by sixteen `X` is left alone. The secret is the rule's `secretGroup`, else its first non-empty capture group, else the whole match, so the key name and quoting around it survive. A rule that reads a file path has nothing to read in log text and is left out: grippo lists those in `log_scrub_skipped_rules_total`.
 
-grippo builds on the first scrub, not in `build_scrubber()`, and builds again when `SensitiveDataFilter.add_sensitive_fields` adds a field. A scrub that fails raises, and the logger writes `<message not logged: ...>` in place of the text.
+`build_scrubber()` checks every setting against grippo, so an unknown rule id or a malformed field path stops startup. grippo compiles the rules on the first scrub. The full scrub and the names-only one are both policies over that one compile, and `SensitiveDataFilter.add_sensitive_fields` builds new policies without compiling again. A scrub that fails raises, and the logger writes `<message not logged: ...>` in place of the text.
 
 `setup()` picks the scrubber through `src/scalo/logger/scrub_resolver.py`: an explicit `scrubber=`, then `scrub_config=`, then the legacy `mask_sensitive` / `masking_level` arguments, then `logger.scrub`, then the defaults. The resolver reads `logger.scrub.*` and the legacy `logger.mask_sensitive_data` from a config dict. `setup()` hands it `get_logging_config()`, which carries `logger.scrub` when set and not `logger.mask_sensitive_data`, so that legacy key does nothing through `setup()`.
 
@@ -58,6 +58,32 @@ setup(scrub_config=ScrubConfig(secrets=SecretsConfig(exclude_rules=frozenset({"g
 The specific rules still catch the credential formats, so a GitHub token is still `[GITHUB_PAT_REDACTED]` with `generic-api-key` excluded. L2 still masks by key name, so `CARGO_REGISTRY_TOKEN=...` and `token = "..."` stay masked. Do not reach for `patterns: minimal` to silence a false positive: it keeps the rules in `MINIMAL_RULES` (`src/scalo/logger/scrub/chain.py`) and no others, and drops cloudflare, npm and pypi detection with it.
 
 An id the rule set does not hold raises a `RuntimeWarning` at startup and excludes nothing. `exclude_rules` applies to `patterns: gitleaks` and `patterns: minimal`.
+
+## grippo's options
+
+These `logger.scrub` keys pass straight to grippo under grippo's names, and the `ScrubConfig` fields match. Rule ids are grippo's, such as `email` or `github-pat`, and `grippo.known_rules()` lists them. Each key is checked at startup. scalo-rs reads these keys with the same shapes and ignores the rest of `logger.scrub`, so one block serves both.
+
+| Key | Does |
+|-----|------|
+| `allow` | gitleaks allowlists (`regexes`, `stopwords`, `regexTarget`, `condition`) every check honours |
+| `allow_rules` | the same per rule: `[{rules: [email], stopwords: [example]}]` |
+| `allow_marker` | `honour` lets `gitleaks:allow` on a line keep its secrets. Default `ignore` |
+| `observe_rules` | rule ids counted and left as written, as `observe_only` does for every rule |
+| `log_fp`, `skip_log_fp` | which of grippo's LogFP members (log values a check would take for PII, such as `epoch_ms`) are checked like any value, or `all` |
+| `except_fields` | record field paths left as written, `audit.*` for everything below `audit`. It wins over a credential name, and what it hides is still counted |
+| `pii.regions` | region codes from `grippo.PII_REGIONS`, each adding that region's national id checks |
+| `secrets.config_file` | a gitleaks TOML whose rules replace grippo's bundled set |
+
+```yaml
+logger:
+  scrub:
+    allow_rules:
+      - rules: [email]
+        regexes: ['@example\.com$']
+    except_fields: [request.trace_id]
+    pii:
+      regions: [au]
+```
 
 ## Layer 2 field-name regex
 

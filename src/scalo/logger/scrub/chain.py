@@ -8,8 +8,9 @@
 
 """The scrubber the logger runs, and a pass-through for tests.
 
-:class:`LayeredScrubber` runs grippo with the layers a :class:`ScrubConfig`
-turns on and the credential terms the process holds, rebuilt when
+:class:`LayeredScrubber` compiles one grippo ``ScrubRules`` from a
+:class:`ScrubConfig`, and every scrub it runs is a ``policy()`` over it, rebuilt
+without a compile when
 :meth:`~scalo.logger.filters.SensitiveDataFilter.add_sensitive_fields` adds a
 term. :class:`NoOpScrubber` returns its input unchanged.
 """
@@ -18,15 +19,16 @@ import secrets
 import threading
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import grippo
 
-from ..._env_compat import control_var
-from ..filters import SensitiveDataFilter, credential_scrubber, credential_terms
-from .config import ScrubConfig
-from .metrics import ScrubMetrics
+from scalo._env_compat import control_var
+from scalo.logger.filters import SensitiveDataFilter, credential_terms
+from scalo.logger.scrub.config import ScrubConfig
+from scalo.logger.scrub.metrics import ScrubMetrics
 
 # The gitleaks rules `patterns="minimal"` keeps, each a high-signal credential format.
 MINIMAL_RULES: tuple[str, ...] = (
@@ -70,19 +72,44 @@ class NoOpScrubber:
         return "NoOpScrubber()"
 
 
-def _rules_unknown(ids: frozenset[str]) -> list[str]:
-    """Return the ids among ``ids`` that grippo's gitleaks rule set has no rule for."""
-    known = {rule for rule, layer in grippo.known_rules() if layer == "secret"}
+def _rules_unknown(ids: frozenset[str], config: str | None) -> list[str]:
+    """Return the ids among ``ids`` that the gitleaks rule set ``config`` (grippo's when None) has no rule for."""
+    known = {rule for rule, layer in grippo.known_rules(config) if layer == "secret"}
     return sorted(ids - known)
+
+
+def _allow_rules(entries: Sequence[Mapping[str, Any]]) -> list[tuple[list[str], dict[str, Any]]]:
+    """Return ``allow_rules`` entries as grippo takes them: (rule ids, allowlist).
+
+    Raises:
+        ValueError: An entry names no ``rules``.
+    """
+    out = []
+    for entry in entries:
+        rules = entry.get("rules")
+        if not rules:
+            raise ValueError(f"an allow_rules entry names no rules: {dict(entry)!r}")
+        allowlist = {key: value for key, value in entry.items() if key != "rules"}
+        out.append(([rules] if isinstance(rules, str) else list(rules), allowlist))
+    return out
+
+
+def _log_fp(names: Sequence[str] | str) -> list[str] | str | None:
+    """Return a LogFP selection as grippo takes it: ``"all"``, the names, or None for grippo's default."""
+    if isinstance(names, str):
+        return names
+    return list(names) or None
 
 
 class LayeredScrubber:
     """grippo, configured from a :class:`ScrubConfig`: gitleaks secrets, credential names and pairs, and PII.
 
     The value under a credential field name is masked whatever the config's
-    layer toggles and log-level gate say. ``secrets``, ``fields`` and ``pii``
-    turn grippo's secret, text and PII layers on and off. grippo itself builds
-    on the first scrub, and again when a credential term is added.
+    layer toggles and log-level gate say, unless ``except_fields`` names its
+    path. ``secrets``, ``fields`` and ``pii`` turn grippo's secret, text and PII
+    layers on and off. The config is checked when the scrubber is built. The
+    rules compile on the first scrub, and a credential term added later builds
+    a policy over them.
 
     Args:
         config: The configuration. Defaults to :class:`ScrubConfig`'s.
@@ -90,8 +117,11 @@ class LayeredScrubber:
             Defaults to a no-op.
 
     Raises:
-        ValueError: For a ``secrets.patterns`` selector that was removed, or a
-            ``pii.regions`` entry grippo has no checks for.
+        ValueError: For a ``secrets.patterns`` selector that was removed, a
+            ``pii.regions`` entry grippo has no checks for, or any setting
+            grippo rejects: an unknown rule id, allowlist key, LogFP member or
+            ``allow_marker``, or a malformed field path.
+        OSError: ``secrets.config_file`` can't be read.
     """
 
     def __init__(self, config: ScrubConfig | None = None, metrics: ScrubMetrics | None = None) -> None:
@@ -103,11 +133,13 @@ class LayeredScrubber:
         unknown_regions = sorted(set(self._config.pii.regions) - set(grippo.PII_REGIONS))
         if unknown_regions:
             raise ValueError(f"pii regions {unknown_regions} are not grippo's; it has {list(grippo.PII_REGIONS)}")
+        config_file = secrets_config.config_file
+        self._rules_config = Path(config_file).read_text(encoding="utf-8") if config_file else None
         self._secrets_on = secrets_config.enabled and secrets_config.patterns != "off"
         # The excluded rules grippo knows. It refuses an unknown id, which warns here instead.
         self._excluded: list[str] = []
         if self._secrets_on and secrets_config.exclude_rules:
-            unknown = _rules_unknown(secrets_config.exclude_rules)
+            unknown = _rules_unknown(secrets_config.exclude_rules, self._rules_config)
             self._excluded = sorted(set(secrets_config.exclude_rules) - set(unknown))
             if unknown:
                 warnings.warn(
@@ -118,9 +150,15 @@ class LayeredScrubber:
                 )
         # One key for the process, so a rebuild hashes a value as before it.
         self._hash_key = self._key() if self._config.hash_redaction else None
+        self._policy_options = self._options()
+        # The field layer alone compiles in about 2 ms and checks every policy setting, rule ids included.
+        grippo.ScrubRules(self._rules_config, layers=["field"]).policy(**self._policy_options)
         self._lock = threading.Lock()
-        # The config's rules compiled once, so a new credential term builds a policy and compiles no regex.
+        # The config's rules, compiled on the first scrub. An operator's gitleaks file compiles now,
+        # so a rule that can't run stops startup rather than withholding every log line.
         self._rules: grippo.ScrubRules | None = None
+        if self._rules_config is not None:
+            self._rules = grippo.ScrubRules(**self._rule_options())
         # (term generation, the configured scrubber, the field-name scrubber), built on first use.
         self._built: tuple[int, grippo.Scrubber, grippo.Scrubber] | None = None
 
@@ -165,35 +203,53 @@ class LayeredScrubber:
             validators = config.pii.validators
             without.extend(rule for toggle, rule in _PII_RULES.items() if not getattr(validators, toggle))
             regions = list(config.pii.regions) or None
-        return {"layers": layers, "only_rules": only, "without_rules": without or None, "regions": regions}
+        return {
+            "config": self._rules_config,
+            "layers": layers,
+            "only_rules": only,
+            "without_rules": without or None,
+            "regions": regions,
+        }
 
-    def _policy(self, terms: frozenset[str]) -> grippo.Scrubber:
-        """Return a scrubber over the compiled rules, masking under ``terms`` as credential names."""
-        if self._config.observe_only:
+    def _options(self) -> dict[str, Any]:
+        """Return the grippo ``policy()`` arguments the config gives, credential terms aside."""
+        config = self._config
+        if config.observe_only:
             redaction = "observe"
         elif self._hash_key is not None:
             redaction = "hash"
         else:
             redaction = "mask"
-        if self._rules is None:
-            self._rules = grippo.ScrubRules(**self._rule_options())
-        return self._rules.policy(
-            redaction=redaction,
-            hash_key=self._hash_key if redaction == "hash" else None,
-            credential_terms=sorted(terms),
-        )
+        return {
+            "redaction": redaction,
+            "hash_key": self._hash_key if redaction == "hash" else None,
+            "except_fields": list(config.except_fields) or None,
+            "observe_rules": list(config.observe_rules) or None,
+            "allow": [dict(allowlist) for allowlist in config.allow] or None,
+            "allow_rules": _allow_rules(config.allow_rules) or None,
+            "allow_marker": config.allow_marker,
+            "log_fp": _log_fp(config.log_fp),
+            "skip_log_fp": _log_fp(config.skip_log_fp),
+        }
 
     def _scrubbers(self) -> tuple[grippo.Scrubber, grippo.Scrubber]:
-        """Return the configured scrubber and the field-name one, built for the credential terms held now."""
+        """Return the configured scrubber and the field-name one, policies for the credential terms held now."""
         generation = SensitiveDataFilter._generation
         built = self._built
         if built is None or built[0] != generation:
             with self._lock:
                 built = self._built
                 if built is None or built[0] != generation:
-                    terms = credential_terms()
-                    full = self._policy(terms)
-                    built = (generation, full, credential_scrubber(terms, ("field",)))
+                    if self._rules is None:
+                        self._rules = grippo.ScrubRules(**self._rule_options())
+                    terms = sorted(credential_terms())
+                    full = self._rules.policy(**self._policy_options, credential_terms=terms)
+                    names = self._rules.policy(
+                        layers=["field"],
+                        credential_terms=terms,
+                        except_fields=self._policy_options["except_fields"],
+                    )
+                    built = (generation, full, names)
                     self._built = built
                     self._built_once(full)
         return built[1], built[2]

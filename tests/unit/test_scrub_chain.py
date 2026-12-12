@@ -14,6 +14,8 @@ import re
 
 import grippo
 import pytest
+from common.fake_secrets import github_classic_pat
+from common.grippo_panics import PanicsOnBuild
 
 from scalo.logger.filters import SensitiveDataFilter
 from scalo.logger.scrub import (
@@ -167,6 +169,104 @@ class TestLayeredScrubberRegions:
     def test_a_region_grippo_lacks_fails_the_build(self, regions):
         with pytest.raises(ValueError, match="pii regions"):
             LayeredScrubber(ScrubConfig(pii=PiiConfig(regions=regions)))
+
+
+class TestLayeredScrubberGrippoOptions:
+    """Each grippo option the config names reaches the policy, and one grippo rejects fails the build."""
+
+    @pytest.mark.parametrize(
+        ("config", "text", "expected"),
+        [
+            pytest.param(
+                ScrubConfig(allow=({"regexes": [r"ops@example\.com"]},)),
+                "to ops@example.com and a@example.com",
+                "to ops@example.com and [EMAIL_REDACTED]",
+                id="allow",
+            ),
+            pytest.param(
+                ScrubConfig(allow_rules=({"rules": ["email"], "stopwords": ["example"]},)),
+                "to ops@example.com and a@foo.org",
+                "to ops@example.com and [EMAIL_REDACTED]",
+                id="allow-rules",
+            ),
+            pytest.param(
+                ScrubConfig(allow_rules=({"rules": "email", "stopwords": ["example"]},)),
+                "to ops@example.com",
+                "to ops@example.com",
+                id="allow-rules-one-id",
+            ),
+            pytest.param(ScrubConfig(observe_rules=("email",)), "to a@foo.org", "to a@foo.org", id="observe"),
+            pytest.param(ScrubConfig(), "to a@foo.org", "to [EMAIL_REDACTED]", id="defaults"),
+        ],
+    )
+    def test_an_option_changes_what_text_keeps(self, config, text, expected):
+        assert LayeredScrubber(config).scrub(text) == expected
+
+    @pytest.mark.parametrize(("marker", "kept"), [("honour", True), ("ignore", False)])
+    def test_allow_marker_decides_whether_a_marked_line_keeps_its_secret(self, marker, kept):
+        token = github_classic_pat()
+        out = LayeredScrubber(ScrubConfig(allow_marker=marker)).scrub(f"key {token} gitleaks:allow")
+        assert (token in out) is kept
+
+    @pytest.mark.parametrize("names_only", [False, True], ids=["full", "names-only"])
+    def test_an_excepted_field_path_is_left_as_written(self, names_only):
+        value = {"debug": {"password": "x", "note": "a@example.com"}, "password": "y"}
+        out = LayeredScrubber(ScrubConfig(except_fields=("debug.*",))).scrub_value(
+            value, names_only=names_only, max_depth=8, max_strings=64
+        )
+        assert out == {"debug": {"password": "x", "note": "a@example.com"}, "password": "[CREDENTIAL_FIELD_REDACTED]"}
+
+    def test_a_gitleaks_file_replaces_grippos_bundled_rules(self, tmp_path):
+        rules = tmp_path / "gitleaks.toml"
+        rules.write_text("[[rules]]\nid = \"custom-token\"\nregex = '''tok_[a-z]{8}'''\nkeywords = [\"tok_\"]\n")
+        token = github_classic_pat()
+        out = LayeredScrubber(ScrubConfig(secrets=SecretsConfig(config_file=str(rules)))).scrub(f"tok_abcdefgh {token}")
+        assert out == f"[CUSTOM_TOKEN_REDACTED] {token}"
+
+    def test_a_missing_gitleaks_file_fails_the_build(self, tmp_path):
+        with pytest.raises(OSError):
+            LayeredScrubber(ScrubConfig(secrets=SecretsConfig(config_file=str(tmp_path / "absent.toml"))))
+
+    @pytest.mark.parametrize(
+        ("rules", "patterns"),
+        [
+            pytest.param("[[rules]]\nid = \"bad\"\nregex = '''tok_[a-z'''\n", "gitleaks", id="bad-regex"),
+            pytest.param("[[rules]]\nid = \"custom-token\"\nregex = '''tok_[a-z]{8}'''\n", "minimal", id="minimal"),
+            pytest.param("[[rules\n", "gitleaks", id="not-toml"),
+        ],
+    )
+    def test_a_gitleaks_file_that_cant_run_fails_the_build(self, tmp_path, rules, patterns):
+        path = tmp_path / "gitleaks.toml"
+        path.write_text(rules)
+        with pytest.raises(ValueError):
+            LayeredScrubber(ScrubConfig(secrets=SecretsConfig(patterns=patterns, config_file=str(path))))
+
+    @pytest.mark.parametrize(
+        ("config", "match"),
+        [
+            pytest.param(ScrubConfig(observe_rules=("nope",)), "unknown rule ids", id="observe-rule"),
+            pytest.param(ScrubConfig(allow_rules=({"rules": ["nope"]},)), "unknown rule ids", id="allow-rule"),
+            pytest.param(ScrubConfig(allow_rules=({"stopwords": ["x"]},)), "names no rules", id="allow-no-rules"),
+            pytest.param(ScrubConfig(allow=({"bogus": "x"},)), "no key", id="allow-key"),
+            pytest.param(ScrubConfig(log_fp=("nope",)), "LogFP", id="log-fp"),
+            pytest.param(ScrubConfig(skip_log_fp=("nope",)), "LogFP", id="skip-log-fp"),
+            pytest.param(ScrubConfig(except_fields=("a[",)), "malformed", id="field-path"),
+        ],
+    )
+    def test_an_option_grippo_rejects_fails_the_build(self, config, match):
+        with pytest.raises(ValueError, match=match):
+            LayeredScrubber(config)
+
+    @pytest.mark.parametrize("log_fp", ["all", ("epoch_ms", "digest")])
+    def test_log_fp_selections_grippo_takes_build(self, log_fp):
+        assert LayeredScrubber(ScrubConfig(log_fp=log_fp, skip_log_fp=("digit_columns",))).scrub("x") == "x"
+
+    def test_every_scrub_is_a_policy_and_builds_no_scrubber_of_its_own(self, monkeypatch):
+        monkeypatch.setattr(grippo, "Scrubber", PanicsOnBuild)
+        s = LayeredScrubber()
+        assert s.scrub("password=y") == "password=[CREDENTIAL_FIELD_REDACTED]"
+        out = s.scrub_value({"password": "y"}, names_only=True, max_depth=8, max_strings=64)
+        assert out == {"password": "[CREDENTIAL_FIELD_REDACTED]"}
 
 
 class TestLayeredScrubberHash:

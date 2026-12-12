@@ -6,7 +6,7 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""grippo.Scrubber stand-ins that raise grippo's PanicError."""
+"""grippo.Scrubber and grippo.ScrubRules stand-ins that raise grippo's PanicError."""
 
 from grippo import PanicError
 
@@ -31,3 +31,30 @@ class PanicsOnScrub:
     def scrub_value(self, *args, **kwargs):
         """Panic, as grippo's Rust code would."""
         raise PanicError("scrub")
+
+
+class RulesPanicOnScrub:
+    """Stands in for grippo.ScrubRules whose policies build and then panic on every scrub."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def policy(self, *args, **kwargs) -> PanicsOnScrub:
+        """Return a scrubber that panics on every scrub."""
+        return PanicsOnScrub()
+
+    def rules(self) -> list:
+        """Return no rules."""
+        return []
+
+    def skipped(self) -> list:
+        """Return no skipped rules."""
+        return []
+
+
+def clear_credential_caches() -> None:
+    """Drop the cached credential rules and scrubbers, so the next call builds through the patched grippo."""
+    from scalo.logger import filters
+
+    filters.credential_scrubber.cache_clear()
+    filters._credential_rules.cache_clear()

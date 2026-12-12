@@ -16,7 +16,7 @@ The scrubber is an object, not a free function or global state. Implementations:
   log channel with relaxed rules
 """
 
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 @runtime_checkable
@@ -47,5 +47,29 @@ class Scrubber(Protocol):
         Returns:
             The redacted string. If no redaction was needed, returns
             the input unchanged (may be the same object).
+        """
+        ...
+
+
+@runtime_checkable
+class ValueScrubber(Scrubber, Protocol):
+    """A scrubber that also scrubs a record's fields, as :class:`LayeredScrubber` does.
+
+    The logger hands one the fields whole. Any other :class:`Scrubber` gets
+    each key and string through :meth:`scrub`, after scalo masks the values
+    under credential names.
+    """
+
+    def scrub_value(self, value: object, *, names_only: bool = False, max_depth: int, max_strings: int) -> Any:
+        """Return a JSON-native copy of ``value`` with its keys and strings scrubbed.
+
+        Args:
+            value: The record's fields, or any value.
+            names_only: Mask the values under credential names and nothing else.
+            max_depth: A container this deep reads ``<depth limit>``.
+            max_strings: The keys and strings read inside containers.
+
+        Returns:
+            The scrubbed copy.
         """
         ...
