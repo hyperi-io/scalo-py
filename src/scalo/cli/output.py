@@ -166,7 +166,7 @@ def print_table(
 
             for row in data:
                 # The first row's type sets the layout, so every row here is a dict.
-                table.add_row(*[str(row.get(h, "")) for h in headers])  # ty: ignore[unresolved-attribute]
+                table.add_row(*[str(row.get(h, "")) for h in headers])  # ty: ignore[missing-union-attribute]
         else:
             # List of lists - use provided headers or generic
             if not headers:
@@ -191,7 +191,7 @@ def print_table(
             print("-" * (sum(len(h) for h in headers) + len(headers) * 3))
             for row in data:
                 # The first row's type sets the layout, so every row here is a dict.
-                print(" | ".join(str(row.get(h, "")) for h in headers))  # ty: ignore[unresolved-attribute]
+                print(" | ".join(str(row.get(h, "")) for h in headers))  # ty: ignore[missing-union-attribute]
         else:
             if headers:
                 print(" | ".join(headers))

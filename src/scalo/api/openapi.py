@@ -167,4 +167,4 @@ def install(app: FastAPI, hierarchy: Hierarchy, *, problem_handlers: bool = True
         app.openapi_schema = spec
         return spec
 
-    app.openapi = openapi  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+    app.openapi = openapi  # type: ignore[method-assign]
