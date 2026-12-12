@@ -33,8 +33,10 @@ from dynaconf.utils.files import get_local_filename
 from dynaconf.vendor.ruamel import yaml
 from dynaconf.vendor.ruamel.yaml.error import YAMLError, YAMLFutureWarning
 
-# ruamel raises a duplicate key as a YAMLFutureWarning, not a YAMLError.
-_PARSE_ERRORS = (tomllib.TOMLDecodeError, json.JSONDecodeError, YAMLError, YAMLFutureWarning)
+# ruamel raises a duplicate key as a YAMLFutureWarning and a sequence used as a key as a
+# TypeError, not a YAMLError. All three parsers recurse per nesting level: ruamel
+# overflows near 500 levels, tomllib near 1,000.
+_PARSE_ERRORS = (tomllib.TOMLDecodeError, ValueError, TypeError, YAMLError, YAMLFutureWarning, RecursionError)
 
 _log = logging.getLogger(__name__)
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
@@ -148,7 +150,8 @@ def read_file(path: str) -> dict[str, Any]:
 
     Raises:
         OSError: The file can't be read.
-        ValueError: The file does not parse, or its top level is not a mapping.
+        ValueError: The file does not parse, nests more than 128 levels, or its top
+            level is not a mapping.
     """
     suffix = Path(path).suffix.lower()
     try:
@@ -164,7 +167,31 @@ def read_file(path: str) -> dict[str, Any]:
         return {}
     if not isinstance(data, dict):
         raise ValueError(f"config file {path} holds a {type(data).__name__}, not a mapping")
+    if _nests_deeper_than(data, _MAX_NESTING):
+        raise ValueError(f"config file {path} nests more than {_MAX_NESTING} levels")
     return data
+
+
+# serde_json's nesting limit. The merge recurses once per level, so a deeper file
+# would end in RecursionError.
+_MAX_NESTING = 128
+
+
+def _nests_deeper_than(data: Any, limit: int) -> bool:
+    # A YAML alias makes one node a child many times over, so a node is walked
+    # again only when reached deeper than before.
+    deepest: dict[int, int] = {}
+    pending = [(data, 1)]
+    while pending:
+        node, depth = pending.pop()
+        if depth > limit:
+            return True
+        if deepest.get(id(node), 0) >= depth:
+            continue
+        deepest[id(node)] = depth
+        children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
+        pending.extend((child, depth + 1) for child in children if isinstance(child, dict | list))
+    return False
 
 
 def _nest_dotted(data: Mapping[Any, Any]) -> dict[Any, Any]:

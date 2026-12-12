@@ -367,6 +367,16 @@ class TestNativeTests:
         assert rules.evaluate({"h": "web-1.prod"}).value("_source") == "prod"
         assert rules.evaluate({"h": "web-1.dev"}).value("_source") == "other"
 
+    @pytest.mark.parametrize(("depth", "refused"), [(1, False), (16, False), (17, True), (100_000, True)])
+    def test_all_nests_to_16_levels_and_is_refused_at_the_level_past_them(self, depth, refused):
+        match: dict[str, Any] = {"field": "host", "op": "exists"}
+        for _ in range(depth):
+            match = {"all": [match]}
+        config = two_targets(row("r", "_source", {"value": "x"}, match=match))
+        assert errors(config) == ([f"rules[0].match{'.all[0]' * 16}"] if refused else [])
+        if not refused:
+            assert compile_set(config).evaluate({"host": "h"}).value("_source") == "x"
+
     def test_a_regex_test_runs_where_the_profile_allows_it(self):
         rules = compile_set(
             two_targets(

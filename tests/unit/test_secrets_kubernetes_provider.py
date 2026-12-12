@@ -118,6 +118,13 @@ class TestRead:
         with pytest.raises(SecretNotFoundError):
             p.get_sync("http")
 
+    @pytest.mark.parametrize("field", ["data", "metadata"])
+    @pytest.mark.parametrize("value", [123, ["x"], "x"], ids=["int", "list", "string"])
+    def test_a_field_of_the_wrong_structure_is_a_provider_error(self, provider, kube_api, field, value):
+        kube_api.secrets[(NAMESPACE, SECRET)][field] = value
+        with pytest.raises(ProviderError, match=f"{field} is not an object"):
+            provider.get_sync("http")
+
     def test_metadata_carries_resource_version_and_creation_time(self, provider, kube_api):
         meta = provider.get_metadata_sync("http")
         assert meta.version == kube_api.secrets[(NAMESPACE, SECRET)]["metadata"]["resourceVersion"]

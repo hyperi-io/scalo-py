@@ -13,6 +13,8 @@ import logging
 from datetime import UTC, datetime
 from typing import override
 
+from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, json_key
+
 from ...concurrency import run_blocking
 from ..exceptions import (
     ProviderError,
@@ -22,7 +24,6 @@ from ..exceptions import (
     SecretVersionNotFoundError,
 )
 from ..types import AzureConfig, SecretFilter, SecretMetadata, SecretValue
-from .base import HealthLog, VersionedProvider, credential_digest
 
 logger = logging.getLogger(__name__)
 
@@ -135,18 +136,7 @@ class AzureProvider(VersionedProvider):
             raise ProviderError(self.name, f"no secret value in response for {path}")
         if key is None:
             return secret_value.encode("utf-8")
-        try:
-            parsed = json.loads(secret_value)
-        except json.JSONDecodeError as e:
-            raise ProviderError(self.name, f"invalid JSON in {path}: {e}")
-        if key not in parsed:
-            raise SecretNotFoundError(f"{path}[{key}]", self.name)
-        value = parsed[key]
-        if isinstance(value, bytes):
-            return value
-        if isinstance(value, str):
-            return value.encode("utf-8")
-        return json.dumps(value).encode("utf-8")
+        return json_key(secret_value, path, key, self.name)
 
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from Azure Key Vault.

@@ -598,3 +598,72 @@ def test_skip_verify_is_refused_in_production_and_warns_elsewhere(
     assert ctx.check_hostname is not skip_verify
     assert ctx.minimum_version is ssl.TLSVersion.TLSv1_3
     assert ("server certificate is not checked" in caplog.text) is skip_verify
+
+
+# -------------------------------------------------------------------------
+# hostile answers: JSON that parses but has the wrong structure
+# -------------------------------------------------------------------------
+
+HOSTILE_ANSWERS = [
+    pytest.param("login", "POST", APPROLE_LOGIN_URL, [], id="login-list"),
+    pytest.param("login", "POST", APPROLE_LOGIN_URL, {"auth": []}, id="login-auth-list"),
+    pytest.param("login", "POST", APPROLE_LOGIN_URL, {"auth": {"client_token": 5}}, id="login-token-int"),
+    pytest.param("get", "GET", KV_DATA_URL, {"data": []}, id="get-data-list"),
+    pytest.param("get", "GET", KV_DATA_URL, {"data": {"data": "x"}}, id="get-data-data-str"),
+    pytest.param("get", "GET", KV_DATA_URL, {"data": {"data": {"a": "b"}, "metadata": []}}, id="get-metadata-list"),
+    pytest.param("version", "GET", f"{KV_DATA_URL}?version=2", {"data": {"data": ["x"]}}, id="version-data-list"),
+    pytest.param("metadata", "GET", KV_META_URL, {"data": []}, id="metadata-data-list"),
+    pytest.param("metadata", "GET", KV_META_URL, {"data": {"versions": []}}, id="metadata-versions-list"),
+    pytest.param("versions", "GET", KV_META_URL, {"data": {"versions": {"1": []}}}, id="versions-entry-list"),
+    pytest.param(
+        "metadata", "GET", KV_META_URL, {"data": {"versions": {}, "custom_metadata": ["x"]}}, id="metadata-tags-list"
+    ),
+    pytest.param("list", "LIST", KV_LIST_URL, {"data": []}, id="list-data-list"),
+    pytest.param("list", "LIST", KV_LIST_URL, {"data": {"keys": "abc"}}, id="list-keys-str"),
+    pytest.param("list", "LIST", KV_LIST_URL, {"data": {"keys": [1]}}, id="list-key-int"),
+    pytest.param("create", "POST", KV_DATA_URL, {"data": []}, id="create-data-list"),
+]
+
+
+@pytest.mark.parametrize(("operation", "method", "url", "body"), HOSTILE_ANSWERS)
+def test_a_hostile_answer_raises_provider_error(httpx_mock, operation, method, url, body):
+    """Every parse helper turns an answer of the wrong structure into ProviderError, never AttributeError."""
+    if operation == "login":
+        provider = OpenBaoProvider(
+            OpenBaoConfig(address=VAULT_ADDR, auth_method="approle", role_id="role", secret_id="secret")
+        )
+    else:
+        provider = OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN))
+    httpx_mock.add_response(method=method, url=url, json=body)
+    calls = {
+        "login": lambda: provider.get_sync("secret/myapp"),
+        "get": lambda: provider.get_sync("secret/myapp"),
+        "version": lambda: provider.get_version_sync("secret/myapp", "2"),
+        "metadata": lambda: provider.get_metadata_sync("secret/myapp"),
+        "versions": lambda: provider.list_versions_sync("secret/myapp"),
+        "list": lambda: provider.list_sync(SecretFilter(prefix="secret/myapp")),
+        "create": lambda: provider.create_sync("secret/myapp", b"x"),
+    }
+    with pytest.raises(ProviderError):
+        calls[operation]()
+
+
+@pytest.mark.parametrize("errors", [123, {"code": 1}, None], ids=["int", "object", "null"])
+def test_a_create_error_body_of_the_wrong_structure_raises_provider_error(httpx_mock, errors):
+    provider = OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN))
+    httpx_mock.add_response(method="POST", url=KV_DATA_URL, status_code=400, json={"errors": errors})
+    with pytest.raises(ProviderError):
+        provider.create_sync("secret/myapp", b"x")
+
+
+@pytest.mark.parametrize("lease", [10**20, True, -1], ids=["past-datetime", "bool", "negative"])
+def test_a_lease_duration_out_of_range_logs_in_without_an_expiry(httpx_mock, lease):
+    provider = OpenBaoProvider(
+        OpenBaoConfig(address=VAULT_ADDR, auth_method="approle", role_id="role", secret_id="secret")
+    )
+    httpx_mock.add_response(
+        method="POST", url=APPROLE_LOGIN_URL, json={"auth": {"client_token": "t", "lease_duration": lease}}
+    )
+    provider._authenticate_sync()
+    assert provider._token == "t"
+    assert provider._token_expires_at is None

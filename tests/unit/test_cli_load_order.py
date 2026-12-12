@@ -44,7 +44,7 @@ def _console_sink_levels() -> list[int]:
     from scalo.logger import logger
 
     # loguru's stubs leave out the private core that holds the installed handlers.
-    return [handler.levelno for handler in logger._core.handlers.values()]  # ty: ignore[unresolved-attribute]
+    return [handler.levelno for handler in logger._core.handlers.values()]  # ty: ignore[missing-attribute]
 
 
 def _run(app: ServiceApp, argv: list[str]) -> None:

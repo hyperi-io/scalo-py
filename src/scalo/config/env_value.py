@@ -11,7 +11,8 @@
 ``true`` and ``false`` are booleans, whole numbers are ints, a number with a dot
 is a float, ``[a, b]`` is a list, ``{a=b}`` a table and ``"x"`` a string with JSON
 escapes. Anything else, or text that only starts like one of those, stays the
-text as written. ``tests/fixtures/env_typing_parity.json`` is the shared table.
+text as written, and so does text that opens more than 128 arrays or tables at
+once. ``tests/fixtures/env_typing_parity.json`` is the shared table.
 """
 
 import re
@@ -30,6 +31,8 @@ _KEY = re.compile(r"[A-Za-z0-9_-]+")
 _ESCAPES = {'"': '"', "\\": "\\", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
 _U64_MAX = 2**64 - 1
 _I64_MIN = -(2**63)
+# serde_json's nesting limit, which scalo-rs applies to env values.
+_MAX_NESTING = 128
 
 
 class _NoParse(Exception):
@@ -38,11 +41,26 @@ class _NoParse(Exception):
 
 def env_value(text: str) -> Any:
     """Return ``text`` typed as scalo-rs types an env var's value."""
+    if _nests_deeper_than(text, _MAX_NESTING):
+        return text
     try:
         value, end = _value(text, 0)
-    except _NoParse:
+    except _NoParse, RecursionError:
         return text
     return value if end == len(text) else text
+
+
+def _nests_deeper_than(text: str, limit: int) -> bool:
+    # Brackets inside quotes count too, as scalo-rs counts them.
+    depth = 0
+    for char in text:
+        if char in "[{":
+            depth += 1
+            if depth > limit:
+                return True
+        elif char in "]}":
+            depth = max(depth - 1, 0)
+    return False
 
 
 def _skip(text: str, pos: int) -> int:
@@ -78,8 +96,11 @@ def _value(text: str, pos: int) -> tuple[Any, int]:
 def _scalar(word: str) -> Any:
     if "." in word and _FLOAT.fullmatch(word):
         return float(word)
-    if _INT.fullmatch(word):
-        number = int(word)
+    # Past 20 significant digits the word is out of i64 and u64 range, and int() refuses
+    # 4,300 digits counting leading zeros, so only the significant ones go to int().
+    digits = word.lstrip("+-").lstrip("0") or "0"
+    if len(digits) <= 20 and _INT.fullmatch(word):
+        number = -int(digits) if word.startswith("-") else int(digits)
         if (word.startswith("-") and number >= _I64_MIN) or (not word.startswith("-") and number <= _U64_MAX):
             return number
     return word

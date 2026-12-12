@@ -49,7 +49,15 @@ def test_prefix_rule(monkeypatch, settings_file, env, key, expected):
     assert _config(settings_file, env_prefix="P").get(key) == expected
 
 
-@pytest.mark.parametrize("case", _TYPING["cases"], ids=lambda case: repr(case["env"]))
+# scalo-rs keeps text nested past 128 levels as text, and parses 128.
+_NESTING = [
+    {"env": "[" * 128 + "]" * 128, "value": json.loads("[" * 128 + "]" * 128)},
+    {"env": "[" * 129 + "]" * 129, "value": "[" * 129 + "]" * 129},
+    {"env": '"' + "{" * 129 + '"', "value": '"' + "{" * 129 + '"'},
+]
+
+
+@pytest.mark.parametrize("case", _TYPING["cases"] + _NESTING, ids=lambda case: repr(case["env"])[:40])
 def test_env_text_is_typed_as_scalo_rs_types_it(monkeypatch, settings_file, case):
     monkeypatch.setenv("P_VALUE", case["env"])
     value = _config(settings_file, env_prefix="P").get("value")

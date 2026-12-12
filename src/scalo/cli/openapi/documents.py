@@ -30,9 +30,10 @@ def read_document(text: str, *, yaml_allowed: bool = True) -> Any:
     Raises:
         DocumentError: Saying why, as ``not valid JSON: ...`` or ``neither JSON nor YAML: ...``.
     """
+    # ValueError covers JSONDecodeError and an integer over 4,300 digits.
     try:
         return json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         if not yaml_allowed:
             raise DocumentError(f"not valid JSON: {exc}") from exc
     try:

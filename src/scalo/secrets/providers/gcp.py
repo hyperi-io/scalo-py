@@ -13,6 +13,8 @@ import logging
 from datetime import UTC, datetime
 from typing import override
 
+from scalo.secrets.providers.base import HealthLog, VersionedProvider, json_key
+
 from ..exceptions import (
     ProviderError,
     SecretAlreadyExistsError,
@@ -21,7 +23,6 @@ from ..exceptions import (
     SecretVersionNotFoundError,
 )
 from ..types import GCPConfig, SecretFilter, SecretMetadata, SecretValue
-from .base import HealthLog, VersionedProvider
 
 logger = logging.getLogger(__name__)
 
@@ -130,18 +131,7 @@ class GCPProvider(VersionedProvider):
         """Extract key from JSON payload, or return raw bytes."""
         if key is None:
             return data
-        try:
-            parsed = json.loads(data)
-        except json.JSONDecodeError as e:
-            raise ProviderError(self.name, f"invalid JSON in {path}: {e}")
-        if key not in parsed:
-            raise SecretNotFoundError(f"{path}[{key}]", self.name)
-        value = parsed[key]
-        if isinstance(value, bytes):
-            return value
-        if isinstance(value, str):
-            return value.encode("utf-8")
-        return json.dumps(value).encode("utf-8")
+        return json_key(data, path, key, self.name)
 
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from GCP Secret Manager.

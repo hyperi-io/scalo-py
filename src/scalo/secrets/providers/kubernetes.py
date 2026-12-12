@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from scalo._retry_after import retry_after_seconds
+from scalo.secrets.providers.base import HealthLog, SecretProvider, json_key
 
 from ..exceptions import (
     AuthenticationError,
@@ -43,7 +44,6 @@ from ..exceptions import (
     SecretsError,
 )
 from ..types import KubernetesConfig, SecretFilter, SecretMetadata, SecretValue, _check_namespace
-from .base import HealthLog, SecretProvider
 
 logger = logging.getLogger(__name__)
 
@@ -174,32 +174,11 @@ def _status_message(response: httpx.Response) -> str:
     """The ``message`` of a Kubernetes Status body, or the bare status code when there is none."""
     try:
         message = response.json().get("message")
-    except ValueError, AttributeError:
+    except ValueError, AttributeError, RecursionError:
         message = None
     if not isinstance(message, str) or not message:
         return f"HTTP {response.status_code}"
     return message[:_STATUS_MESSAGE_MAX]
-
-
-def _extract_json_key(data: bytes, path: str, key: str, provider: str) -> bytes:
-    """Read ``key`` out of a JSON object stored at ``path``, as the file provider does.
-
-    Raises:
-        ProviderError: The value is not a JSON object.
-        SecretNotFoundError: The object has no ``key``.
-    """
-    try:
-        parsed = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        raise ProviderError(provider, f"key {path!r} does not hold JSON: {e}")
-    if not isinstance(parsed, dict):
-        raise ProviderError(provider, f"key {path!r} does not hold a JSON object")
-    if key not in parsed:
-        raise SecretNotFoundError(f"{path}[{key}]", provider)
-    value = parsed[key]
-    if isinstance(value, str):
-        return value.encode("utf-8")
-    return json.dumps(value).encode("utf-8")
 
 
 class KubernetesProvider(SecretProvider):
@@ -409,10 +388,13 @@ class KubernetesProvider(SecretProvider):
     def _parse_secret(self, response: httpx.Response, operation: str) -> dict[str, Any]:
         try:
             body = response.json()
-        except ValueError:
+        except ValueError, RecursionError:
             body = None
         if not isinstance(body, dict):
             raise ProviderError(self.name, f"{operation} {self._location()} failed: the answer is not a Secret object")
+        for field in ("data", "metadata"):
+            if body.get(field) is not None and not isinstance(body[field], dict):
+                raise ProviderError(self.name, f"{operation} {self._location()} failed: {field} is not an object")
         return body
 
     def _read_answer(self, response: httpx.Response, operation: str) -> dict[str, Any] | None:
@@ -443,7 +425,7 @@ class KubernetesProvider(SecretProvider):
         except binascii.Error, TypeError, ValueError:
             raise ProviderError(self.name, f"key {path!r} in {self._location()} is not base64")
         if key is not None:
-            raw = _extract_json_key(raw, path, key, self.name)
+            raw = json_key(raw, path, key, self.name)
         return SecretValue(
             data=raw,
             fetched_at=datetime.now(UTC),
