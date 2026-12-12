@@ -3,6 +3,17 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.27](https://github.com/hyperi-io/scalo-py/compare/v2.32.26...v2.32.27) (2026-12-12)
+
+### Bug Fixes
+
+* **deps:** vendor scalo-rs v2.14.80 ([#306](https://github.com/hyperi-io/scalo-py/issues/306)) ([ab173ff](https://github.com/hyperi-io/scalo-py/commit/ab173ffc2c93b529346d516fbe2063dc25bd4048))
+* keep env values as text past 128 levels ([ca971c1](https://github.com/hyperi-io/scalo-py/commit/ca971c1acec4a655f4418b27fffb159020b86716))
+* **security:** cap all nesting in rule matches at 16 levels ([e94b40f](https://github.com/hyperi-io/scalo-py/commit/e94b40f07ab6d0b99ba5d81e5285c79ed8446095)), closes [#828](https://github.com/hyperi-io/scalo-py/issues/828)
+* **security:** catch parsing errors and limit MCP request size ([eda76f0](https://github.com/hyperi-io/scalo-py/commit/eda76f058cfa73d68314ad289734cbbe6ea63f23))
+* **security:** reject OpenBao responses with the wrong structure ([7532c0c](https://github.com/hyperi-io/scalo-py/commit/7532c0cc248c9d2d1b440a626d1699fcd84094b8))
+* update ty rule names in ignore comments ([239bc7e](https://github.com/hyperi-io/scalo-py/commit/239bc7e07a8d288ccd87e4e108866447263b2e7e))
+
 ## [2.32.26](https://github.com/hyperi-io/scalo-py/compare/v2.32.25...v2.32.26) (2026-12-11)
 
 ### Bug Fixes
