@@ -1,6 +1,7 @@
 """Pytest configuration and fixtures for scalo tests."""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,29 @@ def _restore_otel_meter_provider():
     yield
     otel_metrics._METER_PROVIDER = provider
     otel_metrics._METER_PROVIDER_SET_ONCE._done = done
+
+
+@pytest.fixture(autouse=True)
+def _stop_span_export():
+    """Stop the tracer provider a test built, by ``logger.setup()``'s default among others.
+
+    Its exporter retries localhost:4317 on a thread, and the retry warning lands in
+    whichever later test's stderr the logger then writes to. OTel's global provider is
+    put back as the test found it, or the next ``setup_tracing()`` could not install one.
+    """
+    try:
+        from opentelemetry import trace as otel_trace
+    except ImportError:
+        otel_trace = None
+    if otel_trace is not None:
+        provider, done = otel_trace._TRACER_PROVIDER, otel_trace._TRACER_PROVIDER_SET_ONCE._done
+    yield
+    otel_tracing = sys.modules.get("scalo.otel_tracing")
+    if otel_tracing is not None and otel_tracing._PROVIDER is not None:
+        otel_tracing.shutdown()
+    if otel_trace is not None:
+        otel_trace._TRACER_PROVIDER = provider
+        otel_trace._TRACER_PROVIDER_SET_ONCE._done = done
 
 
 @pytest.fixture(scope="session", autouse=True)
