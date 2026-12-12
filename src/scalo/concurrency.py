@@ -154,7 +154,7 @@ def make_async[**P, T](
     from asyncer import asyncify
 
     # asyncer types the wrapper as Awaitable, but it is an `async def`, so each call returns a coroutine.
-    return asyncify(sync_fn, abandon_on_cancel=abandon_on_cancel, limiter=limiter)  # ty: ignore[invalid-return-type]
+    return asyncify(sync_fn, abandon_on_cancel=abandon_on_cancel, limiter=limiter)  # ty: ignore[invalid-explicit-return]
 
 
 class Bulkhead:

@@ -233,7 +233,7 @@ def _guarded[F: Callable[..., Any]](function: F) -> F:
                 raise
             current.fail(exc)
 
-    return run  # type: ignore[return-value]  # ty: ignore[invalid-return-type]
+    return run  # type: ignore[return-value]  # ty: ignore[invalid-explicit-return]
 
 
 def _help_for(operation: Operation) -> tuple[str, str]:
@@ -511,7 +511,7 @@ class SpecCli:
             except Exception as exc:
                 current.fail(exc, operation.verb)
 
-        run.__signature__ = layout.signature  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
+        run.__signature__ = layout.signature  # type: ignore[attr-defined]  # ty: ignore[missing-attribute]
         run.__annotations__ = layout.annotations
         help_text, short_help = _help_for(operation)
         epilog = escape(
