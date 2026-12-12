@@ -199,8 +199,52 @@ class TestSchemaParsing:
 
     @pytest.mark.parametrize("bare", [True, "on", 3, ["enabled"]])
     def test_a_bare_value_for_the_section_is_rejected(self, bare):
-        with pytest.raises(TypeError, match="logging.scrub must be a mapping"):
+        with pytest.raises(TypeError, match="logger.scrub must be a mapping"):
             parse_scrub_config(bare)
+
+    def test_grippos_options_parse_under_their_own_names(self):
+        cfg = parse_scrub_config(
+            {
+                "allow": [{"regexes": ["ops@example\\.com"]}],
+                "allow_rules": [{"rules": ["email"], "stopwords": ["example"]}],
+                "allow_marker": "honour",
+                "observe_rules": "email, phone",
+                "log_fp": "all",
+                "skip_log_fp": ["digit_columns"],
+                "except_fields": ["audit.*"],
+                "pii": {"regions": ["au"]},
+                "secrets": {"config_file": "/etc/app/gitleaks.toml"},
+            }
+        )
+        assert cfg.allow == ({"regexes": ["ops@example\\.com"]},)
+        assert cfg.allow_rules == ({"rules": ["email"], "stopwords": ["example"]},)
+        assert cfg.allow_marker == "honour"
+        assert cfg.observe_rules == ("email", "phone")
+        assert cfg.log_fp == "all"
+        assert cfg.skip_log_fp == ("digit_columns",)
+        assert cfg.except_fields == ("audit.*",)
+        assert cfg.pii.regions == ("au",)
+        assert cfg.secrets.config_file == "/etc/app/gitleaks.toml"
+
+    def test_grippos_options_default_to_grippos_defaults(self):
+        cfg = parse_scrub_config({})
+        assert (cfg.allow, cfg.allow_rules, cfg.observe_rules, cfg.except_fields) == ((), (), (), ())
+        assert (cfg.allow_marker, cfg.log_fp, cfg.skip_log_fp) == ("ignore", (), ())
+        assert (cfg.pii.regions, cfg.secrets.config_file) == ((), None)
+
+    @pytest.mark.parametrize(
+        ("section", "error", "match"),
+        [
+            pytest.param({"allow": {"regexes": ["x"]}}, TypeError, "allow must be a list of mappings", id="allow-bare"),
+            pytest.param(
+                {"allow_rules": ["email"]}, TypeError, "allow_rules must be a list of mappings", id="rules-str"
+            ),
+            pytest.param({"allow_marker": "yes"}, ValueError, "allow_marker is 'ignore' or 'honour'", id="marker"),
+        ],
+    )
+    def test_a_malformed_grippo_option_is_rejected(self, section, error, match):
+        with pytest.raises(error, match=match):
+            parse_scrub_config(section)
 
 
 # ---------------------------------------------------------------------------

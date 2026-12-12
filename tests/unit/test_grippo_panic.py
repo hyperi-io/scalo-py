@@ -10,7 +10,7 @@
 
 import grippo
 import pytest
-from common.grippo_panics import PanicError, PanicsOnBuild, PanicsOnScrub
+from common.grippo_panics import PanicError, PanicsOnBuild, RulesPanicOnScrub, clear_credential_caches
 
 from scalo.logger.filters import credential_scrubber
 from scalo.logger.logger import span
@@ -61,19 +61,19 @@ def _open_span() -> None:
             id="exclude-rules-check",
         ),
         pytest.param(
-            "Scrubber", PanicsOnBuild, lambda: credential_scrubber(frozenset({"pin"})), id="credential-scrubber-build"
+            "ScrubRules", PanicsOnBuild, lambda: credential_scrubber(frozenset({"pin"})), id="credential-scrubber-build"
         ),
-        pytest.param("Scrubber", PanicsOnScrub, _open_span, id="otel-span-scrub"),
+        pytest.param("ScrubRules", RulesPanicOnScrub, _open_span, id="otel-span-scrub"),
     ],
 )
 def test_a_grippo_panic_outside_a_logged_scrub_reaches_the_caller(monkeypatch, name, stand_in, call):
     monkeypatch.setattr(grippo, name, stand_in)
-    credential_scrubber.cache_clear()
+    clear_credential_caches()
     try:
         with pytest.raises(PanicError):
             call()
     finally:
-        credential_scrubber.cache_clear()
+        clear_credential_caches()
 
 
 def test_a_rules_regex_test_passes_a_panic_on():

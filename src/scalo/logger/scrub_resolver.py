@@ -14,7 +14,7 @@ Resolution priority (highest wins):
    exactly which scrubber object to use.
 2. Explicit ``scrub_config=`` kwarg -- operator built a
    :class:`ScrubConfig` and wants the factory to materialise it.
-3. ``logging.scrub.*`` keys in the config dict -- new hierarchical
+3. ``logger.scrub.*`` keys in the config dict -- new hierarchical
    schema per spec Section 6.
 4. ``logging.mask_sensitive_data`` / ``logging.masking_level``
    legacy keys -- emit a deprecation warning, map to ScrubConfig.
@@ -26,7 +26,7 @@ scrubber that returns input unchanged.
 """
 
 import warnings
-from typing import Any
+from typing import Any, Literal
 
 from .scrub import (
     FieldsConfig,
@@ -78,7 +78,7 @@ def resolve_scrubber(
 
     config = config_dict or {}
 
-    # 4. New schema in config -- `logging.scrub.*`
+    # 4. New schema in config -- `logger.scrub.*`
     if "scrub" in config:
         return build_scrubber(parse_scrub_config(config["scrub"]), metrics=scrub_metrics)
 
@@ -86,7 +86,7 @@ def resolve_scrubber(
     if "mask_sensitive_data" in config or "masking_level" in config:
         warnings.warn(
             "logging.mask_sensitive_data and logging.masking_level are "
-            "deprecated. Migrate to logging.scrub.* per the spec -- old "
+            "deprecated. Migrate to logger.scrub.* per the spec -- old "
             "keys will be removed in a future release.",
             DeprecationWarning,
             stacklevel=3,
@@ -170,22 +170,24 @@ def _legacy_to_scrub_config(
 
 
 def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
-    """Parse a ``logging.scrub.*`` config dict into a ScrubConfig.
+    """Parse a ``logger.scrub.*`` config dict into a ScrubConfig.
 
     Tolerant: missing keys take defaults and unknown keys are dropped.
     Boolean-like values are coerced.
 
     Args:
-        d: The ``logging.scrub`` section of a loaded config.
+        d: The ``logger.scrub`` section of a loaded config.
 
     Returns:
         The scrub configuration those keys describe.
 
     Raises:
-        TypeError: If ``d`` is not a mapping, as when ``logging.scrub`` is set to a bare value.
+        TypeError: If ``d``, or an entry of ``allow`` or ``allow_rules``, is not
+            a mapping, as when ``logger.scrub`` is set to a bare value.
+        ValueError: ``allow_marker`` is neither ``ignore`` nor ``honour``.
     """
     if not isinstance(d, dict):
-        raise TypeError(f"logging.scrub must be a mapping of settings, not {type(d).__name__}")
+        raise TypeError(f"logger.scrub must be a mapping of settings, not {type(d).__name__}")
 
     def _bool(value: Any, default: bool) -> bool:
         if value is None:
@@ -219,6 +221,7 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
             entropy_filter=_bool(sub.get("entropy_filter"), False),
             token_efficiency=_bool(sub.get("token_efficiency"), False),
             exclude_rules=frozenset(_list_str(sub.get("exclude_rules"), [])),
+            config_file=str(sub["config_file"]) if sub.get("config_file") else None,
         )
 
     def _validators(sub: dict | None) -> PiiValidatorsConfig:
@@ -259,6 +262,26 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
         except TypeError, ValueError:
             return default
 
+    def _mappings(key: str) -> tuple[dict[str, Any], ...]:
+        value = d.get(key)
+        if value is None:
+            return ()
+        if not isinstance(value, (list, tuple)) or not all(isinstance(item, dict) for item in value):
+            raise TypeError(f"logger.scrub.{key} must be a list of mappings, not {type(value).__name__}")
+        return tuple(value)
+
+    def _allow_marker() -> Literal["ignore", "honour"]:
+        marker = str(d.get("allow_marker", "ignore")).strip()
+        if marker not in ("ignore", "honour"):
+            raise ValueError(f"logger.scrub.allow_marker is 'ignore' or 'honour', not {marker!r}")
+        return "honour" if marker == "honour" else "ignore"
+
+    def _log_fp(key: str) -> tuple[str, ...] | Literal["all"]:
+        value = d.get(key)
+        if isinstance(value, str) and value.strip() == "all":
+            return "all"
+        return tuple(_list_str(value, []))
+
     return ScrubConfig(
         enabled=_bool(d.get("enabled"), True),
         observe_only=_bool(d.get("observe_only"), False),
@@ -269,4 +292,11 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
         secrets=_secrets(d.get("secrets")),
         pii=_pii(d.get("pii")),
         log_levels=_log_levels(d.get("log_levels")),
+        allow=_mappings("allow"),
+        allow_rules=_mappings("allow_rules"),
+        allow_marker=_allow_marker(),
+        observe_rules=tuple(_list_str(d.get("observe_rules"), [])),
+        log_fp=_log_fp("log_fp"),
+        skip_log_fp=_log_fp("skip_log_fp"),
+        except_fields=tuple(_list_str(d.get("except_fields"), [])),
     )

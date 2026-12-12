@@ -6,13 +6,18 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Scrubber configuration schema.
+"""Scrubber configuration schema, the ``logger.scrub`` keys.
 
-Mirrors the canonical YAML in spec Section 6. Each language maps these keys
-identically -- the config is part of the cross-language contract.
+Each key resolves into an argument of grippo's ``ScrubRules`` or its
+``policy()``, under grippo's own name where scalo adds nothing to it.
 """
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
+
+# A gitleaks allowlist as grippo takes it: ``regexes``, ``stopwords``, ``regexTarget``, ``condition``.
+type Allowlist = Mapping[str, str | Sequence[str]]
 
 
 @dataclass(slots=True)
@@ -48,6 +53,8 @@ class SecretsConfig:
             ``keys`` eats ordinary log prose. Every other rule still runs,
             so narrow one false positive here rather than switching to
             ``"minimal"``. Honoured by ``"gitleaks"`` and ``"minimal"``.
+        config_file: A gitleaks TOML file whose rules replace grippo's
+            bundled set, read when the scrubber is built.
     """
 
     enabled: bool = True
@@ -56,6 +63,7 @@ class SecretsConfig:
     token_efficiency: bool = False
     # Last, so a positional constructor call keeps its meaning.
     exclude_rules: frozenset[str] = frozenset()
+    config_file: str | None = None
 
 
 @dataclass(slots=True)
@@ -115,7 +123,7 @@ class LogLevelsConfig:
 
 @dataclass(slots=True)
 class ScrubConfig:
-    """Top-level scrubber configuration. Mirrors spec Section 6 verbatim.
+    """Top-level scrubber configuration, the ``logger.scrub`` section.
 
     Args:
         enabled: master switch. False leaves text unscrubbed, and a
@@ -144,6 +152,20 @@ class ScrubConfig:
         secrets: gitleaks secrets.
         pii: PII values.
         log_levels: per-log-level gate.
+        allow: gitleaks allowlists every check honours. A find one matches is
+            left as written.
+        allow_rules: allowlists for named rules, each a mapping of ``rules``
+            (the rule ids) and the allowlist's own keys.
+        allow_marker: ``"honour"`` lets ``gitleaks:allow`` on a line keep its
+            secrets. ``"ignore"``, the default, masks them.
+        observe_rules: rule ids whose finds are counted and left as written.
+        log_fp: grippo's LogFP members to check like any other value, or
+            ``"all"``. A member is a log value a check would take for PII or a
+            secret, such as ``epoch_ms``. Empty keeps grippo's default.
+        skip_log_fp: LogFP members to leave alone after ``log_fp``, or ``"all"``.
+        except_fields: record field paths left as written, ``"audit.*"`` for
+            everything below ``audit``. An exception wins over a credential
+            name, and what it hides is still counted.
     """
 
     enabled: bool = True
@@ -155,3 +177,10 @@ class ScrubConfig:
     secrets: SecretsConfig = field(default_factory=SecretsConfig)
     pii: PiiConfig = field(default_factory=PiiConfig)
     log_levels: LogLevelsConfig = field(default_factory=LogLevelsConfig)
+    allow: tuple[Allowlist, ...] = ()
+    allow_rules: tuple[Mapping[str, str | Sequence[str]], ...] = ()
+    allow_marker: Literal["ignore", "honour"] = "ignore"
+    observe_rules: tuple[str, ...] = ()
+    log_fp: tuple[str, ...] | Literal["all"] = ()
+    skip_log_fp: tuple[str, ...] | Literal["all"] = ()
+    except_fields: tuple[str, ...] = ()

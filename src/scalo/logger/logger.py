@@ -53,8 +53,8 @@ from scalo.logger.filters import (
     credential_terms,
 )
 
-from .scrub import LayeredScrubber
 from .scrub import Scrubber as _Scrubber
+from .scrub import ValueScrubber
 from .scrub_resolver import resolve_scrubber
 
 
@@ -594,7 +594,7 @@ def _add_emoji_to_record(
     def _scrub_fields(extra: dict, level_name: str) -> Any:
         """Return the record's fields as scrubbed JSON-native data, a credential name's value masked at every level."""
         names_only = not _gated(level_name)
-        if isinstance(scrubber, LayeredScrubber):
+        if isinstance(scrubber, ValueScrubber):
             return scrubber.scrub_value(
                 extra, names_only=names_only, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
             )

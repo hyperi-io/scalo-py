@@ -21,7 +21,7 @@ import threading
 import grippo
 import pytest
 from common.fake_secrets import github_classic_pat, opaque_secret
-from common.grippo_panics import PanicError, PanicsOnBuild, PanicsOnScrub
+from common.grippo_panics import PanicError, PanicsOnBuild, RulesPanicOnScrub, clear_credential_caches
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
 from loguru import logger
 
@@ -221,22 +221,22 @@ def test_a_grippo_panic_is_withheld_like_any_scrub_failure(monkeypatch, log_form
 @pytest.mark.parametrize(
     ("scrubber", "name", "stand_in"),
     [
-        pytest.param("layered", "Scrubber", PanicsOnBuild, id="layered-field-build"),
-        pytest.param("layered", "ScrubRules", PanicsOnBuild, id="layered-rules-build"),
-        pytest.param("custom", "Scrubber", PanicsOnBuild, id="custom-build"),
-        pytest.param("custom", "Scrubber", PanicsOnScrub, id="custom-scrub"),
+        pytest.param("layered", "ScrubRules", PanicsOnBuild, id="layered-build"),
+        pytest.param("layered", "ScrubRules", RulesPanicOnScrub, id="layered-scrub"),
+        pytest.param("custom", "ScrubRules", PanicsOnBuild, id="custom-build"),
+        pytest.param("custom", "ScrubRules", RulesPanicOnScrub, id="custom-scrub"),
     ],
 )
 def test_a_grippo_panic_outside_the_scrub_chain_is_withheld(monkeypatch, scrubber, name, stand_in):
     built = LayeredScrubber(ScrubConfig()) if scrubber == "layered" else _CountingScrubber()
     stream = _setup(monkeypatch, "json", scrubber=built)
     monkeypatch.setattr(grippo, name, stand_in)
-    credential_scrubber.cache_clear()
+    clear_credential_caches()
     secret = opaque_secret("panicsonbuild")
     try:
         logger.info("login", password=secret)
     finally:
-        credential_scrubber.cache_clear()
+        clear_credential_caches()
 
     output = stream.getvalue()
     assert LOGURU_ERROR not in output
@@ -631,7 +631,7 @@ def test_a_rejected_scrub_section_leaves_the_earlier_sink_in_place(monkeypatch, 
     stream = _setup(monkeypatch)
     logging_settings.set("logging.scrub", False)
 
-    with pytest.raises(TypeError, match="logging.scrub must be a mapping"):
+    with pytest.raises(TypeError, match="logger.scrub must be a mapping"):
         setup(otel_tracing=False, log_format="json")
     logger.info("still here")
 
