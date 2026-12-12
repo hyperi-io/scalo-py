@@ -87,14 +87,20 @@ def test_a_rules_regex_test_passes_a_panic_on():
         test("text")
 
 
-def test_a_panic_in_a_when_condition_is_no_match():
+@pytest.mark.parametrize(("row_panics", "fired"), [(True, None), (False, "hit")], ids=["row-panics", "row-holds"])
+def test_a_panic_in_a_when_set_reruns_its_rows_one_at_a_time(row_panics, fired):
+    class _PanickingSet:
+        def matching(self, record: str) -> list[int]:
+            raise PanicError("eval")
+
     class _PanickingProgram:
         def matches(self, record: str) -> bool:
             raise PanicError("eval")
 
     config = {"targets": ["_source"], "rules": [{"id": "r", "when": 'x == "a"', "set": {"_source": {"value": "hit"}}}]}
     rules = RuleSet.compile(config)
-    condition = rules._set.rules[0].condition
-    object.__setattr__(condition, "program", _PanickingProgram())
+    object.__setattr__(rules._set.lowered[0].groups[0], "programs", _PanickingSet())
+    if row_panics:
+        object.__setattr__(rules._set.rules[0].condition, "program", _PanickingProgram())
 
-    assert rules.evaluate({"x": "a"}).value("_source") is None
+    assert rules.evaluate({"x": "a"}).value("_source") == fired

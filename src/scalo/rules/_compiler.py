@@ -37,6 +37,8 @@ __all__ = [
     "Leaf",
     "Literal",
     "LoweredCondition",
+    "LoweredGroup",
+    "LoweredTarget",
     "TableLookup",
     "build",
 ]
@@ -105,6 +107,27 @@ class LoweredCondition:
     """A ``when`` grippo runs on the record's JSON: its own checks, or cel-rust where they don't reach."""
 
     program: grippo.Program
+    text: str
+    fallback: bool
+
+
+@dataclass(frozen=True, slots=True)
+class LoweredGroup:
+    """One target's ``when`` rows compiled together, so a record's JSON is read once for all of them.
+
+    ``rows[i]`` is the rule index of the set's ``i``th filter.
+    """
+
+    programs: grippo.ProgramSet
+    rows: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class LoweredTarget:
+    """A target's ``when`` rows: in ``groups``, else in ``alone``, run by their own program."""
+
+    groups: tuple[LoweredGroup, ...]
+    alone: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +175,7 @@ class CompiledSet:
     target_segments: tuple[tuple[str, ...], ...]
     ranges: tuple[range, ...]
     rules: tuple[CompiledRule, ...]
+    lowered: tuple[LoweredTarget, ...]
     fields: tuple[FieldSlot, ...]
     tables: tuple[Mapping[str, str], ...]
     warnings: tuple[RuleDiagnostic, ...]
@@ -190,6 +214,40 @@ def _lowered(text: str, *, allow_regex: bool, fallback: bool = False) -> grippo.
         )
     except grippo.Refusal, grippo.PanicError:
         return None
+
+
+def _lowered_target(rules: list[CompiledRule], rows: range, *, allow_regex: bool) -> LoweredTarget:
+    """Compile a target's ``when`` rows into grippo sets, one per compile option, as :func:`_lowered` compiles each."""
+    conditions = [(index, rules[index].condition) for index in rows]
+    lowered = [(index, condition) for index, condition in conditions if isinstance(condition, LoweredCondition)]
+    groups: list[LoweredGroup] = []
+    alone: list[int] = []
+    for fallback in (False, True):
+        indices = [index for index, condition in lowered if condition.fallback is fallback]
+        texts = [condition.text for _, condition in lowered if condition.fallback is fallback]
+
+        def compile_set(part: list[str], fallback: bool = fallback) -> grippo.ProgramSet:
+            return grippo.ProgramSet.compile(
+                part, allow_regex=allow_regex, missing_parent_false=True, root_presence=fallback, fallback=fallback
+            )
+
+        start = 0
+        while start < len(texts):
+            try:
+                programs, end = compile_set(texts[start:]), len(texts)
+            except grippo.Refusal as refusal:
+                # A set holds 64 field paths, so the text that would pass that starts the next set.
+                end = start + (refusal.index or 0)
+                if end == start:
+                    alone.append(indices[start])
+                    start += 1
+                    continue
+                programs = compile_set(texts[start:end])
+            members = indices[start:end]
+            groups.append(LoweredGroup(programs, tuple(members)))
+            alone.extend(members[place] for place, _ in programs.refused())
+            start = end
+    return LoweredTarget(tuple(groups), tuple(sorted(alone)))
 
 
 def _regex_test(matcher: grippo.StrMatcher) -> Callable[[Found], bool]:
@@ -296,12 +354,14 @@ class _Builder:
                 end += 1
             ranges.append(range(start, end))
             start = end
+        allow_regex = self.options.profile.allow_regex
         return CompiledSet(
             name=spec.name,
             targets=tuple(targets),
             target_segments=tuple(parse_path(t) or () for t in targets),
             ranges=tuple(ranges),
             rules=tuple(compiled),
+            lowered=tuple(_lowered_target(compiled, rows, allow_regex=allow_regex) for rows in ranges),
             fields=tuple(self.fields),
             tables=tuple(tables),
             warnings=tuple(d for d in self.found if not d.is_error),
@@ -404,7 +464,7 @@ class _Builder:
         allow_regex = self.options.profile.allow_regex
         lowered = _lowered(text, allow_regex=allow_regex)
         if lowered is not None:
-            return LoweredCondition(lowered)
+            return LoweredCondition(lowered, text, fallback=False)
         program, found = compile_diagnosed(text, self.options.profile)
         if program is None:
             for diagnostic in found:
@@ -414,7 +474,7 @@ class _Builder:
         if lowered is None:
             self.fault(at, "is an expression grippo compiles as a value but not as a condition", rule)
             return _FAILED
-        return LoweredCondition(lowered)
+        return LoweredCondition(lowered, text, fallback=True)
 
     def matcher(self, rule: str, at: str, spec: MatchSpec) -> Leaf | AllOf | _Failed:
         if spec.all:
