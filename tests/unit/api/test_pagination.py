@@ -59,6 +59,8 @@ def page_key():
     pytest.param({"default_page_size": 0, "max_page_size": 5}, "default_page_size", id="default_below_one"),
     pytest.param({"default_page_size": 6, "max_page_size": 5}, "default_page_size", id="default_above_cap"),
     pytest.param({"order_by": ("name",)}, "tiebreak", id="order_by_without_tiebreak"),
+    pytest.param({"order_by": "name", "tiebreak": "name"}, "not the string", id="order_by_a_string"),
+    pytest.param({"search": "name"}, "not the string", id="search_a_string"),
 ])  # fmt: skip
 def test_a_list_declared_wrong_fails_at_startup(options, message):
     with pytest.raises(ValueError, match=message):
@@ -188,6 +190,7 @@ SortedList = Annotated[
     ListQuery,
     Depends(list_query(default_page_size=3, max_page_size=5, order_by=("name", "size"), tiebreak="name", filter=True)),
 ]
+SearchedList = Annotated[ListQuery, Depends(list_query(search=("name",)))]
 
 
 @pytest.fixture
@@ -204,6 +207,14 @@ def client() -> TestClient:
     def list_sorted(query: SortedList) -> Page[Item]:
         rows = [item for item in reversed(items) if not query.filter or item.name.startswith(query.filter)]
         return paginate(sort_by_order(rows, query.order_by), query)
+
+    @app.get("/searched")
+    def list_searched(query: SearchedList) -> Page[Item]:
+        return paginate([item for item in items if query.search is None or query.search in item.name], query)
+
+    @app.get("/plain")
+    def list_plain(query: ListParams, search: str | None = None) -> dict:
+        return {"list_query_search": query.search, "route_search": search}
 
     @app.get("/items/{name}")
     def get_item(name: str, view: GetView) -> dict:
@@ -263,6 +274,22 @@ class TestOverHttp:
 
         assert (response.status_code, response.json()["code"]) == (400, "invalid_page_token")
 
+    @pytest.mark.parametrize(("search", "names"), [("", ["i0", "i1"]), ("i1", ["i1"]), ("x", [])])
+    def test_search_reaches_the_route(self, client, search, names):
+        query = f"&search={search}" if search else ""
+
+        assert [item["name"] for item in client.get(f"/searched?page_size=2{query}").json()["items"]] == names
+
+    @pytest.mark.parametrize("changed", ["search=i2", ""])
+    def test_a_token_reused_with_another_search_is_refused(self, client, changed):
+        token = client.get("/searched?page_size=1&search=i").json()["next_page_token"]
+        response = client.get(f"/searched?page_token={token}&{changed}")
+
+        assert (response.status_code, response.json()["code"]) == (400, "invalid_page_token")
+
+    def test_a_search_the_list_does_not_take_is_left_to_the_route(self, client):
+        assert client.get("/plain?search=x").json() == {"list_query_search": None, "route_search": "x"}
+
     def test_a_token_from_another_list_is_refused(self, client):
         token = client.get("/items?page_size=2").json()["next_page_token"]
 
@@ -280,6 +307,7 @@ class TestOverHttp:
     @pytest.mark.parametrize(("path", "names"), [
         ("/items", {"page_size", "page_token", "skip", "view"}),
         ("/sorted", {"page_size", "page_token", "skip", "filter", "order_by"}),
+        ("/searched", {"page_size", "page_token", "skip", "search"}),
     ])  # fmt: skip
     def test_the_spec_declares_only_the_parameters_a_list_takes(self, client, path, names):
         spec = client.app.openapi()

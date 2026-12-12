@@ -143,6 +143,7 @@ A name is plural when its last word ends in `s` but not `ss`, `us` or `is`, or i
 | `mcp` | Present only when the route opts in: `{tool, read_only, destructive, task}` |
 | `action` | The RBAC action the route checks, a list when it checks several |
 | `public` | `true` when the route takes no permission check |
+| `list` | Present on a route that takes a `list_query` dependency: what the list takes, see "Lists and views" |
 
 A route declares through `openapi_extra=scalo_extra(...)`:
 
@@ -188,16 +189,38 @@ A list takes these query parameters, after AIP-158 and AIP-132:
 | `skip` | Items to skip after the token's position. Negative is refused with 422. Send it on the first request only, because it counts from the token |
 | `filter` | Filter expression, in the API's syntax. Only on a list built with `filter=True` |
 | `order_by` | Ordering, such as `display_name desc, name`. Only on a list built with an `order_by` allow-list |
+| `search` | A search term. Only on a list built with `search` fields |
 
-`ListParams` takes `page_size`, `page_token` and `skip`. `list_query(order_by=("name", "display_name"), tiebreak="name", filter=True)` builds a dependency for a list that takes `filter` and `order_by`. A list that doesn't take `filter` or `order_by` leaves it out of the spec, and a request that sends it anyway answers 400 `unsupported_parameter`. `list_query` takes `default_page_size` and `max_page_size`. It raises `ValueError` on a default outside the cap, or an `order_by` with no `tiebreak`.
+`ListParams` takes `page_size`, `page_token` and `skip`. `list_query(order_by=("name", "display_name"), tiebreak="name", filter=True, search=("name", "description"))` builds a dependency for a list that takes `filter`, `order_by` and `search`. A list that doesn't take `filter` or `order_by` leaves it out of the spec, and a request that sends it anyway answers 400 `unsupported_parameter`. A list that doesn't take `search` leaves it to the route, so a route with its own `search` parameter keeps working. `list_query` takes `default_page_size` and `max_page_size`. It raises `ValueError` on a default outside the cap, an `order_by` with no `tiebreak`, or an `order_by` or `search` given as one string.
+
+`ListQuery.search` holds the term and `paginate` binds it into the page token. Matching it against the `search` fields is the route's job, since only the route knows where its items live.
+
+The spec publishes each list's options as `x-scalo.list`, so a client builds its controls from them:
+
+```yaml
+list:
+  page_size: {default: 50, max: 1000, over_max: capped}
+  skip: true
+  filter: false
+  order_by:
+    fields: [display_name, name]
+    directions: [asc, desc]
+    default: name
+    multi: true
+    field_schema: "#/components/schemas/SourcesListOrderField"
+    schema: "#/components/schemas/SourcesListOrderBy"
+  search: {param: search, fields: [description, name]}
+```
+
+`order_by` and `search` are there only when the list takes them. A sortable list also gets two enums in `components.schemas`, named from its operation id: `<Id>OrderField` holds the fields, and `<Id>OrderBy` holds each field and each field followed by `desc`. A client generated from the spec, such as one from openapi-typescript, types its sort control against `<Id>OrderBy`, so a sort the server would refuse doesn't compile. The `order_by` parameter stays a string, because a client may send several items. `page_size` has no `maximum`, because the server cuts a larger value to the cap rather than refusing it. A route's own filter parameters are typed with `Literal` or `StrEnum`, which the spec already publishes as enums.
 
 `order_by` is a comma-separated list of fields, each optionally followed by `asc` or `desc`. A field outside the allow-list, a field given twice, or any other direction answers 400 `invalid_order_by`. The parsed `ListQuery.order_by` is a tuple of `SortKey(field, descending)`. It ends in the `tiebreak` field when the client didn't name it, so pages stay stable when sort values tie. With no `order_by`, it's the `tiebreak` field alone. `sort_by_order(items, query.order_by)` sorts mappings or objects in memory by dotted field paths. Missing values go last ascending and first descending.
 
 A list answers `Page[T]`: `items`, `next_page_token` and an optional `total_size`. `next_page_token` is `null` on the last page. A UI stops paging on it with `getNextPageParam: p => p.next_page_token || undefined`. Use `||`, not `??`, so an empty string stops it as well.
 
-`paginate(items, query, bound={...}, with_total=True)` cuts a page out of a list the server has filtered and ordered. Pass in `bound` every list parameter you add that changes `items`, such as a search term. `encode_page_token` and `decode_page_token` do the same for a list that pages in its datastore.
+`paginate(items, query, bound={...}, with_total=True)` cuts a page out of a list the server has filtered and ordered. Pass in `bound` every list parameter you add that changes `items`, such as an `enabled` flag. `search` is bound already. `encode_page_token` and `decode_page_token` do the same for a list that pages in its datastore.
 
-A page token is base64url JSON and its HMAC-SHA256, so a client can read but not forge one. It holds the offset, the time it was issued and a hash of the request path, `filter`, `order_by` and `bound`. A token answers 400 `invalid_page_token` if it was tampered with, is older than `PAGE_TOKEN_TTL_SECONDS` (a day), or comes back with any of those changed. The client then starts again from the first page. `page_size` and `skip` may change between pages. A token grants nothing: the handler filters the list for each caller as it always does.
+A page token is base64url JSON and its HMAC-SHA256, so a client can read but not forge one. It holds the offset, the time it was issued and a hash of the request path, `filter`, `order_by`, `search` and `bound`. A token answers 400 `invalid_page_token` if it was tampered with, is older than `PAGE_TOKEN_TTL_SECONDS` (a day), or comes back with any of those changed. The client then starts again from the first page. `page_size` and `skip` may change between pages. A token grants nothing: the handler filters the list for each caller as it always does.
 
 The key comes from the `api.page_token_key` setting (`PAGE_TOKEN_KEY_SETTING`) in the config cascade. It needs at least 32 characters and is read on first use. Without one, each process makes a random key and logs a warning. Then a token from one replica fails on another, and every token fails after a restart. Set the key wherever a service runs more than one replica.
 
@@ -263,6 +286,7 @@ def test_api_conformance():
 | `permission` | No `x-scalo.action` and not public |
 | `pagination` | A list without the `page_size` and `page_token` query parameters |
 | `list-shape` | A list answering a bare array, or a page without an `items` array and `next_page_token` |
+| `list-parameter` | A list's own query parameter typed as plain text, with no `enum`, `const` or `format`. `page_token`, `filter`, `order_by` and `search` are free text and exempt |
 | `problem-response` | No error response, or one not declared as `application/problem+json` |
 | `dry-run` | A mutation, anything not read-only, without `dry_run` |
 | `if-match` | A PUT, PATCH or DELETE without the `If-Match` header |

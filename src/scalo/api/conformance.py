@@ -36,6 +36,8 @@ The rules:
                             query parameters
 ``list-shape``              a list answering a bare array, or a page without an
                             ``items`` array and ``next_page_token``
+``list-parameter``          a list's own query parameter typed as plain text,
+                            with no enum, const or format a client can type
 ``problem-response``        no error response, or one not declared as
                             ``application/problem+json``
 ``dry-run``                 a mutation without the ``dry_run`` query parameter
@@ -55,7 +57,7 @@ from fastapi.routing import RouteContext
 
 from scalo._openapi import RefResolver, json_media, merge_all_of, merged_parameters
 
-from .extension import EXTENSION, declared_extension
+from .extension import EXTENSION, declared_extension, dependency_listing
 from .hierarchy import Hierarchy, OperationName
 from .openapi import api_routes, operation_extension, route_actions
 from .problems import PROBLEM_MEDIA_TYPE
@@ -64,6 +66,8 @@ _OPERATION_ID = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*(\.[a-z][a-z0-9]*(-[a-z
 _SPEC_METHODS = frozenset({"get", "put", "post", "delete", "options", "head", "patch", "trace"})
 _NO_BODY_STATUS = frozenset({204, 205, 304})
 _PRECONDITION_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
+# Free text by design: list_query's own parameters.
+_FREE_TEXT_LIST_PARAMETERS = frozenset({"page_token", "filter", "order_by", "search"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +150,20 @@ def _parameters(item: dict[str, Any], operation: dict[str, Any], resolver: RefRe
     return {(parameter["in"], parameter["name"].lower()) for parameter in merged_parameters(item, operation, resolver)}
 
 
+def _plain_text_parameters(item: dict[str, Any], operation: dict[str, Any], resolver: RefResolver) -> list[str]:
+    """Names of query parameters whose schema is a string, or a string or null, with nothing a client can type."""
+    plain: list[str] = []
+    for parameter in merged_parameters(item, operation, resolver):
+        if parameter["in"] != "query" or parameter["name"] in _FREE_TEXT_LIST_PARAMETERS:
+            continue
+        schema = resolver.resolve(parameter.get("schema") or {})
+        options = [resolver.resolve(option) for option in schema.get("anyOf") or [schema]]
+        texts = [option for option in options if option.get("type") != "null"]
+        if len(texts) == 1 and texts[0].get("type") == "string" and not {"enum", "const", "format"} & texts[0].keys():
+            plain.append(parameter["name"])
+    return sorted(plain)
+
+
 def _extension_drift(actual: Any, expected: dict[str, Any]) -> str | None:
     """Why the spec's ``x-scalo`` is not the expected one, or None when it is."""
     if not isinstance(actual, dict):
@@ -223,6 +241,15 @@ def _operation_problems(
         items = resolver.resolve(properties.get("items") or {})
         if items.get("type") != "array" or "next_page_token" not in properties:
             problems.append(("list-shape", "a bare array or a page without items and next_page_token: answer Page[T]"))
+        plain = _plain_text_parameters(item, operation, resolver)
+        if plain:
+            problems.append(
+                (
+                    "list-parameter",
+                    f"query parameters {plain} take any text: type them as a Literal or StrEnum, "
+                    "or move a search to list_query(search=...)",
+                )
+            )
     errors = {
         str(status): resolver.resolve(response)
         for status, response in (operation.get("responses") or {}).items()
@@ -287,6 +314,7 @@ def check_conformance(
         declared = declared_extension(context.openapi_extra)
         verb = declared.get("verb")
         actions = route_actions(context)
+        listing = dependency_listing(context.dependant)
         expected_id = hierarchy.unique_id(context)
         for method in methods:
             checked += 1
@@ -296,7 +324,7 @@ def check_conformance(
                 found.append(Violation("operation-id", method, path, None, "the spec carries no operation for it"))
                 continue
             name = hierarchy.parse(path, method, verb=verb if isinstance(verb, str) else None)
-            expected = _Expected(expected_id, name, operation_extension(name, declared, actions, hierarchy))
+            expected = _Expected(expected_id, name, operation_extension(name, declared, actions, hierarchy, listing))
             operation_id = operation.get("operationId")
             problems = _operation_problems(item, operation, expected, context, hierarchy, id_counts, resolver)
             for rule, message in problems:

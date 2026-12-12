@@ -1,6 +1,6 @@
 #  Project:   scalo
 #  File:      src/scalo/api/pagination.py
-#  Purpose:   AIP-158 list pagination: signed page tokens, skip, a per-list order_by allow-list and a server cap
+#  Purpose:   AIP-158 list pagination: signed page tokens, skip, order_by and search allow-lists, a server cap
 #  Language:  Python
 #
 #  License:   Apache-2.0
@@ -16,6 +16,9 @@ A list declares the parameters it honours and answers a :class:`Page`::
     def list_sources(query: SourceList, enabled: bool | None = None) -> Page[Source]:
         rows = sort_by_order(store.find(enabled=enabled), query.order_by)
         return paginate(rows, query, bound={"enabled": enabled})
+
+``list_query`` publishes what the list takes as ``x-scalo.list`` in the spec, so a
+client can build its sort, search and paging controls from it.
 
 A ``page_size`` of 0 or none gets the default, one above the cap is cut to it,
 and a negative one is refused. A page token carries an HMAC-SHA256, so a client
@@ -39,6 +42,7 @@ from fastapi import Depends, Query, Request
 from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
 
+from scalo.api.extension import LIST_ATTRIBUTE
 from scalo.api.problems import ProblemError
 from scalo.logger import logger
 
@@ -136,6 +140,7 @@ class ListQuery:
         filter: The filter expression, in the API's own syntax, where the list takes one.
         order_by: The parsed ordering, with the list's tiebreak appended when the client did not name it.
         path: The request path, which a page token is bound to.
+        search: The search term, where the list takes one.
     """
 
     page_size: int
@@ -144,6 +149,7 @@ class ListQuery:
     filter: str | None = None
     order_by: tuple[SortKey, ...] = ()
     path: str = ""
+    search: str | None = None
 
 
 def _parse_order_by(text: str, allowed: Collection[str], tiebreak: str | None) -> tuple[SortKey, ...]:
@@ -178,11 +184,13 @@ def list_query(
     order_by: Collection[str] = (),
     tiebreak: str | None = None,
     filter: bool = False,
+    search: Collection[str] = (),
 ) -> Callable[..., ListQuery]:
     """Build the FastAPI dependency that reads a list's query parameters.
 
-    The spec declares ``filter`` and ``order_by`` only on a list that takes
-    them. A request that sends one anyway answers 400 ``unsupported_parameter``.
+    The spec declares ``filter``, ``order_by`` and ``search`` only on a list that
+    takes them. A request that sends ``filter`` or ``order_by`` anyway answers 400
+    ``unsupported_parameter``. One that sends ``search`` leaves it to the route.
 
     Args:
         default_page_size: Page size when the caller sends none, or 0.
@@ -190,21 +198,28 @@ def list_query(
         order_by: Fields a client may sort on. Empty takes no ``order_by``.
         tiebreak: A unique field appended to an ordering that does not name it, and the ordering when the client sends none.
         filter: Take the ``filter`` parameter.
+        search: Fields a ``search`` term matches. Empty takes no ``search``.
 
     Returns:
         A dependency answering :class:`ListQuery`.
 
     Raises:
-        ValueError: Unless ``1 <= default_page_size <= max_page_size``, or when
-            ``order_by`` has no ``tiebreak``.
+        ValueError: Unless ``1 <= default_page_size <= max_page_size``, when
+            ``order_by`` has no ``tiebreak``, or when ``order_by`` or ``search``
+            is a single string rather than a collection of field names.
     """
     if not 1 <= default_page_size <= max_page_size:
         raise ValueError(f"need 1 <= default_page_size ({default_page_size}) <= max_page_size ({max_page_size})")
+    for name, fields in (("order_by", order_by), ("search", search)):
+        if isinstance(fields, str):
+            raise ValueError(f"{name} takes a collection of field names, not the string {fields!r}")
     if order_by and not tiebreak:
         raise ValueError("an order_by allow-list needs a tiebreak: the list's unique field")
     sorts = bool(order_by)
+    searches = bool(search)
     default = (SortKey(tiebreak),) if tiebreak else ()
     order_help = f"Ordering over {', '.join(sorted(order_by))}, each optionally followed by desc"
+    search_help = f"Text matched against {', '.join(sorted(search))}"
 
     def dependency(
         request: Request,
@@ -220,6 +235,9 @@ def list_query(
         order_text: Annotated[
             str | None, Query(alias="order_by", include_in_schema=sorts, description=order_help)
         ] = None,
+        search_text: Annotated[
+            str | None, Query(alias="search", include_in_schema=searches, description=search_help)
+        ] = None,
     ) -> ListQuery:
         if filter_text is not None and not filter:
             raise _unsupported("filter")
@@ -230,9 +248,40 @@ def list_query(
         except ValueError as exc:
             raise ProblemError(400, str(exc), code="invalid_order_by") from exc
         size = default_page_size if page_size == 0 else min(page_size, max_page_size)
-        return ListQuery(size, page_token, skip, filter_text, order, request.url.path)
+        return ListQuery(
+            size, page_token, skip, filter_text, order, request.url.path, search_text if searches else None
+        )
 
+    setattr(
+        dependency, LIST_ATTRIBUTE, _published(default_page_size, max_page_size, order_by, tiebreak, filter, search)
+    )
     return dependency
+
+
+def _published(
+    default_page_size: int,
+    max_page_size: int,
+    order_by: Collection[str],
+    tiebreak: str | None,
+    filter: bool,
+    search: Collection[str],
+) -> dict[str, Any]:
+    """The list's options as ``x-scalo.list`` carries them."""
+    published: dict[str, Any] = {
+        "page_size": {"default": default_page_size, "max": max_page_size, "over_max": "capped"},
+        "skip": True,
+        "filter": filter,
+    }
+    if order_by:
+        published["order_by"] = {
+            "fields": sorted(order_by),
+            "directions": ["asc", "desc"],
+            "default": tiebreak,
+            "multi": True,
+        }
+    if search:
+        published["search"] = {"param": "search", "fields": sorted(search)}
+    return published
 
 
 ListParams = Annotated[ListQuery, Depends(list_query())]
@@ -255,12 +304,15 @@ class Page[T](BaseModel):
 def _fingerprint(query: ListQuery, bound: Mapping[str, Any] | None) -> str:
     """Everything that shapes the list, which a token is bound to."""
     shape = [query.path, query.filter, [str(key) for key in query.order_by], to_jsonable_python(bound or {})]
+    # Appended only when set, so a token issued before search existed still opens.
+    if query.search is not None:
+        shape.append(query.search)
     text = json.dumps(shape, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def encode_page_token(offset: int, query: ListQuery, *, bound: Mapping[str, Any] | None = None) -> str:
-    """A signed token resuming the list at ``offset`` under the same path, filter, ordering and ``bound``."""
+    """A signed token resuming the list at ``offset`` under the same path, filter, ordering, search and ``bound``."""
     return _sign({"o": offset, "f": _fingerprint(query, bound), "t": int(time.time())})
 
 
@@ -269,7 +321,7 @@ def decode_page_token(query: ListQuery, *, bound: Mapping[str, Any] | None = Non
 
     Raises:
         ProblemError: 400 ``invalid_page_token`` when the token is forged,
-            expired, or was issued for a different path, filter, ordering or ``bound``.
+            expired, or was issued for a different path, filter, ordering, search or ``bound``.
     """
     token = query.page_token
     if not token:

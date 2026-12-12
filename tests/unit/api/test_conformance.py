@@ -11,6 +11,7 @@
 import copy
 import threading
 import warnings
+from typing import Annotated, Literal
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, Response
@@ -21,11 +22,13 @@ from scalo.api import (
     DryRun,
     Hierarchy,
     ListParams,
+    ListQuery,
     Page,
     PreconditionHeaders,
     assert_conformant,
     check_conformance,
     install,
+    list_query,
     paginate,
     permission,
     scalo_extra,
@@ -52,8 +55,12 @@ def conformant_app() -> FastAPI:
     """Every route follows every convention."""
     router = APIRouter(prefix="/sources")
 
+    sorted_list = Depends(list_query(order_by=("name",), tiebreak="name", search=("name",)))
+
     @router.get("", dependencies=[Depends(can_read)])
-    def list_sources(query: ListParams) -> Page[Source]:
+    def list_sources(
+        query: Annotated[ListQuery, sorted_list], state: Literal["on", "off"] | None = None
+    ) -> Page[Source]:
         """List sources."""
         return paginate([], query)
 
@@ -139,6 +146,11 @@ def sprawling_app() -> FastAPI:
         """No dry_run, no If-Match."""
         return body
 
+    @router.get("/feeds", dependencies=[Depends(can_read)])
+    def plain_filter(query: ListParams, kind: str | None = None, since: int = 0) -> Page[Source]:
+        """A filter taking any text."""
+        return paginate([], query)
+
     @router.get("/labels/{label}", operation_id="labels_get_by_hand", dependencies=[Depends(can_read)])
     def by_hand(label: str) -> Source:
         """A hand-set operation id."""
@@ -192,6 +204,7 @@ class TestEachRuleFires:
             ("/api/v1/boxes/{box}", "dry-run"),
             ("/api/v1/boxes/{box}", "if-match"),
             ("/api/v1/labels/{label}", "operation-id"),
+            ("/api/v1/feeds", "list-parameter"),
         ],
     )
     def test_rule(self, rules, path, rule):
@@ -200,6 +213,24 @@ class TestEachRuleFires:
     def test_a_conformant_route_in_the_same_app_raises_nothing_else(self, rules):
         assert rules["/api/v1/nodes/{node}"] == {"summary"}
         assert rules["/api/v1/files/{file}"] == {"permission"}
+        assert rules["/api/v1/feeds"] == {"list-parameter"}
+
+    def test_a_plain_text_list_parameter_is_named(self):
+        report = check_conformance(sprawling_app(), HIERARCHY)
+
+        assert [v.message for v in report.violations if v.rule == "list-parameter"] == [
+            "query parameters ['kind'] take any text: type them as a Literal or StrEnum, "
+            "or move a search to list_query(search=...)"
+        ]
+
+    def test_stale_list_options_in_the_spec_are_drift(self):
+        app = conformant_app()
+        spec = copy.deepcopy(app.openapi())
+        spec["paths"]["/api/v1/sources"]["get"][EXTENSION]["list"]["order_by"]["fields"].append("colour")
+
+        report = check_conformance(app, HIERARCHY, exempt=EXEMPT, spec=spec)
+
+        assert [(v.path, v.rule) for v in report.violations] == [("/api/v1/sources", "extension")]
 
     def test_a_duplicate_operation_id(self):
         app = FastAPI(generate_unique_id_function=HIERARCHY.unique_id)
