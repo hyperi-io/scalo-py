@@ -83,7 +83,7 @@ Every test but `exists` reads the field's text: a string as written, a boolean a
 | `exists` | none | is present and not empty, or the field is an object or array |
 | `regex` | `value` | matches the pattern. Refused unless the profile sets `allow_regex` |
 
-`negate: true` inverts any test. `all: [...]` holds when every part does, and takes `negate` as well. A test given an operand it does not take is refused.
+`negate: true` inverts any test. `all: [...]` holds when every part does, takes `negate` as well, and nests at most 16 deep. A test given an operand it does not take is refused.
 
 A `regex` pattern compiles once, when the set compiles, into grippo's `StrMatcher`, which reads it as Rust's `regex` crate does and runs the cheapest check that gives the same answer. scalo-rs runs grippo's matcher too, so both accept and refuse the same patterns. Lookaround and backreferences are refused, an empty pattern is refused, and `$` matches at the end of the text and nowhere else.
 

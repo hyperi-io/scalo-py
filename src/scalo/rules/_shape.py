@@ -42,6 +42,10 @@ _RULE_KEYS = ("id", "match", "when", "set")
 _MATCH_KEYS = ("field", "op", "value", "prefix", "suffix", "min", "max", "negate", "all")
 _ACTION_KEYS = ("value", "from", "lookup")
 
+# Most `all` levels a match nests, which bounds the recursion of its read, compile
+# and evaluation. scalo-rs holds the same cap.
+_MAX_ALL_DEPTH = 16
+
 
 @dataclass(frozen=True, slots=True)
 class MatchSpec:
@@ -208,10 +212,16 @@ class _Reader:
                 entries.append((str(target), spec))
         return RuleSpec(id=rule_id, set=tuple(sorted(entries, key=lambda e: e[0])), match=match, when=when)
 
-    def match(self, raw: object, at: str, rule: str | None) -> MatchSpec | None:
+    def match(self, raw: object, at: str, rule: str | None, depth: int = _MAX_ALL_DEPTH) -> MatchSpec | None:
         spec = self.mapping(raw, at, "match", rule)
         if spec is None:
             return None
+        raw_all = spec.get("all", [])
+        if _is_list(raw_all) and raw_all:
+            if depth == 0:
+                self.fault(at, f"nests `all` more than {_MAX_ALL_DEPTH} deep", rule)
+                return None
+            depth -= 1
         self.keys(spec, _MATCH_KEYS, at, rule)
         op = self.text(spec, "op", at, rule)
         if op is not None and op not in MATCH_OPS:
@@ -222,12 +232,11 @@ class _Reader:
             self.fault(f"{at}.negate", f"is {_kind(negate)}, and it takes true or false", rule)
             negate = False
         parts: list[MatchSpec] = []
-        raw_all = spec.get("all", [])
         if not _is_list(raw_all):
             self.fault(f"{at}.all", f"is {_kind(raw_all)}, and it takes a list of tests", rule)
             raw_all = []
         for index, part in enumerate(raw_all):
-            read = self.match(part, f"{at}.all[{index}]", rule)
+            read = self.match(part, f"{at}.all[{index}]", rule, depth)
             if read is not None:
                 parts.append(read)
         return MatchSpec(
