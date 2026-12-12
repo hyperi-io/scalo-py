@@ -7,9 +7,10 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scalo.secrets.providers.base import SecretProvider, json_key
+
 from ..exceptions import ProviderError, SecretAlreadyExistsError, SecretNotFoundError, SecretPermissionError
 from ..types import SecretFilter, SecretMetadata, SecretValue
-from .base import SecretProvider
 
 logger = logging.getLogger(__name__)
 
@@ -175,24 +176,8 @@ class FileProvider(SecretProvider):
         try:
             data = file_path.read_bytes()
 
-            # If key specified, parse as JSON and extract
             if key is not None:
-                try:
-                    parsed = json.loads(data.decode("utf-8"))
-                except json.JSONDecodeError as e:
-                    raise ProviderError(self.name, f"invalid JSON in {path}: {e}")
-
-                if key not in parsed:
-                    raise SecretNotFoundError(f"{path}[{key}]", self.name)
-
-                value = parsed[key]
-                # Convert to bytes
-                if isinstance(value, bytes):
-                    data = value
-                elif isinstance(value, str):
-                    data = value.encode("utf-8")
-                else:
-                    data = json.dumps(value).encode("utf-8")
+                data = json_key(data, path, key, self.name)
 
             return SecretValue(
                 data=data,

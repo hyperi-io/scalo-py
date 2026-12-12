@@ -387,7 +387,11 @@ class _Parser:
             self._advance()
             if "." in tok.value:
                 return Literal(float(tok.value))
-            return Literal(int(tok.value))
+            # CEL allows leading zeros, and int() refuses over 4,300 digits however many are zeros.
+            digits = tok.value.lstrip("0") or "0"
+            if len(digits) > 20:
+                raise TranspileError(f"Integer literal out of range at position {tok.pos}")
+            return Literal(int(digits))
 
         # Identifier or function call or keyword literal
         if tok.type == TT.IDENT:
@@ -868,7 +872,8 @@ def transpile_to_clickhouse(
 
     Raises:
         ExpressionError: If expression is invalid or violates expression profile.
-        TranspileError: If a valid CEL construct cannot be transpiled to SQL.
+        TranspileError: If a valid CEL construct cannot be transpiled to SQL, or
+            nests deeper than the interpreter's recursion limit allows.
         ValueError: ``json_fallback`` is given without ``columns``, or is not a column name.
 
     Examples::
@@ -895,8 +900,11 @@ def transpile_to_clickhouse(
     if errors:
         raise ExpressionError(errors)
 
-    # Parse and emit.
-    ast = _parse(expr)
+    # Parse and emit. Both recurse once per nesting level, and grippo's validate bounds
+    # brackets but not a run of prefix operators such as `!!!!x`.
     json_set = frozenset(json_columns) | ({json_fallback} if json_fallback is not None else frozenset())
     emitter = _Emitter(json_set, frozenset(columns or ()), json_fallback)
-    return emitter.boolean(ast)
+    try:
+        return emitter.boolean(_parse(expr))
+    except RecursionError:
+        raise TranspileError("the expression nests too deeply to transpile") from None

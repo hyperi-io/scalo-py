@@ -22,6 +22,22 @@ from genson import SchemaBuilder
 from .types import Message
 
 
+def _deeper_than(data: Any, limit: int) -> bool:
+    """Whether ``data`` nests objects or arrays more than ``limit`` levels deep."""
+    level: list[Any] = [data]
+    for _ in range(limit):
+        children: list[Any] = []
+        for node in level:
+            if isinstance(node, dict):
+                children.extend(node.values())
+            elif isinstance(node, list):
+                children.extend(node)
+        if not children:
+            return False
+        level = children
+    return any(isinstance(node, (dict, list)) for node in level)
+
+
 @dataclass
 class FieldStats:
     """Statistics for a single field."""
@@ -58,6 +74,8 @@ class SchemaAnalyser:
     """
 
     MAX_SAMPLE_VALUES = 5
+    # GenSON and the field walk recurse per level, about 3 frames each, under a 1,000-frame limit.
+    MAX_DEPTH = 64
 
     def __init__(self):
         self._builder = SchemaBuilder()
@@ -82,10 +100,11 @@ class SchemaAnalyser:
             msg: Kafka message with JSON value
 
         Returns:
-            True if message was processed, False if skipped
+            True if message was processed, False if skipped: not JSON, or nested
+            deeper than ``MAX_DEPTH``.
         """
         data = msg.value_as_json()
-        if data is None:
+        if data is None or _deeper_than(data, self.MAX_DEPTH):
             self._skipped_count += 1
             return False
 

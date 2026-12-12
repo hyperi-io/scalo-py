@@ -7,6 +7,7 @@ import logging
 import ssl
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from ..exceptions import (
     AuthenticationError,
@@ -206,7 +207,7 @@ class OpenBaoProvider(VersionedProvider):
             )
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError) as e:
+        except (httpx.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("AppRole", e) from e
         self._set_token_from_auth(data)
 
@@ -225,7 +226,7 @@ class OpenBaoProvider(VersionedProvider):
             )
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError) as e:
+        except (httpx.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("AppRole", e) from e
         self._set_token_from_auth(data)
 
@@ -246,7 +247,7 @@ class OpenBaoProvider(VersionedProvider):
             response = await client.post(url, json={"role": self._config.role, "jwt": jwt})
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError) as e:
+        except (httpx.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("Kubernetes", e) from e
         self._set_token_from_auth(data)
 
@@ -267,7 +268,7 @@ class OpenBaoProvider(VersionedProvider):
             response = client.post(url, json={"role": self._config.role, "jwt": jwt})
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError) as e:
+        except (httpx.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("Kubernetes", e) from e
         self._set_token_from_auth(data)
 
@@ -427,6 +428,21 @@ class OpenBaoProvider(VersionedProvider):
             if not rest.startswith("data/"):
                 return f"/v1/{mount}/data/{rest}"
         return f"/v1/{path}"
+
+    def _answer(self, response: httpx.Response) -> dict[str, Any]:
+        """The JSON object OpenBao answered with.
+
+        Raises:
+            ProviderError: The body is not JSON, nests past the interpreter's
+                recursion limit, or is not an object.
+        """
+        try:
+            body = response.json()
+        except (ValueError, RecursionError) as e:
+            raise ProviderError(self.name, f"the answer is not JSON: {e}") from None
+        if not isinstance(body, dict):
+            raise ProviderError(self.name, "the answer is not a JSON object")
+        return body
 
     def _parse_kv_response(self, data: dict, path: str, key: str | None) -> SecretValue:
         """Parse KV v2 response into SecretValue."""
@@ -655,7 +671,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list {filter.prefix} failed: HTTP {response.status_code}")
 
-        keys = (response.json().get("data", {}) or {}).get("keys", []) or []
+        keys = (self._answer(response).get("data", {}) or {}).get("keys", []) or []
         results = [k for k in keys if not k.endswith("/")]
         if filter.pattern:
             results = [r for r in results if fnmatch.fnmatch(r, filter.pattern)]
@@ -684,7 +700,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list {filter.prefix} failed: HTTP {response.status_code}")
 
-        keys = (response.json().get("data", {}) or {}).get("keys", []) or []
+        keys = (self._answer(response).get("data", {}) or {}).get("keys", []) or []
         results = [k for k in keys if not k.endswith("/")]
         if filter.pattern:
             results = [r for r in results if fnmatch.fnmatch(r, filter.pattern)]
@@ -710,7 +726,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_metadata {path} failed: HTTP {response.status_code}")
 
-        return self._parse_metadata_response(response.json(), path)
+        return self._parse_metadata_response(self._answer(response), path)
 
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         """Get KV v2 metadata for a secret (sync)."""
@@ -730,7 +746,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_metadata {path} failed: HTTP {response.status_code}")
 
-        return self._parse_metadata_response(response.json(), path)
+        return self._parse_metadata_response(self._answer(response), path)
 
     # --- Create ---
 
@@ -753,12 +769,12 @@ class OpenBaoProvider(VersionedProvider):
 
         if response.status_code == 403:
             raise await self._denied_async(response, "create", path, "create")
-        if response.status_code == 400 and self._is_cas_conflict(response.json()):
+        if response.status_code == 400 and self._is_cas_conflict(self._answer(response)):
             raise SecretAlreadyExistsError(path, self.name)
         if response.status_code >= 400:
             raise ProviderError(self.name, f"create {path} failed: HTTP {response.status_code}")
 
-        metadata = self._parse_post_response(response.json(), path, tags)
+        metadata = self._parse_post_response(self._answer(response), path, tags)
 
         if tags:
             md_url = self._normalize_metadata_path(path)
@@ -787,12 +803,12 @@ class OpenBaoProvider(VersionedProvider):
 
         if response.status_code == 403:
             raise self._denied_sync(response, "create", path, "create")
-        if response.status_code == 400 and self._is_cas_conflict(response.json()):
+        if response.status_code == 400 and self._is_cas_conflict(self._answer(response)):
             raise SecretAlreadyExistsError(path, self.name)
         if response.status_code >= 400:
             raise ProviderError(self.name, f"create {path} failed: HTTP {response.status_code}")
 
-        metadata = self._parse_post_response(response.json(), path, tags)
+        metadata = self._parse_post_response(self._answer(response), path, tags)
 
         if tags:
             md_url = self._normalize_metadata_path(path)
@@ -834,7 +850,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"update {path} failed: HTTP {response.status_code}")
 
-        return self._parse_post_response(response.json(), path)
+        return self._parse_post_response(self._answer(response), path)
 
     def update_sync(self, path: str, value: bytes) -> SecretMetadata:
         """Update an existing secret (sync). See ``update_async``."""
@@ -855,7 +871,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"update {path} failed: HTTP {response.status_code}")
 
-        return self._parse_post_response(response.json(), path)
+        return self._parse_post_response(self._answer(response), path)
 
     # --- Delete ---
 
@@ -925,7 +941,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_version {path}@{version} failed: HTTP {response.status_code}")
 
-        return self._parse_kv_response(response.json(), path, key)
+        return self._parse_kv_response(self._answer(response), path, key)
 
     def get_version_sync(self, path: str, version: str, key: str | None = None) -> SecretValue:
         """Fetch a specific version of a secret (sync)."""
@@ -950,7 +966,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"get_version {path}@{version} failed: HTTP {response.status_code}")
 
-        return self._parse_kv_response(response.json(), path, key)
+        return self._parse_kv_response(self._answer(response), path, key)
 
     async def list_versions_async(self, path: str) -> list[SecretMetadata]:
         """List all versions of a secret, newest first."""
@@ -970,7 +986,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list_versions {path} failed: HTTP {response.status_code}")
 
-        return self._build_version_list(response.json(), path)
+        return self._build_version_list(self._answer(response), path)
 
     def list_versions_sync(self, path: str) -> list[SecretMetadata]:
         """List all versions of a secret, newest first (sync)."""
@@ -990,7 +1006,7 @@ class OpenBaoProvider(VersionedProvider):
         if response.status_code >= 400:
             raise ProviderError(self.name, f"list_versions {path} failed: HTTP {response.status_code}")
 
-        return self._build_version_list(response.json(), path)
+        return self._build_version_list(self._answer(response), path)
 
     def _build_version_list(self, response_json: dict, name: str) -> list[SecretMetadata]:
         """Turn KV v2 ``data.versions`` dict into a newest-first list of SecretMetadata."""

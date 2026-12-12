@@ -49,6 +49,7 @@ from scalo.config.env_value import env_value
         ("[[ -1], {a=[ b ]},  hi ]", [[-1], {"a": ["b"]}, "hi"]),
         ("18446744073709551615", 2**64 - 1),
         ("-9223372036854775808", -(2**63)),
+        ("0" * 30 + "1", 1),
     ],
 )
 def test_parses_as_figment_does(text, expected):
@@ -81,6 +82,10 @@ def test_parses_as_figment_does(text, expected):
         "[1,2",
         "[truex]",
         "{a b=1}",
+        "9" * 21,
+        "9" * 5_000,
+        "[" * 5_000 + "]" * 5_000,
+        "{a=" * 5_000 + "1" + "}" * 5_000,
     ],
 )
 def test_text_it_cannot_parse_stays_as_written(text):
