@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.28](https://github.com/hyperi-io/scalo-py/compare/v2.32.27...v2.32.28) (2026-12-12)
+
+### Bug Fixes
+
+* **api:** publish list_query options in the spec ([4ae5f13](https://github.com/hyperi-io/scalo-py/commit/4ae5f139326d0ac23d105500287b25f9e80b27c0))
+
 ## [2.32.27](https://github.com/hyperi-io/scalo-py/compare/v2.32.26...v2.32.27) (2026-12-12)
 
 ### Bug Fixes
