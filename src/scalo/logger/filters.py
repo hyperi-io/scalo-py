@@ -408,19 +408,34 @@ class RateLimitFilter:
         normalise_numbers: Normalise numbers/UUIDs for similar message matching
     """
 
-    def __init__(self, period_sec: float = 30, summary_enabled: bool = True, normalise_numbers: bool = False):
+    def __init__(
+        self,
+        period_sec: float = 30,
+        summary_enabled: bool = True,
+        normalise_numbers: bool = False,
+        max_keys: int = 10_000,
+    ):
         """Initialise the rate limit filter.
 
         Args:
             period_sec: Minimum seconds between identical messages
             summary_enabled: Append "(suppressed N similar)" when resuming
             normalise_numbers: Normalise numbers/UUIDs/timestamps for similar message matching
+            max_keys: Messages tracked at once. Past it, the one least recently let
+                through is forgotten, with its suppressed count.
+
+        Raises:
+            ValueError: ``max_keys`` is below 1.
         """
+        if max_keys < 1:
+            raise ValueError(f"max_keys must be at least 1, not {max_keys}")
         self.period_sec = period_sec
         self.summary_enabled = summary_enabled
         self.normalise_numbers = normalise_numbers
-        self._last_seen: dict[tuple, float] = defaultdict(float)
-        self._skip_counts: dict[tuple, int] = defaultdict(int)
+        self._max_keys = max_keys
+        # Ordered by when each message was last let through, oldest first.
+        self._last_seen: dict[tuple, float] = {}
+        self._skip_counts: dict[tuple, int] = {}
 
     def _normalise_message(self, message: str) -> str:
         """Return ``message`` normalised when ``normalise_numbers`` is set, else as it is."""
@@ -446,20 +461,25 @@ class RateLimitFilter:
         )
 
         now = time.time()
-        last_time = self._last_seen[key]
+        last_time = self._last_seen.get(key, 0.0)
 
         # Check if within rate limit period
         if last_time > 0 and (now - last_time) < self.period_sec:
-            self._skip_counts[key] += 1
+            self._skip_counts[key] = self._skip_counts.get(key, 0) + 1
             return False  # Suppress this message
 
         # Message allowed - check if we need to add suppression summary
-        skip_count = self._skip_counts[key]
+        skip_count = self._skip_counts.get(key, 0)
         if skip_count > 0 and self.summary_enabled:
             record["message"] = f"{message} (suppressed {skip_count} similar)"
-            self._skip_counts[key] = 0
+            del self._skip_counts[key]
 
+        self._last_seen.pop(key, None)
         self._last_seen[key] = now
+        if len(self._last_seen) > self._max_keys:
+            oldest = next(iter(self._last_seen))
+            del self._last_seen[oldest]
+            self._skip_counts.pop(oldest, None)
         return True
 
     def reset(self) -> None:

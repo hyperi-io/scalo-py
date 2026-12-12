@@ -1,10 +1,12 @@
 """Abstract base classes for secret providers, and the ``scalo.health.transitions`` health log they share."""
 
 import hashlib
+import json
 from abc import ABC, abstractmethod
 
-from ...health.transitions import HealthLog, mask_fault, mask_fault_off_loop
-from ..types import SecretFilter, SecretMetadata, SecretValue
+from scalo.health.transitions import HealthLog, mask_fault, mask_fault_off_loop
+from scalo.secrets.exceptions import ProviderError, SecretNotFoundError
+from scalo.secrets.types import SecretFilter, SecretMetadata, SecretValue
 
 # scrypt cost: about 16 MiB and tens of milliseconds per credential, paid once per provider instance.
 _SCRYPT_N = 2**14
@@ -28,6 +30,39 @@ def credential_digest(value: str | bytes | None, salt: bytes) -> str:
         return ""
     raw = value.encode("utf-8") if isinstance(value, str) else value
     return hashlib.scrypt(raw, salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=1, dklen=16).hex()
+
+
+def json_key(data: bytes | str, path: str, key: str, provider: str) -> bytes:
+    """Return ``key`` out of the JSON object a secret at ``path`` holds, as UTF-8 bytes.
+
+    A string value comes back as its text, and any other value as its JSON.
+
+    Raises:
+        ProviderError: The secret is not UTF-8, not JSON, nested past the
+            interpreter's recursion limit, holds an integer over 4,300 digits, or
+            is not a JSON object.
+        SecretNotFoundError: The object has no ``key``.
+    """
+    try:
+        parsed = json.loads(data)
+    except (ValueError, RecursionError) as e:
+        raise ProviderError(provider, f"invalid JSON in {path}: {e}") from None
+    if not isinstance(parsed, dict):
+        raise ProviderError(provider, f"invalid JSON in {path}: not an object")
+    if key not in parsed:
+        raise SecretNotFoundError(f"{path}[{key}]", provider)
+    value = parsed[key]
+    if isinstance(value, str):
+        # JSON's \ud800 escape decodes to a lone surrogate, which UTF-8 can't hold.
+        try:
+            return value.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ProviderError(provider, f"invalid JSON in {path}[{key}]: not UTF-8 text") from None
+    # json.loads can accept a depth that json.dumps then runs out of stack on.
+    try:
+        return json.dumps(value).encode("utf-8")
+    except RecursionError:
+        raise ProviderError(provider, f"invalid JSON in {path}[{key}]: nested too deep") from None
 
 
 class SecretProvider(ABC):

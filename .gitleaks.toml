@@ -25,6 +25,7 @@ paths = [
     # the one it had in the wheel (history scans).
     '''tests/fixtures/patterns/masking-patterns\.yaml''',
     '''src/scalo/data/masking-patterns\.yaml''',
+    '''tests/fixtures/hostile/[^/]+\.json''', # base64 parser test corpora: case names with "key" read as a generic key
 ]
 
 # Fake secrets the tests use, and two PGP fingerprints.

@@ -48,6 +48,7 @@ from mcp.shared.exceptions import MCPError
 from scalo.api import EXTENSION, assert_conformant, etag_of
 from scalo.logger import logger
 from scalo.mcp import CREATE_ETAG, DEFAULT_TOOLS_TTL_MS, PROTOCOL_VERSION, McpSpecError, mount
+from scalo.mcp.server import _ClientGoneError, _read_body
 
 SECRET = b"a-preview-secret-the-replicas-share"
 
@@ -441,6 +442,54 @@ class TestOrigin:
 
         assert response.status_code == 403
         assert response.json()["code"] == "origin_not_allowed"
+
+
+class TestBodyLimit:
+    """A request body over ``max_body_bytes`` is refused before the MCP SDK reads it."""
+
+    @pytest.mark.parametrize(("padding", "status"), [(0, 200), (900, 200), (1100, 413)], ids=["small", "under", "over"])
+    async def test_a_body_is_served_up_to_the_cap_and_refused_past_it(self, padding, status):
+        store = _store(alpha=1)
+        app, _ = build_app(store, max_body_bytes=1024)
+        listing = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+
+        async with running(app), http_client(app) as http:
+            response = await http.post("/mcp", content=listing + " " * padding, headers=headers)
+
+        assert response.status_code == status
+        if status == 413:
+            assert "1024 bytes" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
+        ("sizes", "expected"),
+        [([512, 512], 1024), ([512, 513], None), ([0, 1024], 1024), ([1025], None)],
+        ids=["at-cap", "one-over", "empty-first", "one-chunk-over"],
+    )
+    async def test_chunks_count_toward_the_cap_together(self, sizes, expected):
+        messages = [
+            {"type": "http.request", "body": b"x" * size, "more_body": i < len(sizes) - 1}
+            for i, size in enumerate(sizes)
+        ]
+        received = iter(messages)
+
+        async def receive():
+            return next(received)
+
+        body = await _read_body(receive, 1024)
+
+        assert (None if body is None else len(body)) == expected
+
+    async def test_a_disconnect_mid_body_is_never_served_as_a_whole_body(self):
+        received = iter(
+            [{"type": "http.request", "body": b'{"jsonrpc"', "more_body": True}, {"type": "http.disconnect"}]
+        )
+
+        async def receive():
+            return next(received)
+
+        with pytest.raises(_ClientGoneError):
+            await _read_body(receive, 1024)
 
 
 class TestWrites:
@@ -1004,6 +1053,8 @@ class TestStartup:
             mount(FastAPI(), issuer="idp.example.test")
         with pytest.raises(ValueError, match="call_timeout"):
             mount(FastAPI(), call_timeout=0)
+        with pytest.raises(ValueError, match="max_body_bytes"):
+            mount(FastAPI(), max_body_bytes=0)
         with pytest.raises(ValueError, match="preview_secret"):
             mount(FastAPI(), preview_secret=b"too short")
         with pytest.raises(ValueError, match="preview_secret"):

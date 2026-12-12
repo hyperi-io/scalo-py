@@ -129,7 +129,7 @@ def open_envelope(user_key: bytes, envelope_bytes: bytes, aad: bytes) -> bytes:
     """
     try:
         envelope = json.loads(envelope_bytes)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise CacheError(f"envelope parse: {exc}") from exc
 
     if not isinstance(envelope, dict) or "v" not in envelope:

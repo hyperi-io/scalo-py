@@ -24,6 +24,12 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """The first YAML document in *stream*, as ``yaml.safe_load`` reads it.
 
     Raises:
-        yaml.YAMLError: The stream is not valid YAML.
+        yaml.YAMLError: The stream is not valid YAML, holds an integer over 4,300
+            digits, or nests past the recursion limit.
     """
-    return yaml.load(stream, Loader=SafeLoader)  # noqa: S506
+    # PyYAML's int constructor raises ValueError past 4,300 digits, and its
+    # pure-Python loader recurses once per nesting level.
+    try:
+        return yaml.load(stream, Loader=SafeLoader)  # noqa: S506
+    except (ValueError, RecursionError) as e:
+        raise yaml.YAMLError(str(e)) from None
