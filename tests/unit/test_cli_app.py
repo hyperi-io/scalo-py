@@ -593,7 +593,7 @@ class TestServiceApp:
         def broken_create_metrics(*args, **kwargs):
             raise RuntimeError("simulated metrics failure")
 
-        fake_metrics.create_metrics = broken_create_metrics  # ty: ignore[unresolved-attribute]  # a bare ModuleType takes any attribute
+        fake_metrics.create_metrics = broken_create_metrics  # ty: ignore[missing-attribute]  # a bare ModuleType takes any attribute
         monkeypatch.setitem(sys.modules, "scalo.metrics", fake_metrics)
 
         # Also ensure AppMetrics import succeeds from groups
@@ -603,7 +603,7 @@ class TestServiceApp:
             def __init__(self, *args, **kwargs):
                 pass
 
-        fake_groups.AppMetrics = _FakeAppMetrics  # ty: ignore[unresolved-attribute]  # a bare ModuleType takes any attribute
+        fake_groups.AppMetrics = _FakeAppMetrics  # ty: ignore[missing-attribute]  # a bare ModuleType takes any attribute
         monkeypatch.setitem(sys.modules, "scalo.metrics.groups", fake_groups)
 
         app = _SyncApp()

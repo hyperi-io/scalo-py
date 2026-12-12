@@ -47,7 +47,7 @@ class TestCanonicalTable:
         provider = KnownProvider.parse(key)
         assert provider.auth() == (proto, mech)
         # ty types an Enum's `name` as the member name, but KnownProvider shadows it with a method.
-        assert provider.name() == key  # ty: ignore[call-non-callable]
+        assert provider.name() == key
 
     def test_confluent_is_the_only_plain(self):
         plain = [key for key, _, mech in CANONICAL_TABLE if mech == "PLAIN"]

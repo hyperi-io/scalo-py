@@ -191,7 +191,7 @@ class TestInstall:
             spec["info"]["x-custom"] = True
             return spec
 
-        app.openapi = custom  # type: ignore[method-assign]  # ty: ignore[invalid-assignment]
+        app.openapi = custom  # type: ignore[method-assign]
         install(app, HIERARCHY)
         spec = app.openapi()
 

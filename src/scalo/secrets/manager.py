@@ -775,7 +775,7 @@ class SecretsManager:
         # AWS has a native batch API -- delegate to provider if available.
         if provider_name == "aws" and hasattr(p, "batch_get_async"):
             # hasattr narrows the attribute to `object`, but the AWS provider defines it as an async method.
-            return await p.batch_get_async(paths)  # ty: ignore[call-non-callable]
+            return await p.batch_get_async(paths)  # ty: ignore[not-callable]
 
         # Generic: concurrent gather with per-item error isolation.
         async def _fetch(path: str) -> tuple[str, SecretValue | None]:
