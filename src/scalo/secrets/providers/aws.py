@@ -6,6 +6,8 @@ import re
 from datetime import UTC, datetime
 from typing import override
 
+from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, json_key
+
 from ...concurrency import run_blocking
 from ..exceptions import (
     ProviderError,
@@ -16,7 +18,6 @@ from ..exceptions import (
     SecretVersionNotFoundError,
 )
 from ..types import AWSConfig, SecretFilter, SecretMetadata, SecretValue
-from .base import HealthLog, VersionedProvider, credential_digest
 
 logger = logging.getLogger(__name__)
 
@@ -205,23 +206,8 @@ class AWSProvider(VersionedProvider):
             secret_string = response["SecretString"]
             data = secret_string.encode("utf-8")
 
-            # Extract key from JSON if requested
             if key is not None:
-                try:
-                    parsed = json.loads(secret_string)
-                except json.JSONDecodeError as e:
-                    raise ProviderError(self.name, f"invalid JSON in {path}: {e}")
-
-                if key not in parsed:
-                    raise SecretNotFoundError(f"{path}[{key}]", self.name)
-
-                value = parsed[key]
-                if isinstance(value, bytes):
-                    data = value
-                elif isinstance(value, str):
-                    data = value.encode("utf-8")
-                else:
-                    data = json.dumps(value).encode("utf-8")
+                data = json_key(secret_string, path, key, self.name)
 
         elif "SecretBinary" in response:
             data = response["SecretBinary"]

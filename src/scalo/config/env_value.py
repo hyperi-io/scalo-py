@@ -40,7 +40,7 @@ def env_value(text: str) -> Any:
     """Return ``text`` typed as scalo-rs types an env var's value."""
     try:
         value, end = _value(text, 0)
-    except _NoParse:
+    except _NoParse, RecursionError:
         return text
     return value if end == len(text) else text
 
@@ -78,8 +78,11 @@ def _value(text: str, pos: int) -> tuple[Any, int]:
 def _scalar(word: str) -> Any:
     if "." in word and _FLOAT.fullmatch(word):
         return float(word)
-    if _INT.fullmatch(word):
-        number = int(word)
+    # Past 20 significant digits the word is out of i64 and u64 range, and int() refuses
+    # 4,300 digits counting leading zeros, so only the significant ones go to int().
+    digits = word.lstrip("+-").lstrip("0") or "0"
+    if len(digits) <= 20 and _INT.fullmatch(word):
+        number = -int(digits) if word.startswith("-") else int(digits)
         if (word.startswith("-") and number >= _I64_MIN) or (not word.startswith("-") and number <= _U64_MAX):
             return number
     return word

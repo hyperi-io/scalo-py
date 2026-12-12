@@ -69,6 +69,9 @@ DEFAULT_TOOLS_TTL_MS = 300_000
 
 DEFAULT_CALL_TIMEOUT = 60.0
 
+# The MCP SDK reads a whole POST body into memory, so the endpoint caps it first.
+DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
+
 # Shortest preview secret accepted, in bytes: the SHA-256 digest size, so the key is never weaker than the MAC.
 MIN_PREVIEW_SECRET_BYTES = 32
 
@@ -121,6 +124,46 @@ def _bearer(scope: Scope) -> str | None:
     return None
 
 
+class _ClientGoneError(Exception):
+    """The client disconnected before its request body was complete."""
+
+
+async def _read_body(receive: Receive, limit: int) -> bytes | None:
+    """The request body, or None once it runs past ``limit`` bytes.
+
+    Raises:
+        _ClientGoneError: The client disconnected before the last chunk.
+    """
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":
+            raise _ClientGoneError
+        chunk = message.get("body", b"")
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+        if not message.get("more_body", False):
+            break
+    return b"".join(chunks)
+
+
+def _replay(body: bytes, receive: Receive) -> Receive:
+    """A ``receive`` that hands over ``body`` whole, then defers to the client's."""
+    delivered = False
+
+    async def replay() -> Message:
+        nonlocal delivered
+        if delivered:
+            return await receive()
+        delivered = True
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    return replay
+
+
 class McpServer:
     """The MCP endpoint on one app: the generated tools and the requests that reach them.
 
@@ -150,6 +193,8 @@ class McpServer:
             ``Host`` allow-list. Its ``allowed_origins`` join ``allowed_origins``.
         tools_ttl_ms: How long a client may reuse a ``tools/list`` answer.
         call_timeout: Seconds one tool call may take, its preview read included.
+        max_body_bytes: The largest request body accepted. A longer one is
+            refused with 413 before the MCP SDK reads it.
         preview_secret: The server secret that keys every preview token, so a
             caller cannot compute one for a change it never previewed. At least
             32 bytes. Replicas of one deployment share it, or a commit that
@@ -160,7 +205,8 @@ class McpServer:
         ValueError: On a path that does not start with ``/``, an issuer that is
             not an absolute http(s) URL, a verifier without an issuer, an allowed
             origin that is not ``scheme://host[:port]``, a negative TTL, a
-            timeout that is not positive or a preview secret under 32 bytes.
+            timeout or body cap that is not positive or a preview secret under
+            32 bytes.
     """
 
     def __init__(
@@ -179,12 +225,16 @@ class McpServer:
         security_settings: TransportSecuritySettings | None = None,
         tools_ttl_ms: int = DEFAULT_TOOLS_TTL_MS,
         call_timeout: float = DEFAULT_CALL_TIMEOUT,
+        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         preview_secret: bytes | str | None = None,
     ) -> None:
         if not path.startswith("/") or path == "/":
             raise ValueError(f"path must start with '/' and name an endpoint, not {path!r}")
         if call_timeout <= 0:
             raise ValueError(f"call_timeout must be positive, not {call_timeout}")
+        if max_body_bytes <= 0:
+            raise ValueError(f"max_body_bytes must be positive, not {max_body_bytes}")
+        self._max_body_bytes = max_body_bytes
         secret = secrets.token_bytes(MIN_PREVIEW_SECRET_BYTES) if preview_secret is None else preview_secret
         if isinstance(secret, str):
             secret = secret.encode()
@@ -401,6 +451,18 @@ class McpServer:
             problem = Problem(title="Service Unavailable", status=503, detail="The MCP endpoint has not started")
             await problem_response(problem)(scope, receive, send)
             return
+        if scope["method"] == "POST":
+            try:
+                body = await _read_body(receive, self._max_body_bytes)
+            except _ClientGoneError:
+                return
+            if body is None:
+                detail = f"The request body is over {self._max_body_bytes} bytes"
+                await problem_response(Problem(title="Content Too Large", status=413, detail=detail))(
+                    scope, receive, send
+                )
+                return
+            receive = _replay(body, receive)
         await self._serve_challenging(manager, request, scope, receive, send)
 
     async def _serve_challenging(
@@ -437,6 +499,7 @@ def mount(
     security_settings: TransportSecuritySettings | None = None,
     tools_ttl_ms: int = DEFAULT_TOOLS_TTL_MS,
     call_timeout: float = DEFAULT_CALL_TIMEOUT,
+    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
     preview_secret: bytes | str | None = None,
 ) -> McpServer:
     """Serve MCP tools generated from the app's spec on the app itself.
@@ -461,6 +524,7 @@ def mount(
         security_settings: The MCP SDK's transport security settings.
         tools_ttl_ms: How long a client may reuse a ``tools/list`` answer.
         call_timeout: Seconds one tool call may take.
+        max_body_bytes: The largest request body accepted, 4 MiB by default.
         preview_secret: The server secret that keys preview tokens: at least 32
             bytes, shared by every replica. Random per process when omitted.
 
@@ -484,6 +548,7 @@ def mount(
         security_settings=security_settings,
         tools_ttl_ms=tools_ttl_ms,
         call_timeout=call_timeout,
+        max_body_bytes=max_body_bytes,
         preview_secret=preview_secret,
     )
     routes = [Route(server.path, endpoint=server, include_in_schema=False)]

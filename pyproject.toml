@@ -407,4 +407,5 @@ dev = [
     "pytest-xdist>=3.8.0",
     # The real ClickHouse client the DDL engine-selection tests drive.
     "clickhouse-connect>=1.11.0",
+    "hypothesis>=6.170.28",
 ]

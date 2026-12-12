@@ -265,6 +265,21 @@ class TestDifferentMessagesPassThrough:
         assert f(_make_record(msg, level_no=20)) is True  # INFO
         assert f(_make_record(msg, level_no=40)) is True  # ERROR
 
+    def test_past_max_keys_the_least_recently_passed_is_forgotten(self):
+        """Distinct messages cannot grow the filter past ``max_keys``."""
+        f = RateLimitFilter(period_sec=30, max_keys=2)
+        for message in ("first", "second", "third"):
+            assert f(_make_record(message)) is True
+
+        assert f(_make_record("second")) is False
+        assert f(_make_record("third")) is False
+        assert f(_make_record("first")) is True
+        assert f.get_suppressed_count("test.logger", 20, "second") == 0
+
+    def test_max_keys_below_one_is_refused(self):
+        with pytest.raises(ValueError, match="max_keys"):
+            RateLimitFilter(max_keys=0)
+
     def test_same_text_different_logger_tracked_independently(self):
         """Same message from different logger names are separate throttle keys."""
         f = RateLimitFilter(period_sec=30)
