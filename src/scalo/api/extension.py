@@ -34,6 +34,9 @@ from scalo._openapi import EXTENSION
 # Attribute a dependency carries to name the RBAC action it checks.
 ACTION_ATTRIBUTE = "__scalo_action__"
 
+# Attribute a list_query dependency carries with the options it publishes.
+LIST_ATTRIBUTE = "__scalo_list__"
+
 
 @dataclass(frozen=True, slots=True)
 class CliHints:
@@ -158,6 +161,25 @@ def declared_extension(openapi_extra: Any) -> dict[str, Any]:
         return {}
     declared = openapi_extra.get(EXTENSION)
     return declared if isinstance(declared, dict) else {}
+
+
+def dependency_listing(dependant: Any) -> dict[str, Any] | None:
+    """The options of the first ``list_query`` dependency under ``dependant``, or None.
+
+    Args:
+        dependant: A FastAPI ``Dependant``, walked through every sub-dependency.
+
+    Returns:
+        The dict ``list_query`` attached, shared with every route using it.
+    """
+    pending = list(getattr(dependant, "dependencies", None) or ())
+    while pending:
+        dependency = pending.pop(0)
+        listing = getattr(getattr(dependency, "call", None), LIST_ATTRIBUTE, None)
+        if isinstance(listing, dict):
+            return listing
+        pending.extend(getattr(dependency, "dependencies", None) or ())
+    return None
 
 
 def dependency_actions(dependant: Any) -> list[str]:

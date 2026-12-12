@@ -9,6 +9,7 @@
 """``annotate_openapi`` writes ``x-scalo`` from the path, the route's declarations and its permission dependencies."""
 
 import copy
+from typing import Annotated
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI
@@ -23,12 +24,17 @@ from scalo.api import (
     EXTENSION,
     CliHints,
     Hierarchy,
+    ListParams,
+    ListQuery,
     McpHints,
     Operation,
+    Page,
     PreconditionHeaders,
     accept,
     annotate_openapi,
     install,
+    list_query,
+    paginate,
     permission,
     scalo_extra,
 )
@@ -151,6 +157,68 @@ class TestExtension:
 
     def test_operation_ids_are_the_hierarchy(self, spec):
         assert spec["paths"]["/api/v1/sources/{source}/test"]["post"]["operationId"] == "sources.test"
+
+
+def _list_app() -> FastAPI:
+    app = FastAPI(generate_unique_id_function=HIERARCHY.unique_id)
+    rules = Depends(list_query(order_by=("severity", "name"), tiebreak="name", search=("name", "description")))
+
+    @app.get("/api/v1/sources/{source}/rules", openapi_extra=scalo_extra(public=True))
+    def list_rules(source: str, query: Annotated[ListQuery, rules]) -> Page[Result]:
+        """List a source's rules."""
+        return paginate([], query)
+
+    @app.get("/api/v1/notes", openapi_extra=scalo_extra(public=True))
+    def list_notes(query: ListParams) -> Page[Result]:
+        """List notes."""
+        return paginate([], query)
+
+    install(app, HIERARCHY)
+    return app
+
+
+class TestListOptions:
+    """A list publishes what it takes, and a sortable one its order enums."""
+
+    def test_a_sortable_searchable_list(self):
+        spec = _list_app().openapi()
+
+        assert _ext(spec, "get", "/api/v1/sources/{source}/rules")["list"] == {
+            "page_size": {"default": 50, "max": 1000, "over_max": "capped"},
+            "skip": True,
+            "filter": False,
+            "order_by": {
+                "fields": ["name", "severity"],
+                "directions": ["asc", "desc"],
+                "default": "name",
+                "multi": True,
+                "field_schema": "#/components/schemas/SourcesRulesListOrderField",
+                "schema": "#/components/schemas/SourcesRulesListOrderBy",
+            },
+            "search": {"param": "search", "fields": ["description", "name"]},
+        }
+        schemas = spec["components"]["schemas"]
+        assert schemas["SourcesRulesListOrderField"]["enum"] == ["name", "severity"]
+        assert schemas["SourcesRulesListOrderBy"]["enum"] == ["name", "name desc", "severity", "severity desc"]
+
+    def test_a_plain_list_publishes_paging_only(self):
+        spec = _list_app().openapi()
+
+        assert _ext(spec, "get", "/api/v1/notes")["list"] == {
+            "page_size": {"default": 50, "max": 1000, "over_max": "capped"},
+            "skip": True,
+            "filter": False,
+        }
+        assert not [name for name in spec["components"]["schemas"] if name.startswith("NotesList")]
+
+    def test_a_route_without_list_query_has_no_list(self, spec):
+        assert "list" not in _ext(spec, "get", "/api/v1/sources")
+
+    def test_page_size_keeps_no_maximum(self):
+        spec = _list_app().openapi()
+        page_size = next(p for p in spec["paths"]["/api/v1/notes"]["get"]["parameters"] if p["name"] == "page_size")
+
+        assert "maximum" not in page_size["schema"]
 
 
 class TestAnnotate:
