@@ -274,8 +274,18 @@ class TestLiterals:
         # CEL allows null on either side
         assert transpile_to_clickhouse("null == x") == "x IS NULL"
 
-    def test_negative_number(self):
-        assert transpile_to_clickhouse("score > -10") == "score > -10"
+    @pytest.mark.parametrize(
+        ("expr", "sql"),
+        [
+            ("score > -10", "score > -10"),
+            # `--` opens a comment in ClickHouse SQL.
+            ("-(-1) == x", "-(-1) = x"),
+            ("-(-x) == 1", "-(-x) = 1"),
+            ("x > 1 || -(-(-1)) == y", "x > 1 OR -(-(-1)) = y"),
+        ],
+    )
+    def test_negation(self, expr, sql):
+        assert transpile_to_clickhouse(expr) == sql
 
 
 # ── Identifiers ───────────────────────────────────────────────

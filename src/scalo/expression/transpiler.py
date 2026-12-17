@@ -724,7 +724,9 @@ class _Emitter:
             if node.op == "!":
                 return f"NOT {self.boolean(node.operand, _PREC_UNARY)}"
             if node.op == "-":
-                return f"-{self.arithmetic(node.operand, _static_type(node), _PREC_UNARY)}"
+                negated = self.arithmetic(node.operand, _static_type(node), _PREC_UNARY)
+                # `--` opens a comment in ClickHouse SQL.
+                return f"-({negated})" if negated.startswith("-") else f"-{negated}"
             raise TranspileError(f"Unsupported unary operator: {node.op!r}")
 
         if isinstance(node, BinaryOp):
