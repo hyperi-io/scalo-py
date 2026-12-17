@@ -93,6 +93,7 @@ class TestScrubConfigDefaults:
         p = ScrubConfig().pii
         assert p.enabled is True
         assert p.token_efficiency is False
+        assert p.regions == ()
         # No `nlp` attribute -- NLP/NER was dropped from scope
 
     def test_pii_validators_all_default_true(self):
@@ -140,6 +141,32 @@ class TestLayeredScrubberTerms:
         finally:
             SensitiveDataFilter._custom_fields.discard("chain_scrub_term")
             SensitiveDataFilter._generation += 1
+
+
+class TestLayeredScrubberRegions:
+    """``pii.regions`` hands grippo its region codes, so scalo holds no region's checks itself."""
+
+    @staticmethod
+    def _rules(config: ScrubConfig) -> set[str]:
+        s = LayeredScrubber(config)
+        s.scrub("x")
+        assert s._rules is not None
+        return {rule.rule for rule in s._rules.rules()}
+
+    @pytest.mark.parametrize("region", grippo.PII_REGIONS)
+    def test_a_region_adds_grippos_checks_for_it(self, region):
+        without = self._rules(ScrubConfig())
+        with_region = self._rules(ScrubConfig(pii=PiiConfig(regions=(region,))))
+        assert with_region > without
+
+    def test_pii_off_adds_no_region(self):
+        config = ScrubConfig(pii=PiiConfig(enabled=False, regions=grippo.PII_REGIONS))
+        assert self._rules(config) == self._rules(ScrubConfig(pii=PiiConfig(enabled=False)))
+
+    @pytest.mark.parametrize("regions", [("zz",), ("AU",), ("",)], ids=["unknown", "upper-case", "empty"])
+    def test_a_region_grippo_lacks_fails_the_build(self, regions):
+        with pytest.raises(ValueError, match="pii regions"):
+            LayeredScrubber(ScrubConfig(pii=PiiConfig(regions=regions)))
 
 
 class TestLayeredScrubberHash:

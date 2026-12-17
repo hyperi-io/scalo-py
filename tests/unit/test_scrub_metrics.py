@@ -122,6 +122,7 @@ class TestScrubMetricsWiring:
             "log_scrub_skipped_rules_total": "gauge",
             "log_scrub_duration_seconds": "histogram",
             "log_scrub_pattern_version": "gauge",
+            "log_scrub_dropped_total": "counter",
         }
 
     def test_inc_match_records_event(self):
@@ -233,6 +234,20 @@ class TestFactoryEmitsMetrics:
             s.scrub(b"payload")  # ty: ignore[invalid-argument-type]
         errors = self._events_by_name(backend)["log_scrub_errors_total"]
         assert [ev[2] for ev in errors] == [{"layer": "all", "error_type": "TypeError"}]
+
+    @pytest.mark.parametrize(
+        ("value", "max_strings", "dropped"),
+        [
+            pytest.param({"tags": [f"t{i}" for i in range(10)]}, 4, ["max_strings"], id="past-the-budget"),
+            pytest.param({"tags": ["a", "b"]}, 4, [], id="within-the-budget"),
+            pytest.param({}, 4, [], id="empty"),
+        ],
+    )
+    def test_a_placeholder_in_the_fields_counts_as_dropped_by_kind(self, backend, metrics, value, max_strings, dropped):
+        build_scrubber(metrics=metrics).scrub_value(value, max_depth=8, max_strings=max_strings)
+        events = self._events_by_name(backend)["log_scrub_dropped_total"]
+        assert [ev[2]["kind"] for ev in events] == dropped
+        assert all(ev[3] >= 1 for ev in events)
 
     def test_the_build_reports_grippos_version_and_the_rules_it_left_out(self, backend, metrics):
         build_scrubber(metrics=metrics).scrub("x")

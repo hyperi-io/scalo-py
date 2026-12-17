@@ -90,7 +90,8 @@ class LayeredScrubber:
             Defaults to a no-op.
 
     Raises:
-        ValueError: For a ``secrets.patterns`` selector that was removed.
+        ValueError: For a ``secrets.patterns`` selector that was removed, or a
+            ``pii.regions`` entry grippo has no checks for.
     """
 
     def __init__(self, config: ScrubConfig | None = None, metrics: ScrubMetrics | None = None) -> None:
@@ -99,6 +100,9 @@ class LayeredScrubber:
         secrets_config = self._config.secrets
         if secrets_config.patterns in _REMOVED_SELECTORS:
             raise ValueError(f"secrets patterns={secrets_config.patterns!r} was removed; use 'gitleaks' or 'minimal'.")
+        unknown_regions = sorted(set(self._config.pii.regions) - set(grippo.PII_REGIONS))
+        if unknown_regions:
+            raise ValueError(f"pii regions {unknown_regions} are not grippo's; it has {list(grippo.PII_REGIONS)}")
         self._secrets_on = secrets_config.enabled and secrets_config.patterns != "off"
         # The excluded rules grippo knows. It refuses an unknown id, which warns here instead.
         self._excluded: list[str] = []
@@ -148,6 +152,7 @@ class LayeredScrubber:
         layers = ["field"]
         without: list[str] = []
         only: list[str] | None = None
+        regions: list[str] | None = None
         if self._secrets_on:
             layers.append("secret")
             without.extend(self._excluded)
@@ -159,7 +164,8 @@ class LayeredScrubber:
             layers.append("pii")
             validators = config.pii.validators
             without.extend(rule for toggle, rule in _PII_RULES.items() if not getattr(validators, toggle))
-        return {"layers": layers, "only_rules": only, "without_rules": without or None}
+            regions = list(config.pii.regions) or None
+        return {"layers": layers, "only_rules": only, "without_rules": without or None, "regions": regions}
 
     def _policy(self, terms: frozenset[str]) -> grippo.Scrubber:
         """Return a scrubber over the compiled rules, masking under ``terms`` as credential names."""
@@ -268,6 +274,8 @@ class LayeredScrubber:
         )
         if self._metrics.enabled:
             self._count(report)
+            for kind, count in report.stand_ins():
+                self._metrics.inc_dropped(kind, count)
         return out
 
     def __repr__(self) -> str:
