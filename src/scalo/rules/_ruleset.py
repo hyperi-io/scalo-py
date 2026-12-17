@@ -14,7 +14,7 @@ target reads an earlier target's new value. The clamp runs last.
 """
 
 import threading
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -26,6 +26,7 @@ import yaml
 
 from scalo._yaml import safe_load
 from scalo.expression.cel import record_json
+from scalo.rules._fields import MISSING, Found, present_text
 
 from ._compiler import (
     AllOf,
@@ -40,7 +41,6 @@ from ._compiler import (
     build,
 )
 from ._errors import RuleDiagnostic, RulesError, RulesLoadError
-from ._fields import Found, present_text, read_path
 from ._shape import read_rule_set
 
 __all__ = [
@@ -432,6 +432,10 @@ class RuleSet:
 
     def _run(self, record: Mapping[str, Any], clamp: Clamp | None) -> Outcome:
         compiled = self._set
+        if isinstance(record, Mapping):
+            values = compiled.reader.read_mapping(record)
+        else:
+            values = [MISSING] * (len(compiled.fields) + len(compiled.targets))
         assigned: list[Assignment | None] = [None] * len(compiled.targets)
         fired: list[int | None] = [None] * len(compiled.targets)
         for target, rows in enumerate(compiled.ranges):
@@ -444,9 +448,9 @@ class RuleSet:
                         lowered = self._lowered_holding(record, assigned, target)
                     if index not in lowered:
                         continue
-                elif not self._holds(rule.condition, record, assigned, target):
+                elif not self._holds(rule.condition, values, assigned, target):
                     continue
-                value = self._resolve(rule.action, record, assigned, target)
+                value = self._resolve(rule.action, values, assigned, target)
                 if value is not None:
                     assigned[target] = Assignment(value, rule.id)
                     fired[target] = index
@@ -454,12 +458,12 @@ class RuleSet:
         result: ClampResult | None = None
         clamped: int | None = None
         if clamp is not None:
-            result, clamped = self._clamp(record, clamp, assigned, fired)
+            result, clamped = self._clamp(values, clamp, assigned, fired)
         return Outcome(compiled.targets, assigned, fired, result, clamped)
 
     def _clamp(
         self,
-        record: Mapping[str, Any],
+        values: Sequence[Found],
         clamp: Clamp,
         assigned: list[Assignment | None],
         fired: list[int | None],
@@ -476,7 +480,7 @@ class RuleSet:
             value: str | None = current.value
             rule = current.rule
         else:
-            value = present_text(read_path(record, compiled.target_segments[target]))
+            value = present_text(values[len(compiled.fields) + target])
             rule = None
         if value is not None and value in clamp.allowed:
             return ClampResult(ClampOutcome.KEPT), None
@@ -487,28 +491,28 @@ class RuleSet:
         slot = rule_index if rule_index is not None else len(compiled.rules)
         return ClampResult(ClampOutcome.REPLACED, was=value, rule=rule), slot
 
-    def _read(self, field: int, record: Mapping[str, Any], assigned: list[Assignment | None], target: int) -> Found:
+    def _read(self, field: int, values: Sequence[Found], assigned: list[Assignment | None], target: int) -> Found:
         """The value at a field: an earlier target's new value, else the record's."""
         slot = self._set.fields[field]
         if slot.target is not None and slot.target < target:
             earlier = assigned[slot.target]
             if earlier is not None:
                 return earlier.value
-        return read_path(record, slot.segments)
+        return values[field]
 
     def _holds(
         self,
         condition: Condition,
-        record: Mapping[str, Any],
+        values: Sequence[Found],
         assigned: list[Assignment | None],
         target: int,
     ) -> bool:
         if condition is None:
             return True
         if isinstance(condition, Leaf):
-            return condition.test(self._read(condition.field, record, assigned, target)) != condition.negate
+            return condition.test(self._read(condition.field, values, assigned, target)) != condition.negate
         if isinstance(condition, AllOf):
-            holds = all(self._holds(part, record, assigned, target) for part in condition.parts)
+            holds = all(self._holds(part, values, assigned, target) for part in condition.parts)
             return holds != condition.negate
         raise TypeError(f"{type(condition).__name__} runs through _lowered_holding")
 
@@ -555,13 +559,13 @@ class RuleSet:
     def _resolve(
         self,
         action: Literal | Copy | TableLookup,
-        record: Mapping[str, Any],
+        values: Sequence[Found],
         assigned: list[Assignment | None],
         target: int,
     ) -> str | None:
         if isinstance(action, Literal):
             return action.value
-        found = present_text(self._read(action.field, record, assigned, target))
+        found = present_text(self._read(action.field, values, assigned, target))
         if isinstance(action, Copy) or found is None:
             return found
         return self._set.tables[action.table].get(found)
