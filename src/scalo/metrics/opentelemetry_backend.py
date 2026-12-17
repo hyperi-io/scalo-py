@@ -634,7 +634,11 @@ class OpenTelemetryBackend(MetricsBackend):
                 if self._shut_down:
                     return
                 self._shut_down = True
-                _stop_readers()
+                # The provider's shutdown shuts every reader again, so it runs only
+                # while they still run: past stop_auto_update it would only warn.
+                if self._readers_stopped:
+                    return
+                self._readers_stopped = True
                 try:
                     self._provider.shutdown(timeout_millis=SHUTDOWN_FLUSH_MILLIS)
                 except Exception:
@@ -890,8 +894,8 @@ class OpenTelemetryBackend(MetricsBackend):
         """Flush and stop every metric reader, leaving the MeterProvider up.
 
         OTel keeps the first provider as the process global, and a shut-down one logs a
-        warning on every meter lookup, FastAPI's per-request one included. The atexit
-        handler shuts the provider down.
+        warning on every meter lookup, FastAPI's per-request one included. The provider
+        stays up at exit too, because its shutdown would shut the readers a second time.
         """
         if self.enabled and hasattr(self, "_stop_readers"):
             try:

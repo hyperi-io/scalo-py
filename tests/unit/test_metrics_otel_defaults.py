@@ -236,9 +236,10 @@ def otel_backend():
 
 @pytest.mark.skipif(not _otel_available(), reason="opentelemetry not installed")
 class TestBackendComposition:
-    def test_stop_leaves_the_provider_serving_meters(self, otel_backend, caplog):
-        """A stopped backend's provider is still the process global, so lookups must stay quiet."""
-        backend = otel_backend("stopped", {"opentelemetry": {"endpoint": ""}})
+    @pytest.mark.parametrize("endpoint", ["", "http://127.0.0.1:9"])
+    def test_stop_leaves_the_provider_serving_meters(self, otel_backend, caplog, endpoint):
+        """A stopped backend's provider is still the process global, so lookups and exit stay quiet."""
+        backend = otel_backend("stopped", {"opentelemetry": {"endpoint": endpoint}})
         backend.stop_auto_update()
         backend.stop_auto_update()
 
@@ -248,8 +249,20 @@ class TestBackendComposition:
             backend._graceful_shutdown()
 
         assert meter is not None
-        assert [r.getMessage() for r in caplog.records] == []
-        assert backend._provider._shutdown, "exit must still shut the provider down"
+        assert [r.getMessage() for r in caplog.records if r.name.startswith("opentelemetry")] == []
+        assert not backend._provider._shutdown
+
+    @pytest.mark.parametrize("endpoint", ["", "http://127.0.0.1:9"])
+    def test_exit_shuts_each_reader_once(self, otel_backend, caplog, endpoint):
+        """Exit with the readers still running shuts the provider, and no reader twice."""
+        backend = otel_backend("exiting", {"opentelemetry": {"endpoint": endpoint}})
+
+        with caplog.at_level("WARNING", logger="opentelemetry"):
+            backend._graceful_shutdown()
+            backend._graceful_shutdown()
+
+        assert [r.getMessage() for r in caplog.records if r.name.startswith("opentelemetry")] == []
+        assert backend._provider._shutdown
 
     def test_prometheus_scrape_survives_a_broken_otlp_endpoint(self, otel_backend):
         """Losing the push path must never cost the scrape endpoint."""
