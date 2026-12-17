@@ -16,7 +16,7 @@ import pytest
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
 from loguru import logger
 
-from scalo.logger.logger import _pod_fields, setup, span
+from scalo.logger.logger import _pod_fields, flush, setup, span
 
 LOGGER_MODULE = sys.modules["scalo.logger.logger"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "json_log_line_parity.json").read_text("utf-8"))
@@ -43,7 +43,7 @@ def _setup(monkeypatch, **kwargs) -> StreamDouble:
 
 
 def _lines(stream: StreamDouble) -> list[dict]:
-    logger.complete()
+    flush()
     return [json.loads(line) for line in stream.getvalue().splitlines()]
 
 
@@ -57,7 +57,7 @@ def test_the_line_is_scalo_rs_line_byte_for_byte(monkeypatch):
         line_number = sys._getframe().f_lineno + 1
         at_target.log(level, event["message"], **event["fields"])
 
-    logger.complete()
+    flush()
     (line,) = stream.getvalue().splitlines()
     expected = (
         FIXTURE["line"]
@@ -75,7 +75,7 @@ def test_a_message_prints_with_scalo_rs_escapes(monkeypatch, row):
     stream = _setup(monkeypatch)
     logger.info(row["message"])
 
-    logger.complete()
+    flush()
     (line,) = stream.getvalue().splitlines()
     assert f'"message":{row["json"]}' in line
 

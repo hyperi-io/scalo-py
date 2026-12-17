@@ -23,6 +23,7 @@ from scalo.logger.logger import (
     _get_log_format,
     _render_field_value,
     _render_fields,
+    flush,
     setup,
 )
 
@@ -413,7 +414,7 @@ def test_enqueued_json_keeps_fields_across_the_writer_thread(monkeypatch):
     monkeypatch.setenv("LOG_ENQUEUE", "1")
     stream = _setup(monkeypatch, tty=False)
     _probe()
-    logger.complete()
+    flush()
 
     assert _only_json(stream)["fields"] == {"message": "probe line", "stderr": "openssl: bad key", "sigma_id": "abc123"}
 
