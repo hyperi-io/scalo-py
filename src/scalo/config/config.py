@@ -33,8 +33,8 @@ ALL configuration automatically follows this priority (highest to lowest):
     Priority    Source                      Value               When Used
     --------    ------                      -----               ---------
     1. CLI      --host prod.db.com          "prod.db.com"       CLI override
-    2. ENV      MYAPP_DATABASE_HOST=test    "test.db"           CI/staging
-    3. .env     MYAPP_DATABASE_HOST=local   "local.db"          Dev secrets
+    2. ENV      MYAPP_DATABASE__HOST=test   "test.db"           CI/staging
+    3. .env     MYAPP_DATABASE__HOST=local  "local.db"          Dev secrets
     4. {env}    settings.production.yaml    "prod-rw.db.com"    Prod deploy
     5. base     settings.yaml               "postgres.svc"      Team default
     6. defaults defaults.yaml               "localhost"         Safe default
@@ -122,6 +122,7 @@ from typing import Any, Literal
 from dotenv import load_dotenv as dotenv_load
 from dynaconf import Dynaconf
 
+from scalo._bools import TRUE_WORDS
 from scalo._env_compat import control_flag, control_var, env_prefix
 from scalo._loguru import logger as _loguru_logger
 from scalo.config.env_layer import EnvLayer
@@ -1259,11 +1260,11 @@ def get_logging_config():
     no_color = os.getenv("NO_COLOR")
     configured_color = logging_config.get("color")
     if log_color is not None:
-        use_color = log_color.lower() in ("true", "1", "yes")
+        use_color = log_color.strip().lower() in TRUE_WORDS
     elif no_color is not None:
         use_color = False
     elif isinstance(configured_color, str):
-        use_color = configured_color.lower() in ("true", "1", "yes")
+        use_color = configured_color.strip().lower() in TRUE_WORDS
     elif configured_color is not None:
         use_color = bool(configured_color)
     else:
@@ -1278,7 +1279,7 @@ def get_logging_config():
     # LOG_CALLER: Include source location
     log_caller = os.getenv("LOG_CALLER")
     if log_caller is not None:
-        include_caller = log_caller.lower() in ("true", "1", "yes")
+        include_caller = log_caller.strip().lower() in TRUE_WORDS
     else:
         include_caller = logging_config.get("caller", True)
 
