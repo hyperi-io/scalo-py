@@ -214,9 +214,9 @@ A console log call renders its line and queues it, and one writer thread writes 
 | `queue_max_bytes` | `8388608` | Bytes the queue holds (8 MiB) |
 | `max_line_bytes` | `16000` | Longest line. containerd and Docker split a longer one, so the message (then the traceback) is cut and JSON gets `fields.truncated: true` |
 
-- A line that would pass either queue bound is dropped. With 20% or less of either left, DEBUG and INFO drop first so WARNING and above still fit, and WARNING and above wait up to 10 ms for room on a full queue.
-- A line from the `security` target or bound with `audit=True` (`logger.bind(audit=True)`) is never dropped.
-- `log_lines_dropped_total{level}` counts drops and `log_write_errors_total` counts failed writes, when `setup(metrics=...)` is given. A WARN line, written straight to the stream, reports drops at most every 10 s and at exit.
+- A line that would pass either queue bound is dropped, but an empty queue takes a WARN or above line of any size. DEBUG and INFO drop first, once 20% or less of either bound would be left after the line, so WARN and above still fit. WARN and above wait up to 10 ms for room on a full queue.
+- A line from the `security` target or bound with an `audit` field (`logger.bind(audit=True)`), whatever its value, is never dropped.
+- `log_lines_dropped_total{level}` counts drops by scalo-rs's level names (`TRACE` to `ERROR`, so WARNING reads `WARN`), and `log_write_errors_total` counts failed writes, when `setup(metrics=...)` is given. A WARN line, "log lines dropped because the log writer fell behind", written straight to the stream, reports drops at most every 10 s and at exit.
 - On a pipe, which every container's stderr is, each write stays within PIPE_BUF (4096 bytes on Linux) and splits only between lines, so a line up to 4096 bytes is never torn by another worker sharing stderr. A longer line is a write of its own and can still interleave.
 - `logger.remove()`, interpreter exit and a forked multiprocessing child's exit drain the queue, giving a stalled stderr 2 s. `logger.complete()` does not wait for it: call `scalo.logger.flush()` before any exit that skips those, such as `os._exit`.
 

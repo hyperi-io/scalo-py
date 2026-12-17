@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.30 -- Dropped log lines count under scalo-rs's level names (BEHAVIOUR CHANGE)
+
+`log_lines_dropped_total{level}` and the drop report's `dropped` keys read `WARN` where 2.32.29 wrote `WARNING`, and `ERROR` for `CRITICAL`. A DEBUG or INFO line that would leave exactly 20% of the queue free is dropped, where 2.32.29 kept it. An empty queue takes a WARN or above line bigger than `queue_max_bytes`. A line bound with any `audit` field is never dropped, where 2.32.29 kept only `audit=True`.
+
+**Consumer adjustment** -- a dashboard or alert on `level="WARNING"` uses `level="WARN"`.
+
 ## 2.32.29 -- Console log lines go out in batches, and `logger.complete()` doesn't wait for them (BEHAVIOUR CHANGE)
 
 A writer thread takes the console lines queued since its last write and writes them at once. The queue is bounded, so near full it drops DEBUG and INFO first and counts them in `log_lines_dropped_total{level}`. `buffer.enabled: false` under `logging` writes each line on its own. See [core-pillars/logging.md](core-pillars/logging.md#buffered-log-writes).
