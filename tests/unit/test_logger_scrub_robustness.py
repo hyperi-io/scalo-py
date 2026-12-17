@@ -33,6 +33,7 @@ from scalo.logger.logger import (
     _add_emoji_to_record,
     _get_log_format,
     _unrecognised_format,
+    flush,
     setup,
 )
 from scalo.logger.scrub import ScrubConfig, build_scrubber
@@ -342,7 +343,7 @@ def test_an_enqueued_record_keeps_its_scrubbed_traceback(monkeypatch):
         _raise_auth_error(secret)
     except _AuthError:
         logger.exception("failed")
-    logger.complete()
+    flush()
 
     record = _only_json(stream)
     assert secret not in stream.getvalue()
@@ -510,7 +511,7 @@ def test_an_unpicklable_stdlib_field_does_not_lose_the_record_under_enqueue(monk
     stream = _setup(monkeypatch)
 
     logging.getLogger("lib").warning("stdlib with a lock", extra={"lock": threading.Lock(), "sigma_id": "abc123"})
-    logger.complete()
+    flush()
 
     output = stream.getvalue()
     assert LOGURU_ERROR not in output

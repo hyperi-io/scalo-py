@@ -2,6 +2,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.29 -- Console log lines go out in batches, and `logger.complete()` doesn't wait for them (BEHAVIOUR CHANGE)
+
+A writer thread takes the console lines queued since its last write and writes them at once. The queue is bounded, so near full it drops DEBUG and INFO first and counts them in `log_lines_dropped_total{level}`. `buffer.enabled: false` under `logging` writes each line on its own. See [core-pillars/logging.md](core-pillars/logging.md#buffered-log-writes).
+
+**Consumer adjustment** -- code or tests that call `logger.complete()` to wait for console output call `scalo.logger.flush()` instead. `logger.remove()`, interpreter exit and a multiprocessing child's exit still drain the queue.
+
 ## 2.32.25 -- An operator's `OPENSSL_CONF` must hold the Kafka TLS floor (BEHAVIOUR CHANGE)
 
 A probe reads librdkafka's ClientHello once per process, under scalo's floor file and an operator's alike. A TLS 1.3 suite outside the profile, or no ClientHello, raises `ProfileUnavailableError` for every Kafka TLS client. TLS 1.2 on offer raises it for a client with no TLS 1.2 exception. An operator's file was taken on trust before. See [transport/kafka.md](transport/kafka.md#tls-floor).

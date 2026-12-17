@@ -1207,8 +1207,10 @@ def get_logging_config():
     Reads standard K8s/cloud-native logging environment variables. The logger's
     ``setup()`` applies ``level``, ``format``, ``color``, ``console``, ``file``,
     ``intercept_stdlib`` (``logging.intercept_stdlib``, default true) and
-    ``scrub`` (the ``logging.scrub`` section, present only when set). The
-    remaining keys are resolved here and are not applied by it.
+    ``scrub`` (the ``logging.scrub`` section, present only when set), and the
+    console writer's ``buffer``, ``queue_max_lines``, ``queue_max_bytes`` and
+    ``max_line_bytes``, each present only when set. The remaining keys are
+    resolved here and are not applied by it.
 
     - LOG_LEVEL: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
     - LOG_FORMAT: Output format (auto, json, text; console, pretty and human
@@ -1323,6 +1325,11 @@ def get_logging_config():
     scrub = logging_config.get("scrub")
     if scrub is not None:
         resolved["scrub"] = scrub
+    # The console log writer's keys, read by scalo.logger.buffer.WriterConfig.
+    for key in ("buffer", "queue_max_lines", "queue_max_bytes", "max_line_bytes"):
+        value = logging_config.get(key)
+        if value is not None:
+            resolved[key] = value
     return resolved
 
 

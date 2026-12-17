@@ -1,0 +1,289 @@
+#  Project:   scalo
+#  File:      tests/unit/test_logger_buffer.py
+#  Purpose:   The console log writer: buffered writes, bounded queue, level-aware drops
+#  Language:  Python
+#
+#  License:   Apache-2.0
+#  Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""scalo.logger.buffer: the contract shared with scalo-rs's log writer."""
+
+import io
+import json
+import os
+import select
+import threading
+
+import pytest
+from loguru import logger
+
+from scalo.logger.buffer import LogWriter, WriterConfig, _chunks, cut_line, flush
+from scalo.logger.logger import _json_writer
+
+
+class _Stream(io.StringIO):
+    """A StringIO that records each write and can hold writes until released."""
+
+    def __init__(self, *, held: bool = False, fail: bool = False) -> None:
+        super().__init__()
+        self.writes: list[str] = []
+        self.release = threading.Event()
+        self.writing = threading.Event()
+        if not held:
+            self.release.set()
+        self._fail = fail
+
+    def write(self, text: str) -> int:
+        self.writing.set()
+        self.release.wait(5)
+        if self._fail:
+            raise OSError("stream closed")
+        self.writes.append(text)
+        return super().write(text)
+
+
+class _Counter:
+    """The labels()/inc() surface of a metrics counter, holding counts by label set."""
+
+    def __init__(self) -> None:
+        self.counts: dict[tuple, int] = {}
+        self._key: tuple = ()
+
+    def labels(self, **labels: str) -> _Counter:
+        child = _Counter()
+        child.counts = self.counts
+        child._key = tuple(sorted(labels.items()))
+        return child
+
+    def inc(self, amount: int = 1) -> None:
+        self.counts[self._key] = self.counts.get(self._key, 0) + amount
+
+
+def _report(dropped) -> str:
+    return "dropped " + json.dumps(dict(dropped), sort_keys=True) + "\n"
+
+
+@pytest.fixture
+def add_writer():
+    """Add a LogWriter as the only loguru sink, removing it afterwards."""
+    handlers: list[int] = []
+
+    def add(stream, config: WriterConfig = WriterConfig(), **kwargs) -> LogWriter:
+        writer = LogWriter(
+            stream, config, render=lambda message, limit: cut_line(str(message), limit), report=_report, **kwargs
+        )
+        logger.remove()
+        handlers.append(logger.add(writer, format="{message}", level="TRACE", enqueue=False, colorize=False))
+        return writer
+
+    yield add
+    logger.remove()
+
+
+@pytest.mark.parametrize(
+    ("buffered", "expect_fewer_writes"),
+    [(True, True), (False, False)],
+    ids=["buffered", "one-line-per-write"],
+)
+def test_buffer_groups_queued_lines_into_fewer_writes(add_writer, buffered, expect_fewer_writes):
+    stream = _Stream(held=True)
+    add_writer(stream, WriterConfig(buffered=buffered))
+    logger.info("first")
+    assert stream.writing.wait(5)
+    for number in range(200):
+        logger.info("line {}", number)
+    stream.release.set()
+    assert flush(5)
+
+    lines = stream.getvalue().splitlines()
+    assert lines == ["first", *(f"line {number}" for number in range(200))]
+    assert (len(stream.writes) < 20) is expect_fewer_writes
+    assert all(write.endswith("\n") for write in stream.writes)
+
+
+def test_a_quiet_writer_adds_no_delay(add_writer):
+    stream = _Stream()
+    add_writer(stream)
+    logger.info("alone")
+    assert flush(1)
+    assert stream.writes == ["alone\n"]
+
+
+@pytest.mark.parametrize(
+    ("lines", "limit", "expected"),
+    [
+        ([("a\n", 2), ("b\n", 2), ("c\n", 2)], None, ["a\nb\nc\n"]),
+        ([("a\n", 2), ("b\n", 2), ("c\n", 2)], 4, ["a\nb\n", "c\n"]),
+        ([("x" * 9 + "\n", 10), ("b\n", 2)], 4, ["x" * 9 + "\n", "b\n"]),
+        ([], 4, []),
+    ],
+    ids=["no-limit-one-write", "split-between-lines", "long-line-alone", "empty"],
+)
+def test_pipe_writes_split_only_between_lines(lines, limit, expected):
+    assert list(_chunks(lines, limit)) == expected
+
+
+def test_a_pipe_caps_each_write_at_pipe_buf(add_writer):
+    read_end, write_end = os.pipe()
+    with os.fdopen(write_end, "w", encoding="utf-8") as pipe, os.fdopen(read_end, encoding="utf-8") as reader:
+        writer = add_writer(pipe)
+        assert writer._write_limit == select.PIPE_BUF
+        line = "y" * 1000
+        for _ in range(20):
+            logger.info(line)
+        assert flush(5)
+        logger.remove()
+        pipe.close()
+        assert reader.read().splitlines() == [line] * 20
+
+
+def test_a_full_queue_drops_debug_and_info_first_and_never_audit(add_writer):
+    stream = _Stream(held=True)
+    dropped = _Counter()
+    add_writer(stream, WriterConfig(queue_max_lines=10), dropped_counter=dropped)
+    logger.info("in flight")
+    assert stream.writing.wait(5)
+
+    for number in range(10):
+        logger.info("info {}", number)
+    for number in range(4):
+        logger.warning("warn {}", number)
+    logger.bind(audit=True).info("audit kept")
+    stream.release.set()
+    logger.remove()
+
+    written = stream.getvalue().splitlines()
+    assert written[: 1 + 8] == ["in flight", *(f"info {number}" for number in range(8))]
+    assert [line for line in written if line.startswith("warn")] == ["warn 0", "warn 1"]
+    assert "audit kept" in written
+    assert dropped.counts == {(("level", "INFO"),): 2, (("level", "WARNING"),): 2}
+    assert written[-1] == 'dropped {"INFO": 2, "WARNING": 2}'
+
+
+def test_a_failed_write_is_counted(add_writer):
+    errors = _Counter()
+    add_writer(_Stream(fail=True), write_error_counter=errors)
+    logger.info("lost")
+    assert flush(5)
+    assert errors.counts == {(): 1}
+
+
+def test_exit_writes_what_the_queue_holds(add_writer):
+    stream = _Stream(held=True)
+    add_writer(stream)
+    for number in range(50):
+        logger.info("line {}", number)
+    stream.release.set()
+    logger.remove()
+    assert len(stream.getvalue().splitlines()) == 50
+
+
+@pytest.mark.parametrize(
+    ("line", "limit", "expected"),
+    [
+        ("short\n", 100, "short\n"),
+        ("x" * 50 + "\n", 10, "x" * 9 + "\n"),
+        ("é" * 10 + "\n", 6, "é" * 2 + "\n"),
+    ],
+    ids=["under", "cut-ascii", "cut-on-a-character"],
+)
+def test_text_lines_are_cut_to_max_line_bytes(line, limit, expected):
+    assert cut_line(line, limit) == expected
+
+
+def test_a_long_json_line_cuts_the_message_and_marks_it(add_writer):
+    stream = _Stream()
+    writer = _json_writer(stream, {"service": "svc"}, WriterConfig(max_line_bytes=600), threaded=False)
+    logger.remove()
+    logger.add(writer, format="", level="TRACE", enqueue=False)
+    logger.info("m" * 5000, kept="field")
+    logger.remove()
+
+    (line,) = stream.getvalue().splitlines()
+    entry = json.loads(line)
+    assert len(line.encode()) + 1 <= 600
+    assert entry["fields"]["truncated"] is True
+    assert entry["fields"]["kept"] == "field"
+    assert entry["fields"]["message"].startswith("mmm")
+    assert entry["service"] == "svc"
+
+
+def test_a_json_line_under_the_cap_is_not_marked():
+    stream = _Stream()
+    writer = _json_writer(stream, {}, WriterConfig(), threaded=False)
+    logger.remove()
+    logger.add(writer, format="", level="TRACE", enqueue=False)
+    logger.info("short")
+    logger.remove()
+    assert "truncated" not in json.loads(stream.getvalue())["fields"]
+
+
+@pytest.mark.parametrize(
+    ("section", "expected"),
+    [
+        (None, WriterConfig()),
+        ({"buffer": {"enabled": "off"}}, WriterConfig(buffered=False)),
+        ({"buffer": {"enabled": False, "max_records": "64"}}, WriterConfig(buffered=False, max_records=64)),
+        ({"buffer": {"max_bytes": -1, "max_records": "many"}}, WriterConfig()),
+        (
+            {"queue_max_lines": 100, "queue_max_bytes": 0, "max_line_bytes": "2000"},
+            WriterConfig(queue_max_lines=100, max_line_bytes=2000),
+        ),
+    ],
+    ids=["defaults", "off-word", "typed-and-string", "bad-values-keep-defaults", "queue-and-line-keys"],
+)
+def test_writer_config_reads_the_shared_keys(section, expected):
+    assert WriterConfig.from_mapping(section) == expected
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_a_forked_child_gets_its_own_writer_thread(add_writer):
+    read_end, write_end = os.pipe()
+    with os.fdopen(write_end, "w", encoding="utf-8") as pipe:
+        add_writer(pipe)
+        child = os.fork()
+        if child == 0:
+            logger.info("from the child")
+            flush(5)
+            os._exit(0)
+        os.waitpid(child, 0)
+        logger.remove()
+    with os.fdopen(read_end, encoding="utf-8") as reader:
+        assert reader.read().splitlines() == ["from the child"]
+
+
+def test_one_large_info_line_cannot_take_the_warning_headroom(add_writer):
+    stream = _Stream(held=True)
+    add_writer(stream, WriterConfig(queue_max_bytes=1000))
+    logger.info("in flight")
+    assert stream.writing.wait(5)
+
+    logger.info("i" * 850)
+    logger.warning("w" * 300)
+    stream.release.set()
+    logger.remove()
+
+    written = stream.getvalue().splitlines()
+    assert "i" * 850 not in written
+    assert "w" * 300 in written
+
+
+def _child_logs() -> None:
+    logger.info("from a multiprocessing child")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_a_multiprocessing_child_writes_its_queue_before_it_exits(add_writer):
+    import multiprocessing
+
+    read_end, write_end = os.pipe()
+    with os.fdopen(write_end, "w", encoding="utf-8") as pipe:
+        add_writer(pipe)
+        child = multiprocessing.get_context("fork").Process(target=_child_logs)
+        child.start()
+        child.join(10)
+        logger.remove()
+    with os.fdopen(read_end, encoding="utf-8") as reader:
+        assert reader.read().splitlines() == ["from a multiprocessing child"]

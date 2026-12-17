@@ -92,7 +92,7 @@ Text is coloured when stderr is a TTY and not otherwise. `LOG_COLOR` (`true`/`fa
 LOG_LEVEL=DEBUG              # trace, debug, info, warn(ing), error, critical or fatal, or 1 (error) to 5 (trace), any case
 LOG_FORMAT=json              # json, text, auto (console, pretty, human mean text)
 LOG_COLOR=false              # true/false; NO_COLOR=1 also turns colour off
-LOG_ENQUEUE=0                # Sync sinks (default: fire-and-forget)
+LOG_ENQUEUE=0                # Console lines written in the caller (default: queued, buffered)
 LOG_THROTTLE_ENABLED=1       # 1 or true (any case) turns the throttle on, default off
 LOG_THROTTLE_BURST=50        # Lines a signature logs at once (default 50)
 LOG_THROTTLE_RATE=1.0        # Tokens a signature gets back a second (default 1.0)
@@ -172,8 +172,6 @@ A signature is the level, the call site, the logger name, the message and every 
 
 `RateLimitFilter` in `scalo.logger.filters` is a fixed window for one call site, which code puts in front of one event itself. It holds back a repeat inside `period_sec` and ends the next line out with `(suppressed N similar)`.
 
-`setup()` builds its sinks with `enqueue=True`, so a log call returns without waiting on a slow disk or network sink. Set `LOG_ENQUEUE=0` for synchronous sinks, which audit logs and pytest fixtures asserting on captured output need.
-
 A record passes the throttle once, whatever number of sinks it reaches, then the scrubber, then the emoji conversion and the formatter. A dropped record never reaches the scrubber.
 
 ```mermaid
@@ -202,3 +200,24 @@ flowchart LR
 *Figure 1. L4 Detail -- Log record path. The no arrow is a dropped record.* Up: [scalo docs](../README.md).
 
 The sink is stderr, a file, or the GitHub Actions sink in a workflow.
+
+## Buffered log writes
+
+A console log call renders its line and queues it, and one writer thread writes whatever is queued in one go. Under load the lines go out together. A quiet service adds no delay, because the writer never waits for more. scalo-rs has the same keys, defaults and drop rules.
+
+| Key (`logging.` or `logger.`) | Default | What it bounds |
+| --- | --- | --- |
+| `buffer.enabled` | `true` | `false` writes each line on its own, and the queue and drop rules stay |
+| `buffer.max_records` | `128` | Lines in one write |
+| `buffer.max_bytes` | `65536` | Bytes in one write |
+| `queue_max_lines` | `16384` | Lines the queue holds |
+| `queue_max_bytes` | `8388608` | Bytes the queue holds (8 MiB) |
+| `max_line_bytes` | `16000` | Longest line. containerd and Docker split a longer one, so the message (then the traceback) is cut and JSON gets `fields.truncated: true` |
+
+- A line that would pass either queue bound is dropped. With 20% or less of either left, DEBUG and INFO drop first so WARNING and above still fit, and WARNING and above wait up to 10 ms for room on a full queue.
+- A line from the `security` target or bound with `audit=True` (`logger.bind(audit=True)`) is never dropped.
+- `log_lines_dropped_total{level}` counts drops and `log_write_errors_total` counts failed writes, when `setup(metrics=...)` is given. A WARN line, written straight to the stream, reports drops at most every 10 s and at exit.
+- On a pipe, which every container's stderr is, each write stays within PIPE_BUF (4096 bytes on Linux) and splits only between lines, so a line up to 4096 bytes is never torn by another worker sharing stderr. A longer line is a write of its own and can still interleave.
+- `logger.remove()`, interpreter exit and a forked multiprocessing child's exit drain the queue, giving a stalled stderr 2 s. `logger.complete()` does not wait for it: call `scalo.logger.flush()` before any exit that skips those, such as `os._exit`.
+
+`LOG_ENQUEUE=0` writes each console line in the calling thread instead, which audit logs and pytest fixtures asserting on captured output need. The file sink and the GitHub Actions sink keep loguru's own `enqueue`.

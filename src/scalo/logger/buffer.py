@@ -1,0 +1,343 @@
+#  Project:   scalo
+#  File:      src/scalo/logger/buffer.py
+#  Purpose:   The console log writer: buffered writes, bounded queue, level-aware drops
+#  Language:  Python
+#
+#  License:   Apache-2.0
+#  Copyright: (c) 2026 HYPERI PTY LIMITED
+
+"""The console log writer ``setup()`` gives every console sink.
+
+A log call renders its line and queues it, and one writer thread takes
+whatever is queued (up to ``buffer.max_records`` lines or ``buffer.max_bytes``
+bytes) and writes it at once. Under load lines go out together, and a quiet
+service adds no delay, because the writer never waits for more. The contract
+is scalo-rs's: the same keys, defaults and drop rules.
+
+- The queue holds at most ``queue_max_lines`` lines and ``queue_max_bytes``
+  bytes. A line that would pass either bound is dropped, and with 20% or less
+  of either left a DEBUG or INFO line is dropped so WARNING and above still fit.
+  On a full queue WARNING and above wait up to 10 ms for room. A line from the
+  ``security`` target or bound with ``audit=True`` is never dropped.
+  ``log_lines_dropped_total{level}`` counts drops, and a WARN line written
+  straight to the stream reports them at most every 10 s and at exit.
+  ``log_write_errors_total`` counts writes the stream failed.
+- A line longer than ``max_line_bytes`` is cut, because containerd and Docker
+  split a longer line into partial lines.
+- On a pipe, which every container's stderr is, each write stays within
+  PIPE_BUF bytes and splits only between lines. POSIX keeps a write that size
+  whole against other processes writing the pipe, so a line up to PIPE_BUF is
+  never torn by another worker. A longer line is one write of its own and can
+  still interleave.
+- At ``logger.remove()``, interpreter exit or a forked multiprocessing child's
+  exit the writer drains the queue, giving a stopped stderr 2 s.
+  ``logger.complete()`` does not wait for it, and :func:`flush` does.
+
+loguru's own ``enqueue`` queue has no bound and flushes after every record,
+and the stdlib ``MemoryHandler`` has no writer thread, so this is written here.
+"""
+
+import contextlib
+import io
+import multiprocessing.util
+import os
+import select
+import stat
+import threading
+import time
+import weakref
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+_WARNING_LEVEL = 30
+_HEADROOM = 0.2
+_EXIT_WAIT_SECONDS = 2.0
+_FULL_QUEUE_WAIT_SECONDS = 0.01
+_REPORT_EVERY_SECONDS = 10.0
+_OFF_WORDS = frozenset({"false", "0", "no", "off"})
+
+
+@dataclass(frozen=True, slots=True)
+class WriterConfig:
+    """The writer's keys, read from ``logging`` (``logger`` reads the same).
+
+    Attributes:
+        buffered: ``buffer.enabled``. Off, each line is its own write, and the
+            queue and drop rules stay.
+        max_records: ``buffer.max_records``, lines in one write.
+        max_bytes: ``buffer.max_bytes``, bytes in one write.
+        queue_max_lines: Lines the queue holds.
+        queue_max_bytes: Bytes the queue holds.
+        max_line_bytes: Longest line written. A longer one is cut.
+    """
+
+    buffered: bool = True
+    max_records: int = 128
+    max_bytes: int = 65_536
+    queue_max_lines: int = 16_384
+    queue_max_bytes: int = 8 * 1024 * 1024
+    max_line_bytes: int = 16_000
+
+    @classmethod
+    def from_mapping(cls, section: Mapping[str, Any] | None) -> WriterConfig:
+        """Build from the logging section, keeping the default for a missing or unusable value."""
+        section = section or {}
+        buffer = section.get("buffer") or {}
+        default = cls()
+        enabled = buffer.get("enabled", True)
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() not in _OFF_WORDS
+        return cls(
+            buffered=bool(enabled),
+            max_records=_positive(buffer.get("max_records"), default.max_records),
+            max_bytes=_positive(buffer.get("max_bytes"), default.max_bytes),
+            queue_max_lines=_positive(section.get("queue_max_lines"), default.queue_max_lines),
+            queue_max_bytes=_positive(section.get("queue_max_bytes"), default.queue_max_bytes),
+            max_line_bytes=_positive(section.get("max_line_bytes"), default.max_line_bytes),
+        )
+
+
+def _positive(value: Any, default: int) -> int:
+    try:
+        number = int(value)
+    except TypeError, ValueError:
+        return default
+    return number if number > 0 else default
+
+
+def utf8_length(text: str) -> int:
+    """Return the bytes ``text`` takes on the stream."""
+    return len(text.encode("utf-8", "surrogateescape"))
+
+
+def cut_line(line: str, limit: int) -> str:
+    """Cut a rendered text line to ``limit`` bytes, keeping its newline."""
+    body = line.removesuffix("\n").encode("utf-8", "surrogateescape")
+    if len(body) < limit:
+        return line
+    return body[: limit - 1].decode("utf-8", "ignore") + "\n"
+
+
+type Render = Callable[[Any, int], str]
+type Report = Callable[[Mapping[str, int]], str]
+
+_writers: weakref.WeakSet[LogWriter] = weakref.WeakSet()
+
+
+class LogWriter:
+    """loguru sink writing ``render(message, max_line_bytes)`` lines to ``stream``.
+
+    ``threaded`` False writes each line in the caller, for ``LOG_ENQUEUE=0``.
+    ``report`` renders the dropped-lines line from per-level counts. There is
+    no ``flush`` method, because loguru calls one after every record.
+    """
+
+    def __init__(
+        self,
+        stream,
+        config: WriterConfig,
+        render: Render,
+        report: Report,
+        *,
+        threaded: bool = True,
+        dropped_counter: Any = None,
+        write_error_counter: Any = None,
+    ) -> None:
+        self._stream = stream
+        self._config = config
+        self._render = render
+        self._report = report
+        self._threaded = threaded
+        self._dropped_counter = dropped_counter
+        self._write_error_counter = write_error_counter
+        self._write_limit = _pipe_limit(stream)
+        self._condition = threading.Condition()
+        self._queue: deque[tuple[str, int, str]] = deque()
+        self._queued_bytes = 0
+        self._dropped: dict[str, int] = {}
+        self._reported_at = 0.0
+        self._stopping = False
+        self._writing = False
+        self._thread: threading.Thread | None = None
+        if threaded:
+            self._start()
+            _writers.add(self)
+            multiprocessing.util.register_after_fork(self, LogWriter._drain_at_child_exit)
+
+    def write(self, message) -> None:
+        """Queue the record's line, or write it here when the writer is not threaded."""
+        record = message.record
+        line = self._render(message, self._config.max_line_bytes)
+        size = utf8_length(line)
+        level = record["level"].name
+        if not self._threaded:
+            self._stream.write(line)
+            self._stream.flush()
+            return
+        kept = record["name"] == "security" or record["extra"].get("audit") is True
+        level_no = record["level"].no
+        with self._condition:
+            admitted = kept or self._admits(level_no, size)
+            if not admitted and level_no >= _WARNING_LEVEL:
+                self._condition.wait(_FULL_QUEUE_WAIT_SECONDS)
+                admitted = self._admits(level_no, size)
+            if admitted:
+                self._queue.append((line, size, level))
+                self._queued_bytes += size
+                self._condition.notify_all()
+            else:
+                self._dropped[level] = self._dropped.get(level, 0) + 1
+                _increment(self._dropped_counter, level=level)
+
+    def stop(self) -> None:
+        """Drain the queue, giving a stopped stream ``_EXIT_WAIT_SECONDS``, then end the thread."""
+        if self._thread is None:
+            return
+        with self._condition:
+            self._stopping = True
+            self._condition.notify()
+        self._thread.join(_EXIT_WAIT_SECONDS)
+
+    def drain(self, timeout: float) -> bool:
+        """Wait until every queued line is written. Return False if ``timeout`` seconds pass first."""
+        if self._thread is None:
+            return True
+        with self._condition:
+            return self._condition.wait_for(lambda: not self._queue and not self._writing, timeout)
+
+    def _admits(self, level_no: int, size: int) -> bool:
+        lines_after = self._config.queue_max_lines - len(self._queue) - 1
+        bytes_after = self._config.queue_max_bytes - self._queued_bytes - size
+        if lines_after < 0 or bytes_after < 0:
+            return False
+        if level_no >= _WARNING_LEVEL:
+            return True
+        return (
+            lines_after >= self._config.queue_max_lines * _HEADROOM
+            and bytes_after >= self._config.queue_max_bytes * _HEADROOM
+        )
+
+    @staticmethod
+    def _drain_at_child_exit(writer: LogWriter) -> None:
+        # A multiprocessing child leaves through os._exit, skipping atexit, after its finalizers run.
+        multiprocessing.util.Finalize(writer, writer.drain, args=(_EXIT_WAIT_SECONDS,), exitpriority=0)
+
+    def _start(self) -> None:
+        self._thread = threading.Thread(target=self._run, name="scalo-log-writer", daemon=True)
+        self._thread.start()
+
+    def _restart_after_fork(self) -> None:
+        # The parent's thread is gone in the child, and the parent writes what it queued.
+        self._condition = threading.Condition()
+        self._queue.clear()
+        self._queued_bytes = 0
+        self._dropped = {}
+        self._stopping = False
+        self._writing = False
+        self._start()
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                while not self._queue and not self._stopping:
+                    self._condition.wait()
+                if not self._queue:
+                    lines = self._take_report(final=True)
+                    if lines:
+                        self._send(lines)
+                    return
+                lines = self._take_buffer()
+                lines.extend(self._take_report(final=False))
+                self._writing = True
+                self._condition.notify_all()
+            self._send(lines)
+            with self._condition:
+                self._writing = False
+                self._condition.notify_all()
+
+    def _take_buffer(self) -> list[tuple[str, int]]:
+        limit = self._config.max_records if self._config.buffered else 1
+        taken: list[tuple[str, int]] = []
+        size = 0
+        while self._queue and len(taken) < limit:
+            line, length, _level = self._queue[0]
+            if taken and size + length > self._config.max_bytes:
+                break
+            self._queue.popleft()
+            self._queued_bytes -= length
+            taken.append((line, length))
+            size += length
+        return taken
+
+    def _take_report(self, *, final: bool) -> list[tuple[str, int]]:
+        now = time.monotonic()
+        if not self._dropped or (not final and now - self._reported_at < _REPORT_EVERY_SECONDS):
+            return []
+        line = self._report(dict(self._dropped))
+        self._dropped.clear()
+        self._reported_at = now
+        return [(line, utf8_length(line))]
+
+    def _send(self, lines: list[tuple[str, int]]) -> None:
+        # A failed write loses its lines and is counted. Any exception would end this thread and every console line after it.
+        try:
+            for chunk in _chunks(lines, self._write_limit):
+                self._stream.write(chunk)
+                self._stream.flush()
+        except Exception:
+            _increment(self._write_error_counter)
+
+
+def _increment(counter: Any, **labels: str) -> None:
+    """Add 1 to ``counter``, which may be None. A metrics backend fault never stops logging."""
+    if counter is None:
+        return
+    with contextlib.suppress(Exception):
+        (counter.labels(**labels) if labels else counter).inc()
+
+
+def flush(timeout: float = _EXIT_WAIT_SECONDS) -> bool:
+    """Wait until every console writer has written what it holds.
+
+    ``logger.complete()`` waits on loguru's queue, which these writers do not
+    use. Returns False when ``timeout`` seconds pass with lines still held.
+    """
+    deadline = time.monotonic() + timeout
+    return all(writer.drain(max(deadline - time.monotonic(), 0)) for writer in list(_writers))
+
+
+def _pipe_limit(stream) -> int | None:
+    """Return PIPE_BUF when ``stream`` is a pipe, else None."""
+    try:
+        mode = os.fstat(stream.fileno()).st_mode
+    except AttributeError, OSError, ValueError, io.UnsupportedOperation:
+        return None
+    return getattr(select, "PIPE_BUF", 512) if stat.S_ISFIFO(mode) else None
+
+
+def _chunks(lines: list[tuple[str, int]], limit: int | None) -> Iterator[str]:
+    """Join ``lines`` into writes of at most ``limit`` bytes, splitting only between lines."""
+    if limit is None:
+        yield "".join(line for line, _length in lines)
+        return
+    chunk: list[str] = []
+    size = 0
+    for line, length in lines:
+        if chunk and size + length > limit:
+            yield "".join(chunk)
+            chunk, size = [], 0
+        chunk.append(line)
+        size += length
+    if chunk:
+        yield "".join(chunk)
+
+
+def _restart_writers() -> None:
+    for writer in list(_writers):
+        writer._restart_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_restart_writers)

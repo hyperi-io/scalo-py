@@ -37,13 +37,14 @@ import sys
 import traceback
 from collections.abc import Callable, Generator, Mapping
 from contextvars import ContextVar
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from scalo._env_compat import control_flag, control_var
 from scalo._loguru import logger as _logger
 from scalo._text import control_escapes
+from scalo.logger.buffer import LogWriter, WriterConfig, cut_line, flush, utf8_length
 from scalo.logger.filters import (
     RateLimitFilter,
     ThrottleConfig,
@@ -362,7 +363,7 @@ def _tracing_level(number: int) -> str:
     return "ERROR"
 
 
-def _json_line(record, root: Mapping[str, str]) -> str:
+def _json_line(record, root: Mapping[str, str], over: int = 0) -> str:
     """Render one record as scalo-rs's JSON log line, followed by a newline.
 
     Keys, in order: ``timestamp``, ``level`` (tracing's names), ``fields`` (the
@@ -370,6 +371,9 @@ def _json_line(record, root: Mapping[str, str]) -> str:
     logged), ``target``, ``filename``, ``line_number``, ``span`` and ``spans``
     inside a :func:`span`, then ``root``: ``service``, ``version`` and the pod keys.
     tests/fixtures/json_log_line_parity.json pins it against scalo-rs.
+
+    ``over`` bytes are cut from the message, then the traceback, and
+    ``fields.truncated`` is set.
     """
     extra = record["extra"]
     message = getattr(extra, "message", None)
@@ -378,6 +382,14 @@ def _json_line(record, root: Mapping[str, str]) -> str:
     exception_text = getattr(extra, "exception_text", "")
     if exception_text:
         fields["exception"] = exception_text
+    if over > 0:
+        for key in ("message", "exception"):
+            text = str(fields.get(key, "")).encode("utf-8", "surrogateescape")
+            if key in fields and over > 0:
+                kept = max(len(text) - over, 0)
+                over -= len(text) - kept
+                fields[key] = text[:kept].decode("utf-8", "ignore")
+        fields["truncated"] = True
     entry: dict[str, Any] = {
         "timestamp": _utc_rfc3339(record["time"]),
         "level": _tracing_level(record["level"].no),
@@ -468,24 +480,78 @@ def _fixed_format(template: str) -> Callable[[Mapping[str, object]], str]:
     return format_record
 
 
-class _JsonSink:
-    """Stream sink writing one :func:`_json_line` per record.
+def _bounded_json_line(record, root: Mapping[str, str], limit: int) -> str:
+    """Return :func:`_json_line` cut to ``limit`` bytes where the message and traceback allow.
+
+    Escaping makes the cut inexact, so it is retried a few times. A line whose
+    other fields alone pass ``limit`` is written over it.
+    """
+    line = _json_line(record, root)
+    over = utf8_length(line) - limit
+    for _attempt in range(4):
+        if over <= 0:
+            break
+        line = _json_line(record, root, over=over)
+        over += utf8_length(line) - limit
+    return line
+
+
+def _json_writer(stream, root: Mapping[str, str], config: WriterConfig, **kwargs: Any) -> LogWriter:
+    """Return a :class:`LogWriter` for scalo-rs's JSON lines.
 
     The filter has already formatted and scrubbed the traceback onto the
     record's fields, so the handler's own format text is empty and unused.
     """
+    root = dict(root)
 
-    def __init__(self, stream, root: Mapping[str, str]) -> None:
-        self._stream = stream
-        self._root = dict(root)
+    def report(dropped: Mapping[str, int]) -> str:
+        entry = {
+            "timestamp": _utc_rfc3339(datetime.now(UTC)),
+            "level": "WARN",
+            "fields": {"message": "log lines dropped", "dropped": dict(dropped)},
+            "target": "scalo.logger",
+        }
+        entry.update(root)
+        return json.dumps(entry, separators=(",", ":")) + "\n"
 
-    def write(self, message) -> None:
-        """Write the record carried by ``message`` as one JSON line."""
-        self._stream.write(_json_line(message.record, self._root))
+    return LogWriter(
+        stream,
+        config,
+        render=lambda message, limit: _bounded_json_line(message.record, root, limit),
+        report=report,
+        **kwargs,
+    )
 
-    def flush(self) -> None:
-        """Flush the underlying stream."""
-        self._stream.flush()
+
+def _writer_counters(metrics) -> dict[str, Any]:
+    """Return the writer's ``log_lines_dropped_total`` and ``log_write_errors_total`` handles, or None each."""
+    if metrics is None:
+        return {"dropped_counter": None, "write_error_counter": None}
+    try:
+        return {
+            "dropped_counter": metrics.counter(
+                "log_lines_dropped_total", "Log lines dropped on a full log queue", labels=["level"]
+            ),
+            "write_error_counter": metrics.counter("log_write_errors_total", "Log writes the stream failed"),
+        }
+    except Exception:  # A metrics backend fault never stops logging.
+        return {"dropped_counter": None, "write_error_counter": None}
+
+
+def _text_writer(stream, config: WriterConfig, **kwargs: Any) -> LogWriter:
+    """Return a :class:`LogWriter` for the loguru-formatted text lines."""
+
+    def report(dropped: Mapping[str, int]) -> str:
+        counts = ", ".join(f"{level}={count}" for level, count in dropped.items())
+        return f"{datetime.now(UTC).isoformat()} | WARNING  | scalo.logger - log lines dropped: {counts}\n"
+
+    return LogWriter(
+        stream,
+        config,
+        render=lambda message, limit: cut_line(str(message), limit),
+        report=report,
+        **kwargs,
+    )
 
 
 def _add_emoji_to_record(
@@ -1071,6 +1137,9 @@ def setup(
     # with <PREFIX>_LOG_ENQUEUE=0 for sync semantics (audit logging, unit tests
     # that assert on captured output, etc.).
     enqueue = control_var("LOG_ENQUEUE", default="1") != "0"
+    # The console sinks queue on their LogWriter, which bounds what loguru's queue would not.
+    writer_config = WriterConfig.from_mapping(config)
+    writer_options = {"threaded": enqueue, **_writer_counters(metrics)}
 
     # Parameter, then auto-detect: get_logging_config() does not pass ci_mode.
     if ci_mode is None:
@@ -1130,14 +1199,14 @@ def setup(
             root = {"service": service_name, "version": service_version}
             root = {key: value for key, value in root.items() if value is not None} | _pod_fields()
             logger.add(
-                _JsonSink(sys.stderr, root),
+                _json_writer(sys.stderr, root, writer_config, **writer_options),
                 level=resolved_level,
                 format=_fixed_format(""),
                 colorize=False,
                 # loguru still renders its own traceback, which no scalo sink
                 # writes; diagnose would add a repr of every local to that work.
                 diagnose=False,
-                enqueue=enqueue,
+                enqueue=False,
                 filter=_add_emoji_to_record(
                     False,
                     convert_to_text=True,
@@ -1172,12 +1241,12 @@ def setup(
             # Other CI (GitLab, Jenkins, etc.): Simple format without colors
             console_format = _get_log_format(is_file=False, ci_mode=True)
             logger.add(
-                sys.stderr,
+                _text_writer(sys.stderr, writer_config, **writer_options),
                 level=resolved_level,
                 format=console_format,
                 colorize=False,
                 diagnose=False,  # see note above: diagnose values bypass scrub
-                enqueue=enqueue,
+                enqueue=False,
                 filter=_add_emoji_to_record(
                     False,  # No emojis in CI
                     convert_to_text=True,
@@ -1192,12 +1261,12 @@ def setup(
             # Human-readable console: colour per use_color, optional emojis.
             console_format = _get_log_format(is_file=False, color_scheme=color_scheme)
             logger.add(
-                sys.stderr,
+                _text_writer(sys.stderr, writer_config, **writer_options),
                 level=resolved_level,
                 format=console_format,
                 colorize=use_color,
                 diagnose=False,  # see note above: diagnose values bypass scrub
-                enqueue=enqueue,
+                enqueue=False,
                 filter=_add_emoji_to_record(
                     use_emojis,
                     allow_all=allow_all_emojis,
@@ -1326,6 +1395,7 @@ __all__ = [
     "debug",
     "emojis_to_text",
     "error",
+    "flush",
     "info",
     "log",
     "logger",

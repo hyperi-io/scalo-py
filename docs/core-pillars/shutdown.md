@@ -116,16 +116,18 @@ The OTel metrics backend builds its `MeterProvider` with the SDK's exit hook tur
 
 Span export registers a second `atexit` hook when `logger.setup()` turns it on. It flushes buffered spans and stops the tracer provider, bounded at 2 seconds for both, and drops what is still queued at the bound. See [tracing.md](tracing.md#bounded-so-a-missing-collector-costs-telemetry-and-nothing-else).
 
-scalo's sinks are enqueued by default (`enqueue=True`, written on a background thread). Flush them as the last drain step:
+scalo's console lines are queued and written on a background thread by default. Remove the sinks as the last drain step, which writes what is queued:
 
 ```python
 async def drain():
     # ... other drain steps ...
-    logger.complete()         # flush any pending records
-    logger.remove()           # stop sinks
+    logger.complete()         # loguru's own queue (file and GitHub Actions sinks)
+    logger.remove()           # writes the console queue, then stops the sinks
 ```
 
-Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) for synchronous sinks if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging.md](logging.md#throttling-and-the-record-path).
+`scalo.logger.flush()` writes the console queue without stopping the sinks.
+
+Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) to write console lines in the calling thread if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging.md](logging.md#buffered-log-writes).
 
 ## The grace period budget
 
