@@ -14,11 +14,13 @@ from pathlib import Path
 import pytest
 
 from scalo.config import get_config
-from scalo.config.env_layer import EnvLayer
+from scalo.config.env_layer import EnvLayer, warn_no_prefix
 
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "contract-parity" / "deployment-contract.json"
 # scalo-rs's table of env text to the value the cascade holds.
 _TYPING = json.loads((Path(__file__).parents[1] / "fixtures" / "env_typing_parity.json").read_text("utf-8"))
+# Which env vars reach the cascade, shared with scalo-rs.
+_LAYER = json.loads((Path(__file__).parents[1] / "fixtures" / "env_layer_parity.json").read_text("utf-8"))
 
 
 @pytest.fixture
@@ -35,18 +37,39 @@ def _config(settings_file, **kwargs):
 @pytest.mark.parametrize(
     ("env", "key", "expected"),
     [
-        pytest.param({"P_DATABASE__HOST": "db"}, "database.host", "db", id="single-underscore-after-prefix"),
-        pytest.param({"P__DATABASE__HOST": "db"}, "database.host", "db", id="double-underscore-after-prefix"),
         pytest.param({"P_DATABASE__PORT": "6543"}, "database.port", 6543, id="parsed-number"),
         pytest.param({"P_STACK": "2.2"}, "stack", 2.2, id="numeric-looking-parses-by-default"),
-        pytest.param({"P_STACK": ""}, "stack", "", id="empty-overrides-by-default"),
-        pytest.param({"Q_STACK": "x"}, "stack", "from-file", id="other-prefix-ignored"),
     ],
 )
 def test_prefix_rule(monkeypatch, settings_file, env, key, expected):
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     assert _config(settings_file, env_prefix="P").get(key) == expected
+
+
+@pytest.mark.parametrize("case", _LAYER["cases"], ids=lambda case: case["name"])
+def test_env_reaches_the_config_as_scalo_rs_reads_it(monkeypatch, settings_file, case):
+    monkeypatch.setattr("scalo.config.config.ENV_PREFIX", "")
+    for name, value in case["env"].items():
+        monkeypatch.setenv(name, value)
+    assert _config(settings_file, env_prefix=case["env_prefix"]).get("database.host") == case["value"]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "warns"),
+    [
+        pytest.param({}, True, id="no-prefix"),
+        pytest.param({"env_map": {"MYAPP_HOST": "database.host"}}, False, id="no-prefix-with-map"),
+        pytest.param({"env_prefix": "P"}, False, id="prefix"),
+    ],
+)
+def test_no_prefix_warns_once(monkeypatch, caplog, settings_file, kwargs, warns):
+    monkeypatch.setattr("scalo.config.config.ENV_PREFIX", "")
+    warn_no_prefix.cache_clear()
+    _config(settings_file, **kwargs)
+    _config(settings_file, **kwargs)
+    found = [record for record in caplog.records if "env_prefix is empty" in record.getMessage()]
+    assert len(found) == (1 if warns else 0)
 
 
 # scalo-rs keeps text nested past 128 levels as text, and parses 128.
@@ -120,9 +143,9 @@ def test_the_contract_fixture_secret_env_var_lands_at_its_key(monkeypatch, setti
         ),
         pytest.param({"env_raw": True}, {"P_DATABASE__PORT": "6543"}, "database.port", "6543", id="raw-prefixed"),
         pytest.param({"env_raw": True}, {"P_STACK": "true"}, "stack", "true", id="raw-keeps-bool-text"),
-        pytest.param({"env_empty_as_unset": True}, {"P_STACK": ""}, "stack", "from-file", id="empty-as-unset"),
+        pytest.param({"env_empty_as_unset": False}, {"P_STACK": ""}, "stack", "", id="empty-overrides-when-asked"),
         pytest.param(
-            {"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}, "env_empty_as_unset": True},
+            {"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}},
             {"MYAPP_HUNTS_DIR": ""},
             "hunts.hunt_dir",
             "/file",
@@ -208,8 +231,10 @@ def test_refuses_an_empty_map_name():
         pytest.param(EnvLayer(prefix="P"), {"P_": "x"}, {}, id="prefix-alone-is-no-key"),
         pytest.param(EnvLayer(prefix="P"), {"P__": "x"}, {}, id="prefix-and-separator-alone"),
         pytest.param(EnvLayer(prefix="P"), {"PX_A": "x"}, {}, id="prefix-must-end-at-underscore"),
-        pytest.param(EnvLayer(), {"A__B": "x"}, {"A__B": "x"}, id="bare-reads-everything"),
-        pytest.param(EnvLayer(env_map={"A": "x.y"}), {"A": "1", "B": "2"}, {"X__Y": "1", "B": "2"}, id="bare-with-map"),
+        pytest.param(EnvLayer(), {"A__B": "x"}, {}, id="no-prefix-reads-nothing"),
+        pytest.param(EnvLayer(env_map={"A": "x.y"}), {"A": "1", "B": "2"}, {"X__Y": "1"}, id="no-prefix-reads-the-map"),
+        pytest.param(EnvLayer(prefix="P"), {"P_A": "", "P_B": "x"}, {"B": "x"}, id="empty-is-unset"),
+        pytest.param(EnvLayer(prefix="P", empty_as_unset=False), {"P_A": ""}, {"A": ""}, id="empty-kept-when-asked"),
     ],
 )
 def test_items(layer, environ, expected):

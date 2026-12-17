@@ -11,14 +11,17 @@
 ``<PREFIX>_SECTION__KEY`` and ``<PREFIX>__SECTION__KEY`` both land at
 ``section.key``. An env map names any other variable and the dotted key it
 sets, so an app with established env names reaches the cascade without renaming
-them. A value is typed as scalo-rs types it (:mod:`scalo.config.env_value`), one
+them. With no prefix only the env map is read, as scalo-rs reads no env var then.
+A value is typed as scalo-rs types it (:mod:`scalo.config.env_value`), one
 starting ``@`` goes to Dynaconf's markers, a raw layer keeps the text, and an
-empty value can count as unset. A value merges into the layers beneath as a settings file does: into a
-mapping key by key, and over anything else, a list included, by replacing it.
+empty value counts as unset unless the layer says otherwise. A value merges into
+the layers beneath as a settings file does: into a mapping key by key, and over
+anything else, a list included, by replacing it.
 """
 
 import functools
 import hashlib
+import logging
 import os
 import sys
 import types
@@ -35,22 +38,30 @@ from scalo._env_compat import is_utf8
 from scalo.config.env_value import env_value
 from scalo.config.file_layer import note_key, overlay, warn_fold
 
+_log = logging.getLogger(__name__)
+
+
+@functools.cache
+def warn_no_prefix() -> None:
+    """Warn once per process, in scalo-rs's words, that a config reads no env var."""
+    _log.warning("env_prefix is empty, so no environment variable reaches the config -- set it to the app's name")
+
 
 @dataclass(frozen=True, slots=True)
 class EnvLayer:
     """How get_config reads env vars.
 
     Attributes:
-        prefix: Env var prefix, upper-cased. Empty reads every env var as a key.
+        prefix: Env var prefix, upper-cased. Empty reads only the ``env_map`` names, as scalo-rs reads none.
         env_map: Env var name to dotted config key, read whatever the prefix.
         raw: Keep every value as the string the env holds.
-        empty_as_unset: Skip a variable set to the empty string.
+        empty_as_unset: Skip a variable set to the empty string, as scalo-rs does.
     """
 
     prefix: str = ""
     env_map: Mapping[str, str] = field(default_factory=dict)
     raw: bool = False
-    empty_as_unset: bool = False
+    empty_as_unset: bool = True
 
     def __post_init__(self) -> None:
         keys: dict[str, str] = {}
@@ -75,10 +86,6 @@ class EnvLayer:
                 key = key.removeprefix("_")
                 if key and is_utf8(name, value):
                     data[key] = value
-        else:
-            data.update(
-                (name, value) for name, value in environ.items() if name not in self.env_map and is_utf8(name, value)
-            )
         for name, dotted in self.env_map.items():
             if name in environ and is_utf8(name, environ[name]):
                 data[dotted.upper().replace(".", "__")] = environ[name]
