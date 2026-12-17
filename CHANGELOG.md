@@ -3,6 +3,18 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.29](https://github.com/hyperi-io/scalo-py/compare/v2.32.28...v2.32.29) (2026-12-17)
+
+### Bug Fixes
+
+* **config:** find URL user info with grippo ([85e57fc](https://github.com/hyperi-io/scalo-py/commit/85e57fc108aab87c19891b2f2a83679f3ab588e3))
+* **logger:** buffer console log writes behind a bounded queue ([ed7f96a](https://github.com/hyperi-io/scalo-py/commit/ed7f96abe132c731cde4944f8bf018aa8c38b81b))
+* **logger:** pass PII regions to grippo and count dropped fields ([ddf4864](https://github.com/hyperi-io/scalo-py/commit/ddf4864bdbb78ced17fd0a192827afd1c2042bc0))
+* **logger:** run every scrub as a grippo policy ([c8a6058](https://github.com/hyperi-io/scalo-py/commit/c8a6058a5553b9a4ef3ed82b47ebbefa36011e65))
+* **metrics:** shut each OTel metric reader down once at exit ([907ded6](https://github.com/hyperi-io/scalo-py/commit/907ded6ad7fdab08b6176ffadf774052976f213b))
+* **otel:** send nothing from an exporter after its shutdown ([55f3ff3](https://github.com/hyperi-io/scalo-py/commit/55f3ff3633ea9438549eb8e6129d870c2a5a0b5d))
+* **rules:** group when rows by target ([65e1129](https://github.com/hyperi-io/scalo-py/commit/65e11299f83f62735db9f9d46345ed2ed5a90ff6))
+
 ## [2.32.28](https://github.com/hyperi-io/scalo-py/compare/v2.32.27...v2.32.28) (2026-12-12)
 
 ### Bug Fixes
