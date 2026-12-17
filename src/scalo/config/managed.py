@@ -11,7 +11,6 @@ import hashlib
 import logging
 import os
 import plistlib
-import re
 import stat
 import sys
 import types
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from xml.parsers.expat import ExpatError
 
+import grippo
 from dynaconf.loaders.base import SourceMetadata
 from dynaconf.utils.parse_conf import boolean_fix, parse_conf_data
 
@@ -233,16 +233,9 @@ def _secret_hint(key: str, value: Any) -> str | None:
         return f"use the key's file-path form, such as {leaf}_file"
     if parent == "headers" or (parent == "auth" and leaf == "key"):
         return "set it in a config file or the environment"
-    if isinstance(value, str) and _has_userinfo(value):
+    if isinstance(value, str) and grippo.url_userinfos(value):
         return "the URL has a user name or password: set it in a config file or the environment"
     return None
-
-
-def _has_userinfo(text: str) -> bool:
-    """Return True when ``text`` is a URL with user info, ``scheme://user:password@host``."""
-    _, separator, rest = text.partition("://")
-    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
-    return bool(separator) and "@" in authority
 
 
 def _read(source: ManagedSource) -> tuple[str, dict[str, Any]] | None:
