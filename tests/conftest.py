@@ -91,6 +91,28 @@ def _restore_otel_meter_provider():
 
 
 @pytest.fixture(autouse=True)
+def _stop_metric_export(monkeypatch):
+    """Stop the metric readers of every OpenTelemetry backend a test built.
+
+    An OTLP reader's thread exports to localhost:4317 every interval, and the export
+    error lands in whichever later test's stream the logger then writes to.
+    """
+    from scalo.metrics.opentelemetry_backend import OpenTelemetryBackend
+
+    backends = []
+    original_init = OpenTelemetryBackend.__init__
+
+    def recording_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        backends.append(self)
+
+    monkeypatch.setattr(OpenTelemetryBackend, "__init__", recording_init)
+    yield
+    for backend in backends:
+        backend.stop_auto_update()
+
+
+@pytest.fixture(autouse=True)
 def _stop_span_export():
     """Stop the tracer provider a test built, by ``logger.setup()``'s default among others.
 
