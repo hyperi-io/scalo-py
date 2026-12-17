@@ -269,3 +269,20 @@ class TestGatedSpanExporter:
         inner = _Recorder()
         GatedSpanExporter(inner, 5).shutdown()
         assert inner.shut_down, "a wrapper that swallows shutdown leaks the exporter thread"
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "batch"),
+    [(GatedMetricExporter, _empty_batch), (GatedSpanExporter, list)],
+    ids=["metric", "span"],
+)
+def test_a_shut_down_exporter_sends_nothing(wrapper, batch):
+    """A forked child restarts a shut-down reader's thread, and its last export must not reach the inner exporter."""
+    inner = _FlakyExporter([])
+    gated = wrapper(inner, 60)
+    gated.shutdown()
+
+    gated.export(batch())
+
+    assert inner.calls == 0
+    assert gated.gate.consecutive_failures == 0

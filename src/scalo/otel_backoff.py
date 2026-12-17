@@ -255,6 +255,7 @@ class GatedMetricExporter:
     def __init__(self, inner: Any, base_seconds: float) -> None:
         self._inner = inner
         self._gate = BackoffGate(base_seconds)
+        self._shut_down = False
         self._preferred_temporality = getattr(inner, "_preferred_temporality", None)
         self._preferred_aggregation = getattr(inner, "_preferred_aggregation", None)
 
@@ -267,7 +268,8 @@ class GatedMetricExporter:
         """Export through the inner exporter unless the gate is backing off, and report success either way."""
         from opentelemetry.sdk.metrics.export import MetricExportResult
 
-        if self._gate.should_skip():
+        # A forked child restarts a shut-down reader's thread, which exports once more.
+        if self._shut_down or self._gate.should_skip():
             return MetricExportResult.SUCCESS
         try:
             result = self._inner.export(metrics_data, timeout_millis=timeout_millis, **kwargs)
@@ -298,6 +300,7 @@ class GatedMetricExporter:
         remaining = kwargs.pop("timeout", None)
         if remaining is not None:
             timeout_millis = min(timeout_millis, float(remaining))
+        self._shut_down = True
         self._inner.shutdown(timeout_millis=max(timeout_millis, 0), **kwargs)
 
 
@@ -307,6 +310,7 @@ class GatedSpanExporter:
     def __init__(self, inner: Any, base_seconds: float) -> None:
         self._inner = inner
         self._gate = BackoffGate(base_seconds)
+        self._shut_down = False
 
     @property
     def gate(self) -> BackoffGate:
@@ -317,7 +321,7 @@ class GatedSpanExporter:
         """Export through the inner exporter unless the gate is backing off, and report success either way."""
         from opentelemetry.sdk.trace.export import SpanExportResult
 
-        if self._gate.should_skip():
+        if self._shut_down or self._gate.should_skip():
             return SpanExportResult.SUCCESS
         try:
             result = self._inner.export(spans)
@@ -341,6 +345,7 @@ class GatedSpanExporter:
         # argspec and only forwards its remaining budget to an exporter that
         # names it. The base SpanExporter.shutdown() takes none, so a signature
         # copied from the ABC silently drops the bound.
+        self._shut_down = True
         try:
             self._inner.shutdown(timeout_millis=timeout_millis)
         except TypeError:
