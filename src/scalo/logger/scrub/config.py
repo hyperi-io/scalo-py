@@ -81,6 +81,8 @@ class PiiConfig:
     Args:
         enabled: master toggle for the layer.
         validators: per-validator toggles (see :class:`PiiValidatorsConfig`).
+        regions: region codes from ``grippo.PII_REGIONS`` whose PII checks
+            grippo adds. None by default.
         token_efficiency: NOT IMPLEMENTED. Reserved for a repeated-match
             result cache. Nothing reads this field, so setting it True has no
             effect.
@@ -92,6 +94,7 @@ class PiiConfig:
     enabled: bool = True
     validators: PiiValidatorsConfig = field(default_factory=PiiValidatorsConfig)
     token_efficiency: bool = False
+    regions: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)

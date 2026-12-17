@@ -21,6 +21,11 @@ Plus a label-set emitted once per scrubber build:
 
 - ``log_scrub_pattern_version`` -- labels ``source``/``version``
 
+And one scalo-py alone has, because only its record fields have a scrub budget:
+
+- ``log_scrub_dropped_total`` -- counter, label ``kind``: a placeholder grippo
+  left in a record's fields, such as ``max_strings`` for a container past the budget
+
 The scrubber takes a :class:`ScrubMetrics` instance (or its no-op
 default). This keeps it decoupled from any specific metrics-manager
 implementation: tests pass ``ScrubMetrics()`` (no-op) and production
@@ -78,6 +83,7 @@ class ScrubMetrics:
         self._skipped: _MetricHandle | None = None
         self._duration: _MetricHandle | None = None
         self._pattern_version: _MetricHandle | None = None
+        self._dropped: _MetricHandle | None = None
 
         # Cardinality cap for the `type` label. Tracked per instance --
         # tests that build fresh scrubbers get fresh caps. The seen set
@@ -166,6 +172,11 @@ class ScrubMetrics:
                 "Pattern-set version installed in this scrubber",
                 labels=["source", "version"],
             )
+            self._dropped = backend.counter(
+                "log_scrub_dropped_total",
+                "Placeholders a scrub left in a record's fields, by kind",
+                labels=["kind"],
+            )
         except Exception:
             # Defensive: a half-built ScrubMetrics still emits no-ops
             # because each .inc_* method checks for None handles.
@@ -175,6 +186,7 @@ class ScrubMetrics:
             self._skipped = None
             self._duration = None
             self._pattern_version = None
+            self._dropped = None
 
     def inc_match(self, layer: str, type_: str, n: int = 1) -> None:
         """Increment ``log_scrub_matches_total`` once per detected candidate."""
@@ -200,6 +212,15 @@ class ScrubMetrics:
             return
         try:
             self._errors.labels(layer=layer, error_type=error_type).inc()
+        except Exception:
+            pass
+
+    def inc_dropped(self, kind: str, n: int = 1) -> None:
+        """Increment ``log_scrub_dropped_total`` by the placeholders of one kind a scrub left."""
+        if self._dropped is None:
+            return
+        try:
+            self._dropped.labels(kind=kind).inc(n)
         except Exception:
             pass
 

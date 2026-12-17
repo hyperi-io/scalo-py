@@ -238,6 +238,7 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
             enabled=_bool(sub.get("enabled"), True),
             validators=_validators(sub.get("validators")),
             token_efficiency=_bool(sub.get("token_efficiency"), False),
+            regions=tuple(_list_str(sub.get("regions"), [])),
         )
 
     def _log_levels(sub: dict | None) -> LogLevelsConfig:

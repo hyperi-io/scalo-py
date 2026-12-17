@@ -15,7 +15,7 @@ The scrubber is [grippo](https://github.com/hyperi-io/grippo-rs), a Rust library
 | L1 secrets | `secrets` | AWS keys, GitHub tokens, JWTs, private keys, third-party API keys, by gitleaks' own rule set |
 | L2 credential pairs | `fields` | `password=...`, `"token":"..."`, `CARGO_REGISTRY_TOKEN=...`, `token = "..."`, bearer tokens, URL passwords, signed URL parameters, refused header values |
 | L2 credential fields | always on | the value under a credential name in a record's fields, a dict or a header pair |
-| L3 PII | `pii` | card numbers (Luhn), IBANs (mod-97), emails (literal and percent-encoded), international phone numbers |
+| L3 PII | `pii` | card numbers (Luhn), IBANs (mod-97), emails (literal and percent-encoded), international phone numbers. `logging.scrub.pii.regions` adds grippo's checks for each region named, such as `[au]` |
 
 There is no NLP or NER layer. Each finding becomes its rule's token: `[GITHUB_PAT_REDACTED]`, `[EMAIL_REDACTED]`, and `[CREDENTIAL_FIELD_REDACTED]` for a value masked by its name. With `hash_redaction` a secret or PII value becomes `[<RULE>_<32 hex>]`, the first 16 bytes of HMAC-SHA384 over the value, keyed by `LOG_SCRUB_HASH_KEY` (16 bytes or more) or a random key per scrubber. A value masked by its name keeps the plain token.
 
@@ -120,3 +120,5 @@ L2 masks the value of `sig`, `X-Amz-Signature`, `X-Amz-Security-Token` and `X-Go
 ## Metrics
 
 With a metrics manager passed to `setup(metrics=...)`, each scrub counts what it found. `log_scrub_matches_total` and `log_scrub_redactions_total` carry grippo's layer (`secret`, `field`, `text` or `pii`) and the rule's token stem as `type`, such as `EMAIL` or `CREDENTIAL_FIELD`. `observe_only` counts matches and redacts nothing. `log_scrub_duration_seconds` and `log_scrub_errors_total` time and count the whole pass under `layer="all"`, and `log_scrub_pattern_version` reports `source="grippo"` with grippo's version.
+
+`log_scrub_dropped_total` counts the placeholders a scrub left in a record's fields by `kind`: `max_strings` or `max_nodes` past the field budget, `max_depth`, `cycle`, `unprintable` or `duplicate_keys`. scalo-rs has no field budget, so only scalo-py has it.
