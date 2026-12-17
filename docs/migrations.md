@@ -8,6 +8,12 @@ A writer thread takes the console lines queued since its last write and writes t
 
 **Consumer adjustment** -- code or tests that call `logger.complete()` to wait for console output call `scalo.logger.flush()` instead. `logger.remove()`, interpreter exit and a multiprocessing child's exit still drain the queue.
 
+## 2.32.29 -- grippo 0.5.0 scrubs logs, and AU national ids are a region (BEHAVIOUR CHANGE)
+
+scalo needs `grippo>=0.5,<0.6`. grippo 0.5.0's bundled rules mask more: a private key cut off before its END line, GitHub App installation tokens, Slack rotated tokens, and the password after mysql's `-p` and sqlcmd's `-P`. AU ABN, ACN, Medicare and TFN checks are off until `logger.scrub.pii.regions: [au]` names them, and an unknown region stops startup. A rule that can't run stops startup too. `log_scrub_dropped_total{kind}` counts what the field budget left out. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md).
+
+**Consumer adjustment** -- a service that needs AU ids masked sets `pii.regions: [au]`. Tests that assert masked text get grippo 0.5.0's output.
+
 ## 2.32.25 -- An operator's `OPENSSL_CONF` must hold the Kafka TLS floor (BEHAVIOUR CHANGE)
 
 A probe reads librdkafka's ClientHello once per process, under scalo's floor file and an operator's alike. A TLS 1.3 suite outside the profile, or no ClientHello, raises `ProfileUnavailableError` for every Kafka TLS client. TLS 1.2 on offer raises it for a client with no TLS 1.2 exception. An operator's file was taken on trust before. See [transport/kafka.md](transport/kafka.md#tls-floor).
