@@ -272,7 +272,7 @@ class SecretsManager:
         self._health_faults: dict[str, str] = {}
 
     @classmethod
-    def from_config(cls, config: dict[str, Any]) -> SecretsManager:
+    def from_config(cls, config: Mapping[str, Any] | None) -> SecretsManager:
         """Create manager from configuration dictionary.
 
         Config structure matches docs/api/secrets.md.
@@ -282,7 +282,8 @@ class SecretsManager:
         source.
 
         Args:
-            config: Configuration dictionary with optional keys:
+            config: Configuration mapping, or ``None`` (as ``settings.get("secrets")`` returns
+                with no ``secrets`` key) for the file provider alone. Optional keys:
                 - file: File provider config, ``root`` confining it to one directory
                 - openbao: OpenBao/Vault provider config
                 - aws: AWS Secrets Manager config
@@ -292,6 +293,7 @@ class SecretsManager:
         Returns:
             Configured SecretsManager instance.
         """
+        config = config or {}
         file_config = config.get("file") or {}
         providers: dict[str, SecretProvider] = {"file": FileProvider(root=file_config.get("root"))}
 
