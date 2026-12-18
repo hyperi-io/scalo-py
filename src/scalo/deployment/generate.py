@@ -384,16 +384,16 @@ def generate_builder_stage(contract: DeploymentContract) -> str:
     """Generate the reference uv builder stage.
 
     Apps/CI compose this before :func:`generate_runtime_stage`. It builds
-    ``/app/.venv`` from the locked dependencies with uv. It carries **no
-    credentials** -- apps with private package indexes inject them via
-    ``--build-arg`` at ``docker build`` time.
+    ``/app/.venv`` from the locked dependencies with uv. It carries no
+    credentials and no private-index configuration, so an app that installs
+    from a private index adds its own build secret and uv index settings.
 
-    The dependency install is deliberately split in two: the manifests are
-    copied and synced *without* the project first, so an edit under ``src/``
-    reuses the cached dependency layer instead of reinstalling the whole
-    graph. The two-phase form also sidesteps a real failure mode -- a
-    single-phase sync breaks for any package whose metadata references files
-    outside the copied set (e.g. ``project.license-files``).
+    The dependency install is split in two: the manifests are copied and
+    synced without the project first, so an edit under ``src/`` reuses the
+    cached dependency layer. Phase 2 also copies ``README*``, ``LICENSE*``,
+    ``COPYING*`` and ``NOTICE*``, because building the project reads the
+    readme and ``project.license-files``. A wildcard that matches nothing is
+    skipped, and a readme at another path needs the app's own ``COPY``.
     """
     return (
         f"# --- Builder stage (reference; compose before the runtime stage) ---\n"
@@ -417,7 +417,9 @@ def generate_builder_stage(contract: DeploymentContract) -> str:
         f"RUN UV_NO_BUILD=1 uv sync --frozen --no-dev --no-install-project\n"
         f"\n"
         f"# Phase 2: the project itself -- only this layer rebuilds on a source edit.\n"
+        f"# The build backend reads the readme and license files the metadata names.\n"
         f"COPY src/ src/\n"
+        f"COPY README* LICENSE* COPYING* NOTICE* ./\n"
         f"RUN uv sync --frozen --no-dev\n"
     )
 
