@@ -36,6 +36,13 @@ class TestSecretsManager:
         assert manager._providers["file"] is not None
         assert manager._cache is not None
 
+    @pytest.mark.parametrize("config", [None, {}], ids=["none", "empty"])
+    def test_from_config_with_no_secrets_section_gives_the_file_provider(self, config):
+        """``settings.get("secrets")`` returns None with no secrets key, and that builds a working manager."""
+        manager = SecretsManager.from_config(config)
+
+        assert list(manager._providers) == ["file"]
+
     def test_cache_disabled(self, tmp_path):
         """Test manager with caching disabled."""
         manager = SecretsManager(cache=CacheConfig(enabled=False))
