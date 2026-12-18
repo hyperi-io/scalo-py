@@ -38,7 +38,7 @@ weighted_sum = (
 ```
 
 | Component | Weight | What it measures |
-|-----------|--------|------------------|
+| --- | ---: | --- |
 | `memory` | 0.25 | RSS / memory limit |
 | `queue_depth` | 0.30 | Consumer lag, ingress buffer, backlog |
 | `latency` | 0.25 | p95 / SLO ratio, or any latency-vs-target ratio |
@@ -117,7 +117,7 @@ snap = pressure.snapshot()
 # )
 ```
 
-`PressureSnapshot` is frozen, so a structured-log line or a test assertion gets one consistent read of the state. It has no custom slot, though `overall` includes it.
+`PressureSnapshot` is frozen, so a structured-log line or a test assertion gets one consistent read of the state. It has no custom slot, though `overall` includes it. `snapshot().overall` is not clamped to 100 the way `calculate()` is, so weights summing to 1.001 can read up to 100.1.
 
 ## Exposing as a Prometheus gauge
 
@@ -137,7 +137,7 @@ score = pressure.calculate()
 pressure.stop_gauge()              # at shutdown, if you want the thread ended first
 ```
 
-`register_gauge(metrics, interval=1.0)` takes the seconds between writes,
+`register_gauge(metrics_manager, interval=1.0)` takes the seconds between writes,
 the same cadence scalo-rs `ServiceRuntime` uses. The thread is a daemon, so
 it never holds the process open.
 
@@ -162,13 +162,15 @@ All mutating methods (`set_component`, `set_memory`, `set_circuit_open`) and rea
 
 Both libraries gate in the same order (circuit open, then memory, then the weighted sum), default the memory gate to `0.8` and write a `scaling_pressure` gauge once a second. The rest differs:
 
-| | scalo-py | scalo-rs `scalo::scaling::ScalingPressure` |
-|---|---|---|
-| Components | five fixed slots: `memory`, `queue`, `latency`, `error`, `custom` | the app's `ScalingComponent(name, weight, saturation)` list |
+| Aspect | scalo-py | scalo-rs `scalo::scaling::ScalingPressure` |
+| --- | --- | --- |
+| Components | five fixed slots | the app's `ScalingComponent(name, weight, saturation)` list |
 | `set_component` value | a saturation, clamped to `[0, 1]` | a raw value, scored as `min(value / saturation, 1)` |
 | Default weights | 0.25 / 0.30 / 0.25 / 0.15 / 0.05 | none, each app sets its |
-| Kill switch | none | `enabled: false` returns `0.0` |
+| Kill switch | - | `enabled: false` returns `0.0` |
 | Config | `ScalingPressureConfig` in code | a `scaling` section in the config cascade |
-| `/scaling/pressure` on the metrics port | none | the score as plain text |
+| `/scaling/pressure` on the metrics port | - | the score as plain text |
+
+The five scalo-py slots are `memory`, `queue`, `latency`, `error` and `custom`.
 
 So the same KEDA threshold means the same thing in both only when the two apps weight comparable signals the same way.
