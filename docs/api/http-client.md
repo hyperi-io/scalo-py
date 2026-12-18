@@ -54,7 +54,7 @@ The policy is scalo-rs's, so a Python and a Rust service treat a struggling depe
 | Methods retried | GET, HEAD, PUT, DELETE and OPTIONS. Any other method only with an idempotency key, or `retry_non_idempotent=True` on the client |
 | Timeouts | 30 s a request (`timeout`), 10 s to connect (`connect_timeout`) |
 
-Both protocol errors mean httpx refused to send the request, so they are raised at once. `httpx.LocalProtocolError` comes from a header value holding a line break, and `httpx.UnsupportedProtocol` from a URL with no `http://` or `https://` scheme. The `LocalProtocolError` message quotes the refused header value, which can be a credential. scalo's logger masks that value whatever its auth scheme (see [Layer 2](../core-pillars/scrubbing.md#layer-2-field-name-regex)), and any other log path needs to log the class rather than the text.
+Both protocol errors mean httpx refused to send the request, so they are raised at once. `httpx.LocalProtocolError` comes from a header value holding a line break, and `httpx.UnsupportedProtocol` from a URL with no `http://` or `https://` scheme. The `LocalProtocolError` message quotes the refused header value, which can be a credential. scalo's logger masks that value whatever its auth scheme (see [Layer 2](../core-pillars/scrubbing-layers.md#layer-2-field-name-regex)), and any other log path needs to log the class rather than the text.
 
 One difference from scalo-rs stays: when the retries run out on a failing status, scalo-py raises `httpx.HTTPStatusError`, and scalo-rs hands back the last response.
 

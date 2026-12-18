@@ -36,7 +36,7 @@ Feature extras, with the packages each adds, any native dependency and the page 
 | `http` | `httpx`, `stamina` | - | [api/http-client.md](api/http-client.md) |
 | `api` | `fastapi`, `starlette`, `pydantic`, `pydantic-core` | - | [api/api-conventions.md](api/api-conventions.md) |
 | `mcp` | `mcp`, `httpx2`, `jsonschema`, and the `api` extra | - | [api/mcp.md](api/mcp.md) |
-| `cli` | `typer`, `jmespath` | - | [api/cli.md](api/cli.md#generated-from-an-openapi-spec) |
+| `cli` | `typer`, `jmespath` | - | [api/cli-openapi.md](api/cli-openapi.md) |
 | `kafka` | `confluent-kafka`, `genson` | `librdkafka` (bundled in confluent-kafka wheels) | [transport/kafka.md](transport/kafka.md) |
 | `deployment` | `pydantic` | - | [deployment/contract.md](deployment/contract.md) |
 | `expression` | nothing | - | [api/expression.md](api/expression.md) |
@@ -51,7 +51,7 @@ Secrets extras, one per backend plus the `secrets` meta-extra:
 | `secrets-aws` | `boto3`, `botocore`, `aiobotocore` | - | [api/secrets.md](api/secrets.md) |
 | `secrets-gcp` | `google-cloud-secret-manager` | - | [api/secrets.md](api/secrets.md) |
 | `secrets-azure` | `azure-keyvault-secrets`, `azure-identity` | - | [api/secrets.md](api/secrets.md) |
-| `secrets-kubernetes` | `httpx`, `stamina` | - | [api/secrets.md](api/secrets.md#kubernetes-secret) |
+| `secrets-kubernetes` | `httpx`, `stamina` | - | [api/secrets.md](api/secrets-providers.md#kubernetes-secret) |
 | `secrets` | every `secrets-*` package above | - | [api/secrets.md](api/secrets.md) |
 
 Extras for working on scalo-py itself:

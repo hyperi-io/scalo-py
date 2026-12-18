@@ -26,20 +26,31 @@ Opt-in is per operation, so a large API exposes a curated tool set. The tool nam
 
 ## How an operation becomes a tool
 
-| Spec | Tool |
-|---|---|
-| Path, query and header parameters | Arguments of the same name. A header reads as snake_case: `X-Trace-Id` is `x_trace_id` |
-| `view` query parameter | `response_format` (`basic` or `full`) |
-| JSON request body | `body` |
-| `dry_run` query parameter, on a write | `dry_run`, default `true` |
-| Every write | `preview_token`, the token its preview returned |
-| `If-Match`, `If-None-Match` | Not arguments: a commit sends the precondition its `preview_token` has, and a read takes neither |
-| `Authorization`, `Accept`, `Content-Type`, `Host`, cookies | Not arguments: the in-process call sets them |
-| `Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `X-Oidc-*` | Not arguments: a proxy owns them, so a caller cannot claim another address or identity |
-| `summary` | `title` |
-| The docstring, else the summary | `description`, plus a line on how a write commits |
-| `x-scalo.mcp.read_only`, `destructive` | `readOnlyHint`, `destructiveHint` |
-| GET, PUT, DELETE, or read-only | `idempotentHint` |
+How each OpenAPI element maps onto a tool:
+
+Path, query and header parameters -- Arguments of the same name. A header reads as snake_case: `X-Trace-Id` is `x_trace_id`
+
+`view` query parameter -- `response_format` (`basic` or `full`)
+
+JSON request body -- `body`
+
+`dry_run` query parameter, on a write -- `dry_run`, default `true`
+
+Every write -- `preview_token`, the token its preview returned
+
+`If-Match`, `If-None-Match` -- Not arguments: a commit sends the precondition its `preview_token` has, and a read takes neither
+
+`Authorization`, `Accept`, `Content-Type`, `Content-Length`, `Host` -- Not arguments: the in-process call sets them. Cookie parameters are skipped, because only path, query and header parameters are exposed
+
+`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `X-Oidc-*` -- Not arguments: a proxy owns them, so a caller cannot claim another address or identity
+
+`summary` -- `title`
+
+The docstring, else the summary -- `description`, plus a line on how a write commits and, when `task=True`, a note that the result names an operation to poll
+
+`x-scalo.mcp.read_only`, `destructive` -- `readOnlyHint`, `destructiveHint`
+
+GET, PUT, DELETE, or read-only -- `idempotentHint`
 
 Every input schema is JSON Schema 2020-12 with `additionalProperties: false`, and component schemas are copied into the tool's `$defs`. A call's arguments are checked against it before anything reaches the API. A path argument must be one segment, so `a/b`, `.` and `..` cannot reach another route.
 
@@ -47,7 +58,7 @@ Every input schema is JSON Schema 2020-12 with `additionalProperties: false`, an
 
 A write tool changes nothing unless the call says `dry_run: false`. The preview returns a `preview_token` naming the ETag it read and the exact request it sent. The commit sends that token back with the same arguments, so it lands only as the change that was previewed, on the state the preview saw.
 
-The preview reads the resource's ETag and runs the write as a dry run, and the token it returns names that ETag and the request.
+The preview reads the resource's ETag first, then runs the write as a dry run with it.
 
 ```mermaid
 sequenceDiagram
@@ -61,10 +72,12 @@ sequenceDiagram
     API-->>M: 200, ETag E
     M->>API: PUT ?dry_run=true, If-Match E
     API-->>M: the change it would make
-    M-->>A: {dry_run: true, etag: E, preview_token: T, body, next}
+    M-->>A: {dry_run: true, status, etag: E, preview_token: T, body, next}
 ```
 
-*Figure 1. L4 Detail -- MCP write preview. The 200, the change and the preview token are responses.* Up: [scalo docs](../README.md).
+*Figure 1. L4 Detail -- MCP write preview.* Up: [scalo docs](../README.md).
+
+## Committing the previewed request
 
 The commit sends the token back, and `/mcp` checks it before the write reaches the API.
 
@@ -82,23 +95,23 @@ sequenceDiagram
     M-->>A: {dry_run: false, status, body, etag}
 ```
 
-*Figure 2. L4 Detail -- MCP write commit. The 200 or 412 and the reply to the agent are responses.* Up: [scalo docs](../README.md).
+*Figure 2. L4 Detail -- MCP write commit.* Up: [scalo docs](../README.md).
 
-| Case | Preview `etag` | Commit sends |
-|---|---|---|
-| The resource exists | Its current ETag, read with a GET on the same path | `If-Match: <etag>` |
-| The GET answers 404 and the write takes `If-None-Match` | `*` | `If-None-Match: *`, a create that answers 412 if someone created it first |
-| The write takes no `If-Match`, such as a POST action | none | No precondition |
+Each case, the preview `etag` and what the commit sends:
+
+- The resource exists -- Preview `etag`: Its current ETag, read with a GET on the same path. Commit sends: `If-Match: <etag>`.
+- The GET answers 404 and the write takes `If-None-Match` -- Preview `etag`: `*`. Commit sends: `If-None-Match: *`, a create that answers 412 if someone created it first.
+- The write takes no `If-Match`, such as a POST action -- Preview `etag`: none. Commit sends: No precondition.
 
 A commit without a `preview_token` is refused before the API. One whose method, path, query, headers, body or ETag differ from what the token names answers 412 `preview_mismatch`, before the API, so an agent that follows the tool contract cannot preview one change and commit another by mistake. The token is the ETag and an HMAC-SHA256 over the ETag and the request, keyed with an HMAC of the caller's `Authorization` header under `preview_secret`. The caller never sees that server secret, so it cannot compute a token for a request it never previewed. A token minted under one credential is refused under another. A commit with no `Authorization` is a tool error before the API, and a preview needs none.
 
 Both calls are stateless, so any replica can serve either half when every replica has the same `preview_secret` (32 bytes or more). Without one each process draws its own, and a restart or another replica answers 412 `preview_mismatch` until the agent previews again.
 
-The tool result is the API's answer: `status`, `body` (decoded JSON, or text), `etag` when the response carried one, and `dry_run`, `preview_token` and `next` on a write. A status of 400 or above sets `isError` with the problem+json body intact, so an agent sees the app's 403 or 412. An exception in the app is the app's 500 as a tool error, logged once: by the app's 500 handler, which `scalo.api.install` provides, or by `scalo.mcp` when the app has none. A `TimeoutError` the app raises is that 500, never the call timeout. An unknown tool is a JSON-RPC error, and a call that outlives `call_timeout` is a tool error.
+The tool result carries `status`, `body` (decoded JSON, text or `null` when empty), `etag` when present, `dry_run` on a write, and `preview_token` and `next` on a successful preview. A status of 400 or above sets `isError` with the problem+json body intact, so an agent sees the app's 403 or 412. An exception in the app is the app's 500 as a tool error, logged once: by the app's 500 handler, which `scalo.api.install` provides, or by `scalo.mcp` when the app has none. A `TimeoutError` the app raises is that 500, never the call timeout. An unknown tool is a JSON-RPC error, and a call that outlives `call_timeout` is a tool error.
 
 ## Transport
 
-The endpoint speaks the MCP revision of 2026-07-28: `server/discover`, no `initialize`, no session, one JSON-RPC request per POST, JSON responses. `tools/list` has `ttlMs` (`tools_ttl_ms`, default five minutes) and `cacheScope: public`, because the list is the same for every caller. Clients on the handshake-era revisions get the SDK's stateless transport. Nothing is held between requests, so a deployment runs any number of replicas with no session affinity, sharing one `preview_secret`.
+The endpoint speaks the MCP revision that `scalo.mcp.PROTOCOL_VERSION` names: `server/discover`, no `initialize`, no session, one JSON-RPC request per POST, JSON responses. `tools/list` has `ttlMs` (`tools_ttl_ms`, default five minutes) and `cacheScope: public`, because the list is the same for every caller. Clients on the handshake-era revisions get the SDK's stateless transport. Nothing is held between requests, so a deployment runs any number of replicas with no session affinity, sharing one `preview_secret`.
 
 Every request first passes the `Origin` check the transport needs against DNS rebinding: an `Origin` not in `allowed_origins` gets 403 `origin_not_allowed`. An entry matches on scheme, host and port exactly, and a `:*` entry matches its host with no port or any port number, never a longer host. A request with no `Origin` passes. A browser sends one on a cross-origin request, and any other client may send one as well. `security_settings` hands the SDK's `TransportSecuritySettings` through for its `Host` allow-list, and its `allowed_origins` join the endpoint's. The metadata route applies the same `Origin` and `Host` rules as the endpoint.
 
@@ -118,31 +131,44 @@ RFC 9728 puts the metadata at the origin, ahead of the resource's path. An app s
 
 ## mount()
 
-| Argument | Default | Meaning |
-|---|---|---|
-| `path` | `/mcp` | Where the endpoint is served |
-| `name`, `version` | the app's title and version | What MCP clients see |
-| `instructions` | none | Guidance for the model, sent with `server/discover` |
-| `issuer` | none | The OAuth issuer whose tokens the app accepts |
-| `scopes` | none | Scopes the metadata and the challenge list |
-| `resource_url` | the request's URL | The endpoint's public URL, for a gateway that rewrites the host or path |
-| `token_verifier` | none | Checks every request's token before MCP handling. Needs `issuer` |
-| `allowed_origins` | none | Browser origins allowed to call, `scheme://host[:port]`, `:*` for any port |
-| `security_settings` | none | The SDK's `TransportSecuritySettings`, for its `Host` allow-list |
-| `tools_ttl_ms` | `300000` | How long a client may reuse `tools/list` |
-| `call_timeout` | `60` | Seconds one tool call may take, its preview read included |
-| `preview_secret` | random per process | Server secret keying preview tokens, 32 bytes or more. Replicas share one |
+Each `mount()` argument, with its default and meaning:
+
+`path` -- default `/mcp`. Where the endpoint is served.
+
+`name`, `version` -- default the app's title and version. What MCP clients see.
+
+`instructions` -- default `None`. Guidance for the model, sent with `server/discover`.
+
+`issuer` -- default `None`. The OAuth issuer whose tokens the app accepts.
+
+`scopes` -- default `()`. Scopes the metadata and the challenge list.
+
+`resource_url` -- default the request's URL. The endpoint's public URL, for a gateway that rewrites the host or path.
+
+`token_verifier` -- default `None`. Checks every request's token before MCP handling. Needs `issuer`.
+
+`allowed_origins` -- default `()`. Browser origins allowed to call, `scheme://host[:port]`, `:*` for any port.
+
+`security_settings` -- default `None`. The SDK's `TransportSecuritySettings`, for its `Host` allow-list.
+
+`tools_ttl_ms` -- default `300000`. How long a client may reuse `tools/list`.
+
+`call_timeout` -- default `60`. Seconds one tool call may take, its preview read included.
+
+`max_body_bytes` -- default `4194304` (4 MiB). Largest POST body accepted. A larger request gets 413 before the MCP SDK reads it.
+
+`preview_secret` -- default random per process. Server secret keying preview tokens, 32 bytes or more. Replicas share one.
 
 The routes go ahead of the app's, so a catch-all mount cannot hide them, and stay out of the OpenAPI spec. `mount` joins the app's lifespan: the tools are generated at startup, and the endpoint answers 503 until then. Startup fails with `McpSpecError` when the spec cannot be served as tools: two tools with one name, a name MCP does not allow, an `McpHints(read_only=...)` that disagrees with the operation, a write without `dry_run`, an `If-Match` write with no GET on its path, two arguments of one tool with one name, or a schema reference that leads nowhere.
 
 ## Public API
 
-| Name | What it is |
-|---|---|
-| `mount`, `McpServer` | Serve the tools on the app |
-| `tools_from_spec`, `ToolSpec`, `Argument` | The generator, and one tool it builds |
-| `McpSpecError` | A spec the tools cannot be served from |
-| `CREATE_ETAG` | `*`, the preview etag of a missing resource |
-| `PROTOCOL_VERSION`, `DEFAULT_TOOLS_TTL_MS`, `DEFAULT_CALL_TIMEOUT` | The served revision and the defaults |
+Each public name and what it is:
 
-scalo-rs has no counterpart: like `scalo.api`, this is a control-plane concern. See [api-conventions.md](api-conventions.md) for `x-scalo`, `McpHints`, preconditions and `dry_run`, [../extras-flags.md](../extras-flags.md), the MCP specification revision 2026-07-28, RFC 9728 and RFC 9110.
+- `mount`, `McpServer` -- Serve the tools on the app
+- `tools_from_spec`, `ToolSpec`, `Argument` -- The generator, and one tool it builds
+- `McpSpecError` -- A spec the tools cannot be served from
+- `CREATE_ETAG` -- `*`, the preview etag of a missing resource
+- `PROTOCOL_VERSION`, `DEFAULT_TOOLS_TTL_MS`, `DEFAULT_CALL_TIMEOUT` -- The served revision and the defaults
+
+scalo-rs has no counterpart: like `scalo.api`, this is a control-plane concern. See [api-conventions.md](api-conventions.md) for `x-scalo`, `McpHints`, preconditions and `dry_run`, [../extras-flags.md](../extras-flags.md), the MCP specification revision `PROTOCOL_VERSION` names, RFC 9728 and RFC 9110.
