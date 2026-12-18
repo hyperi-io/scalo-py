@@ -51,7 +51,7 @@ Secrets extras, one per backend plus the `secrets` meta-extra:
 | `secrets-aws` | `boto3`, `botocore`, `aiobotocore` | - | [api/secrets.md](api/secrets.md) |
 | `secrets-gcp` | `google-cloud-secret-manager` | - | [api/secrets.md](api/secrets.md) |
 | `secrets-azure` | `azure-keyvault-secrets`, `azure-identity` | - | [api/secrets.md](api/secrets.md) |
-| `secrets-kubernetes` | `httpx`, `stamina` | - | [api/secrets.md](api/secrets-providers.md#kubernetes-secret) |
+| `secrets-kubernetes` | `httpx`, `stamina` | - | [provider](api/secrets-providers.md#kubernetes-secret) |
 | `secrets` | every `secrets-*` package above | - | [api/secrets.md](api/secrets.md) |
 
 Extras for working on scalo-py itself:

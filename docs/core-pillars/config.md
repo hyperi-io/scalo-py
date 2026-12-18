@@ -4,8 +4,10 @@ Seven-layer configuration cascade backed by Dynaconf. Import `settings` and read
 
 ## The cascade
 
+The seven layers, in order, with the source of each and when it wins:
+
 | # | Layer | Source | When it wins |
-|---|-------|--------|--------------|
+| --- | --- | --- | --- |
 | 1 | CLI args | Your flag, read before `settings` | One-shot runtime override |
 | 2 | Env vars | `MYAPP_DATABASE__HOST=...` | Deployment-injected |
 | 3 | `.env` file | `./.env` (or `~/.env` + `./.env` with `DOTENV_CASCADE=true`) | Local dev secrets, gitignored |
@@ -64,25 +66,27 @@ host = settings.get("database.host", "localhost")
 timeout = settings.get("api.timeout", 30)
 ```
 
-An env key names a nested path with a double underscore between levels. A single underscore stays part of the key, so `MYAPP_DATABASE_HOST` sets the top-level key `database_host`, not `database.host`:
+An env key names a nested path with a double underscore between levels. A single underscore stays part of the key, so with the prefix `MYAPP`, `MYAPP_DATABASE_HOST` sets the top-level key `database_host`, not `database.host`:
 
-| Config path | Env key (prefix `MYAPP`) |
-|-------------|--------------------------|
+| Config path | Env key |
+| --- | --- |
 | `database.host` | `MYAPP_DATABASE__HOST` |
 | `cache.disk.enabled` | `MYAPP_CACHE__DISK__ENABLED` |
 | `kafka.brokers` | `MYAPP_KAFKA__BROKERS` |
 
 An env value is typed as scalo-rs types it: `true` and `false`, whole numbers, numbers with a dot, `[a, b]` lists, `{a=b}` tables and `"quoted"` strings are typed, and `True`, `yes`, `1e3`, `0x1F`, `inf` and dates stay text. A value starting `@` is a Dynaconf token (`@int 5` reads as `5`), which scalo-py alone reads: scalo-rs keeps the text. [env_typing_parity.json](../../tests/fixtures/env_typing_parity.json) is the full table, and both libraries run it. [env_layer_parity.json](../../tests/fixtures/env_layer_parity.json) lists which vars reach the cascade. A flag scalo reads itself takes `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off` in any case, and refuses anything else.
 
-The prefix is fixed when the settings object is built. The module-level `settings`, and `get_config()` called without `env_prefix`, take it from the `ENV_PREFIX` env var as it stood at import, else no prefix. With no prefix no env var reaches the cascade, as in scalo-rs, and `get_config()` logs one warning unless an `env_map` names the vars to read. `get_config(env_prefix="MYAPP")` takes it per call. `ServiceApp` does that with its `env_prefix` class attribute, then adopts the result as the module-level `settings` with `adopt_config()`. The `config` it hands `run_service` is therefore `settings`, prefixed and carrying the `--config` file, and so is everything that reads `settings` directly: the version check, span export, the expression profile and the Kafka health thresholds. Env keys exported bare, or under another prefix, stop reaching them. scalo hard-codes no brand.
+The prefix is fixed when the settings object is built. The module-level `settings`, and `get_config()` called without `env_prefix`, take it from the `ENV_PREFIX` env var as it stood at import, else no prefix.
+
+With no prefix no env var reaches the cascade, as in scalo-rs, and `get_config()` logs one warning unless an `env_map` names the vars to read. `get_config(env_prefix="MYAPP")` takes it per call.
+
+`ServiceApp` does that with its `env_prefix` class attribute, then adopts the result as the module-level `settings` with `adopt_config()`. The `config` it hands `run_service` is therefore `settings`, prefixed and carrying the `--config` file, and so is everything that reads `settings` directly: the version check, span export, the expression profile and the Kafka health thresholds. Env keys exported bare, or under another prefix, stop reaching them. scalo hard-codes no brand.
 
 A double underscore after the prefix reads the same, so `MYAPP__DATABASE__HOST` sets `database.host`, as scalo-rs reads it and as the contract's secret env vars are spelt. Three `get_config()` options cover an app whose env names were chosen before it moved onto the cascade:
 
-| Option | Does |
-|--------|------|
-| `env_map={"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}` | Reads each named var into its dotted key, whatever the prefix. The prefix rule skips a mapped name |
-| `env_raw=True` | Keeps every env value as the text the env holds, so `2.2` stays `"2.2"` and `@int 5` stays `"@int 5"` for the app's model to convert. By default values are typed as the env-key section above says |
-| `env_empty_as_unset=False` | Sets the key to `""` for a var set to `""`. By default the var is skipped and the layers beneath decide the key, as in scalo-rs |
+- `env_map={"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}` -- Reads each named var into its dotted key, whatever the prefix. The prefix rule skips a mapped name
+- `env_raw=True` -- Keeps every env value as the text the env holds, so `2.2` stays `"2.2"` and `@int 5` stays `"@int 5"` for the app's model to convert. By default values are typed as the env-key section above says
+- `env_empty_as_unset=False` -- Sets the key to `""` for a var set to `""`. By default the var is skipped and the layers beneath decide the key, as in scalo-rs
 
 The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result.
 
@@ -104,7 +108,9 @@ A `.toml` file reads as TOML and a `.json` file as JSON. Any other name reads as
 
 App name resolves from the bare `APP_NAME` env var (the K8s/Docker convention), then the prefix-aware `<PREFIX>_APP_NAME`, then the program name, then `"app"`. The program name is the top-level package for `python -m pkg[.mod]`, else the stem of the script or console entry point, with underscores turned into hyphens. `python -c`, `python -`, an empty `argv[0]`, `__main__`, `pytest` and `python` give no name. Nothing is imported to guess one, so set `APP_NAME` wherever the name matters.
 
-App environment resolves from `APP_ENV`, `ENVIRONMENT`, `ENV`, then the `app_env` key of the module-level `settings` (`<PREFIX>_APP_ENV` or `app_env:` in a settings file), then `"development"` with one warning that production-only refusals are off. Each candidate is trimmed, and a blank value is treated as unset. scalo-rs resolves it in the same order, with the app's own `ConfigOptions::app_env` default before `"development"`, which scalo-py has no setting for. The three variables alone pick the `settings.{env}.yaml` files, where scalo-rs also reads the `app_env` key of the layers beneath. `get_config()` finds the files after it loads `.env`, so an `APP_ENV` set in `.env` picks its `settings.{env}.yaml`. The module-level `settings` found its files at import, before any `.env` loaded, and keeps them until a `ServiceApp` or `adopt_config()` replaces its content.
+App environment resolves from `APP_ENV`, `ENVIRONMENT`, `ENV`, then the `app_env` key of the module-level `settings` (`<PREFIX>_APP_ENV` or `app_env:` in a settings file), then `"development"` with one warning that production-only refusals are off. Each candidate is trimmed, and a blank value is treated as unset. scalo-rs resolves it in the same order, with the app's own `ConfigOptions::app_env` default before `"development"`, which scalo-py has no setting for.
+
+The three variables alone pick the `settings.{env}.yaml` files, where scalo-rs also reads the `app_env` key of the layers beneath. `get_config()` finds the files after it loads `.env`, so an `APP_ENV` set in `.env` picks its `settings.{env}.yaml`. The module-level `settings` found its files at import, before any `.env` loaded, and keeps them until a `ServiceApp` or `adopt_config()` replaces its content.
 
 scalo-rs searches the first four locations, with its user directory from `dirs::config_dir()` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows) and its app name from `APP_NAME` alone. It reads only the `.yaml` where both exist, and no `.local.` sibling.
 
@@ -116,13 +122,13 @@ A `LOG_LEVEL`, `LOG_FORMAT` or `METRICS_ADDR` in `.env` does not count either. T
 
 ## How layers merge
 
-Every layer merges into the ones beneath it the same way, in `get_config()` and the module-level `settings` alike. A mapping merges into the mapping beneath it key by key, names matching in ASCII case only, as scalo-rs matches them. Any other value replaces the one beneath it, a list included, as scalo-rs merges:
+Every layer merges into the ones beneath it the same way, in `get_config()` and the module-level `settings` alike. A mapping merges into the mapping beneath it key by key, names matching in ASCII case only, as scalo-rs matches them. Any other value replaces the one beneath it, a list included, as scalo-rs merges. The env prefix in the table is `MYAPP`:
 
-| `defaults.yaml` | `settings.yaml` | Env (prefix `MYAPP`) | Result |
-|-----------------|-----------------|----------------------|--------|
-| `brokers: [a, b]` | `brokers: [c]` | `MYAPP_BROKERS='["d"]'` | `["d"]` |
-| `db: {host: h, port: 1}` | `db: {port: 2}` | | `{host: h, port: 2}` |
-| `db: {host: h, port: 1}` | | `MYAPP_DB='{port=3}'` | `{host: h, port: 3}` |
+| Result | `defaults.yaml` | `settings.yaml` | Env |
+| --- | --- | --- | --- |
+| `["d"]` | `brokers: [a, b]` | `brokers: [c]` | `MYAPP_BROKERS='["d"]'` |
+| `{host: h, port: 2}` | `db: {host: h, port: 1}` | `db: {port: 2}` | - |
+| `{host: h, port: 3}` | `db: {host: h, port: 1}` | - | `MYAPP_DB='{port=3}'` |
 
 An env value can still append with Dynaconf's `@merge` token, so `MYAPP_BROKERS='@merge ["d"]'` over the first row's files gives `["c", "d"]`. A file list appends with Dynaconf's mark as an entry: `brokers: [dynaconf_merge, c]` over `[a, b]` gives `[a, b, c]`, and `dynaconf_merge_unique` leaves out an entry the list already holds. A mapping with `dynaconf_merge: false` replaces the one beneath it. A name with a dot or a double underscore at the top of a file nests, so `db.port: 2` and `db__port: 2` both set `db.port`.
 
@@ -152,7 +158,9 @@ Each reload loads the cascade into a copy of the settings, and `validate_fn` che
 
 `reload_count_success` and `reload_count_error` are counters you can feed into [AppMetrics.record_config_reload](metrics.md#built-in-metric-groups). The reloader does not do it for you -- it imports nothing from `metrics` or `health`, so read the properties and record them from your code.
 
-Every `poll_interval` seconds (default 5) it looks at each file in `config_paths`, by default the files the live `settings` were loaded from. A file that appeared, vanished, was replaced by another file, or had its mtime moved either way triggers one reload. A file is watched by the path it was found or named by, and a symlink there is followed on every look, so a Kubernetes ConfigMap's `..data` swap reloads the new files. A poll that finds nothing changed reloads nothing, so `on_reload` and `reload_count_success` move only on a real reload. Reloads are at least `debounce` seconds apart (default 0.5), and a trigger inside the window reloads once it ends. `periodic_interval` adds a reload on a timer whether or not anything changed, and is off by default.
+Every `poll_interval` seconds (5 by default) it looks at each file in `config_paths`, by default the files the live `settings` were loaded from. A file that appeared, vanished, was replaced by another file, or had its mtime moved either way triggers one reload. A file is watched by the path it was found or named by, and a symlink there is followed on every look, so a Kubernetes ConfigMap's `..data` swap reloads the new files.
+
+A poll that finds nothing changed reloads nothing, so `on_reload` and `reload_count_success` move only on a real reload. Reloads are at least `debounce` seconds apart (0.5 by default), and a trigger inside the window reloads once it ends. `periodic_interval` adds a reload on a timer whether or not anything changed, and is off by default.
 
 A reload that fails, to parse or to validate, keeps the last good config and leaves the change pending. The poll retries it after twice `poll_interval`, doubling each time up to a minute, and at once when the files change again.
 
@@ -163,15 +171,17 @@ SIGHUP is registered whenever `enable_sighup` is set, independently of `poll_int
 These bypass the cascade and change scalo-py's behaviour. Most are read as `<PREFIX>_<NAME>` when a prefix is set and bare otherwise. The prefix a knob sees is the one active when it is read: `AUTO_DETECT` and the prefixed `APP_NAME` are read at import, so `ENV_PREFIX` alone reaches them, and the rest are read later and see `ServiceApp`'s prefix as well.
 
 | Var | Effect | Default |
-|-----|--------|---------|
-| `APP_NAME` | Service name (used in paths). Read bare first, then prefixed | program name, else `app` |
+| --- | --- | --- |
+| `APP_NAME` | Service name (used in paths) | program name, else `app` |
 | `ENV_PREFIX` | Env var prefix for everything else. Always bare | bare (no prefix) |
 | `DEBUG` | Verbose config-loading debug logs | unset |
 | `DOTENV_CASCADE` | Add `~/.env` beneath `./.env` when the `.env` layer loads | `false` |
 | `AUTO_DETECT` | Auto-detect container/runtime environment | `true` |
-| `CONTAINER_BASE_PATH` | Base of the container paths `get_runtime_paths()` returns. Always bare | `/app` |
+| `CONTAINER_BASE_PATH` | Base of the container paths | `/app` |
 | `METRIC_PREFIX` | Prefix on scalo's built-in metrics | bare (no prefix) |
 | `METRICS_BACKEND` | `opentelemetry` or `prometheus` | `opentelemetry` |
+
+`APP_NAME` is read bare first, then prefixed. `CONTAINER_BASE_PATH` is always bare, and the container paths are the ones `get_runtime_paths()` returns.
 
 The CLI's flag envs are read bare whatever the prefix, the same names scalo-rs reads: `LOG_LEVEL` (`--log-level`), `LOG_FORMAT` (`--log-format`) and `METRICS_ADDR` (`--metrics-addr`). With `ENV_PREFIX=MYAPP`, `MYAPP_LOG_LEVEL` does nothing. Below the flag, the level comes from the cascade key `logger.level` and the address from `metrics.address`. The config file is `--config`, else `<PREFIX>_CONFIG` as scalo-rs reads it, else `CLI_CONFIG`.
 
@@ -190,12 +200,12 @@ data_file = mounts.data_dir / "state.db"
 The defaults below apply when nothing better exists. In a container, the first existing directory from the field's list in `detect_standard_mounts()` wins over the default, so an image with `/var/log` gets `logs_dir=/var/log` and the system temp dir always wins `temp_dir`.
 
 | Mount | K8s, Helm | K8s, other | Docker / container | Local |
-|-------|-----------|------------|--------------------|-------|
+| --- | --- | --- | --- | --- |
 | `config_dir` | `/config` | `/app/config` | `/app/config` | `~/.config/{app}` |
 | `secrets_dir` | `/secrets` | `/app/secrets` | `/run/secrets` | `~/.{app}/secrets` |
 | `data_dir` | `/data` | `/app/data` | `/app/data` | `~/.local/share/{app}` |
 | `logs_dir` | `/logs` | `/app/logs` | `/app/logs` | `~/.local/share/{app}/logs` |
-| `temp_dir` | `/tmp` | `/tmp` | `/tmp` | `/tmp/{app}` |
+| `temp_dir` | `/tmp` | `/tmp` | `/tmp/{app}` | `/tmp/{app}` |
 | `cache_dir` | detected, else none | detected, else none | `/app/cache` | `~/.cache/{app}` |
 | `run_dir` | detected, else none | detected, else none | `/run/{app}` | `/run/user/{uid}/{app}` |
 
@@ -209,4 +219,4 @@ scalo has no `/config` endpoint, and `config-check` prints the service name, the
 
 The config accessors return values as set, unmasked: `settings.database.password` is the password, and `get_container_config()` and `get_standard_env_vars()` include `POSTGRES_PASSWORD`, `MYSQL_PASSWORD`, `MONGO_PASSWORD` and `CLICKHOUSE_PASSWORD` when the environment sets them.
 
-The logger masks a value by its key, at any depth: `logger.info("loaded", database=settings.database)` logs `database.password` as `[CREDENTIAL_FIELD_REDACTED]`, and `get_container_config()` logged the same way loses its passwords. Code that prints config or serves it checks each key with `scalo.logger.filters.is_credential_name(name, parent)`, the rule the logger uses, and masks a URL password in a value with `grippo.mask_url_userinfo`. See [scrubbing.md](scrubbing-layers.md#layer-2-field-name-regex).
+The logger masks a value by its key, at any depth: `logger.info("loaded", database=settings.database)` logs `database.password` as `[CREDENTIAL_FIELD_REDACTED]`, and `get_container_config()` logged the same way loses its passwords. Code that prints config or serves it checks each key with `scalo.logger.filters.is_credential_name(name, parent)`, the rule the logger uses, and masks a URL password in a value with `grippo.mask_url_userinfo`. See [scrubbing-layers.md](scrubbing-layers.md#layer-2-field-name-regex).

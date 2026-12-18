@@ -18,7 +18,7 @@ With no env prefix the cascade reads no env var, where 2.32.29 read every var in
 
 ## 2.32.29 -- Console log lines go out in batches, and `logger.complete()` doesn't wait for them (BEHAVIOUR CHANGE)
 
-A writer thread takes the console lines queued since its last write and writes them at once. The queue is bounded, so near full it drops DEBUG and INFO first and counts them in `log_lines_dropped_total{level}`. `buffer.enabled: false` under `logging` writes each line on its own. See [core-pillars/logging.md](core-pillars/logging.md#buffered-log-writes).
+A writer thread takes the console lines queued since its last write and writes them at once. The queue is bounded, so near full it drops DEBUG and INFO first and counts them in `log_lines_dropped_total{level}`. `buffer.enabled: false` under `logging` writes each line on its own. See [core-pillars/logging-output.md](core-pillars/logging-output.md#buffered-log-writes).
 
 **Consumer adjustment** -- code or tests that call `logger.complete()` to wait for console output call `scalo.logger.flush()` instead. `logger.remove()`, interpreter exit and a multiprocessing child's exit still drain the queue.
 
@@ -184,7 +184,7 @@ A Kafka config's `tls` section, or the cascade's `kafka.tls`, sets the profile, 
 
 ## 2.32.17 -- The secrets disk cache derives its key with HKDF-SHA384 (BEHAVIOUR CHANGE)
 
-The disk cache writes envelope version 2, keyed through HKDF-SHA384 with a new salt, as scalo-rs 2.14.67 does. A version 1 entry reads as a miss: the file is dropped and the secret fetched from its source. See [api/secrets.md](api/secrets-operations.md#caching).
+The disk cache writes envelope version 2, keyed through HKDF-SHA384 with a new salt, as scalo-rs 2.14.67 does. A version 1 entry reads as a miss: the file is dropped and the secret fetched from its source. See [api/secrets-operations.md](api/secrets-operations.md#caching).
 
 **Consumer adjustment** -- none for one app. Apps that share a cache directory move to this release and scalo-rs 2.14.67 together, or each refetches what the other wrote.
 
@@ -295,7 +295,7 @@ The old names are read for this release beneath the new ones, so a key set under
 
 ## 2.32.16 -- The secrets disk cache moves to `<user cache dir>/scalo/secrets` (BEHAVIOUR CHANGE)
 
-With no `directory` and no `SECRETS_CACHE_DIR`, the disk tier writes under `<user cache dir>/scalo/secrets`, scalo-rs's directory, where it wrote `$XDG_CACHE_HOME/hs-secrets` or `scalo/secrets-cache`. On macOS that is `~/Library/Caches`. For one release it also reads and deletes entries at the old default and takes its `.salt`, so a warm cache keeps serving. See [api/secrets.md](api/secrets-operations.md#caching). **Consumer adjustment** -- a volume or cleanup job that names the old path names the new one, or sets `SECRETS_CACHE_DIR`.
+With no `directory` and no `SECRETS_CACHE_DIR`, the disk tier writes under `<user cache dir>/scalo/secrets`, scalo-rs's directory, where it wrote `$XDG_CACHE_HOME/hs-secrets` or `scalo/secrets-cache`. On macOS that is `~/Library/Caches`. For one release it also reads and deletes entries at the old default and takes its `.salt`, so a warm cache keeps serving. See [api/secrets-operations.md](api/secrets-operations.md#caching). **Consumer adjustment** -- a volume or cleanup job that names the old path names the new one, or sets `SECRETS_CACHE_DIR`.
 
 ## 2.32.16 -- `ConfigReloader` reloads only when a watched file changes (BEHAVIOUR CHANGE)
 
@@ -327,7 +327,7 @@ The poll reloaded every `poll_interval` whether or not anything changed, firing 
 
 ## 2.32.16 -- The log throttle is scalo-rs's token bucket (BEHAVIOUR CHANGE)
 
-`setup()` throttles with a token bucket per line signature, as scalo-rs does: burst 50 and one token a second by default, set by `LOG_THROTTLE_ENABLED`, `LOG_THROTTLE_BURST` and `LOG_THROTTLE_RATE` or by `setup(throttle=ThrottleConfig(...))`. A signature leaves out `request_id`, `trace_id` and `span_id` and keeps every other field and the call site. A dropped line is no longer counted into a `(suppressed N similar)` suffix on the next one. `setup(rate_limit_sec=N)` still works for this release with one warning, as `ThrottleConfig(enabled=True, burst=1, rate=1 / N)`. A record reaching both the console and a log file now passes the throttle once, where the file sink got none of the lines while `rate_limit_sec` was set. See [core-pillars/logging.md](core-pillars/logging.md#throttling-and-the-record-path).
+`setup()` throttles with a token bucket per line signature, as scalo-rs does: burst 50 and one token a second by default, set by `LOG_THROTTLE_ENABLED`, `LOG_THROTTLE_BURST` and `LOG_THROTTLE_RATE` or by `setup(throttle=ThrottleConfig(...))`. A signature leaves out `request_id`, `trace_id` and `span_id` and keeps every other field and the call site. A dropped line is no longer counted into a `(suppressed N similar)` suffix on the next one. `setup(rate_limit_sec=N)` still works for this release with one warning, as `ThrottleConfig(enabled=True, burst=1, rate=1 / N)`. A record reaching both the console and a log file now passes the throttle once, where the file sink got none of the lines while `rate_limit_sec` was set. See [core-pillars/logging-output.md](core-pillars/logging-output.md#throttling-and-the-record-path).
 
 **Consumer adjustment** -- replace `rate_limit_sec=N` with `throttle=ThrottleConfig(enabled=True, ...)` or the `LOG_THROTTLE_*` variables, and stop matching `(suppressed N similar)` in log searches. `RateLimitFilter` used on its own is unchanged.
 
@@ -347,7 +347,7 @@ The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` o
 
 ## 2.32.16 -- OpenBao reads Vault's env names, with a 60 s timeout (BEHAVIOUR CHANGE)
 
-`timeout_secs` defaults to 60, the Vault CLI's, where it was 30, and `0` sets no limit. A key the `openbao` section leaves out is read from `VAULT_TOKEN_FILE` or `~/.vault-token`, `VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_K8S_ROLE` and `VAULT_CLIENT_TIMEOUT`, besides the `VAULT_*` names it read before. With no `auth.method`, AppRole or Kubernetes is taken when their env names are set and no token is found. The `vault` section, source `provider` and `provider=` name still work, each for one release with a deprecation warning. See [api/secrets.md](api/secrets-providers.md#openbao-connection). **Consumer adjustment** -- rename `vault` to `openbao`. On a machine with a `~/.vault-token`, a section with no token now uses it.
+`timeout_secs` defaults to 60, the Vault CLI's, where it was 30, and `0` sets no limit. A key the `openbao` section leaves out is read from `VAULT_TOKEN_FILE` or `~/.vault-token`, `VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_K8S_ROLE` and `VAULT_CLIENT_TIMEOUT`, besides the `VAULT_*` names it read before. With no `auth.method`, AppRole or Kubernetes is taken when their env names are set and no token is found. The `vault` section, source `provider` and `provider=` name still work, each for one release with a deprecation warning. See [api/secrets-providers.md](api/secrets-providers.md#openbao-connection). **Consumer adjustment** -- rename `vault` to `openbao`. On a machine with a `~/.vault-token`, a section with no token now uses it.
 
 ## 2.32.16 -- The JSON log line is scalo-rs's (BEHAVIOUR CHANGE)
 
@@ -355,7 +355,7 @@ The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` o
 
 ## 2.32.16 -- An OpenBao 403 from a bad token serves the stale cache (BEHAVIOUR CHANGE)
 
-Every OpenBao 403 raised `SecretPermissionError`, so an expired or revoked token dropped the cached secret and every read failed. On a 403 the provider now reads `auth/token/lookup-self`. A refused lookup raises `AuthenticationError`, which serves the stale copy within `stale_grace_secs`, and AppRole or Kubernetes logs in again on the next read. A policy denial stays `SecretPermissionError`. See [api/secrets.md](api/secrets-operations.md#when-a-read-fails). **Consumer adjustment** -- code that caught `SecretPermissionError` to spot a bad token catches `AuthenticationError`. A token made with `no_default_policy` can't read its own lookup, so its 403s read as a bad token.
+Every OpenBao 403 raised `SecretPermissionError`, so an expired or revoked token dropped the cached secret and every read failed. On a 403 the provider now reads `auth/token/lookup-self`. A refused lookup raises `AuthenticationError`, which serves the stale copy within `stale_grace_secs`, and AppRole or Kubernetes logs in again on the next read. A policy denial stays `SecretPermissionError`. See [api/secrets-operations.md](api/secrets-operations.md#when-a-read-fails). **Consumer adjustment** -- code that caught `SecretPermissionError` to spot a bad token catches `AuthenticationError`. A token made with `no_default_policy` can't read its own lookup, so its 403s read as a bad token.
 
 ## 2.32.16 -- Managed policy refuses more secrets, and an unreadable store fails the load (BEHAVIOUR CHANGE)
 
@@ -393,7 +393,7 @@ A page token is base64url JSON with an HMAC-SHA256, so a client can read the off
 
 ## 2.32.12 -- Credential names read past `data`, `primary` and `secondary` (BEHAVIOUR CHANGE)
 
-`pgpass` is a sensitive field, and a trailing `data`, `primary` or `secondary` is read past as `value` and `hash` are, so `PGPASS`, `privateKeyData`, `x-api-key-primary` and `client_secret_secondary` mask. A bare `key`, `keys`, `value` or `values` masks when the name of the mapping or list holding it is a credential, so `client_auth={"key": ...}` and `credentials={"key": ...}` mask and `partitioner={"key": ...}` does not. See [core-pillars/scrubbing.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex). **Consumer adjustment** -- expect more masking, and log a value an operator must read under a name that holds no field.
+`pgpass` is a sensitive field, and a trailing `data`, `primary` or `secondary` is read past as `value` and `hash` are, so `PGPASS`, `privateKeyData`, `x-api-key-primary` and `client_secret_secondary` mask. A bare `key`, `keys`, `value` or `values` masks when the name of the mapping or list holding it is a credential, so `client_auth={"key": ...}` and `credentials={"key": ...}` mask and `partitioner={"key": ...}` does not. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex). **Consumer adjustment** -- expect more masking, and log a value an operator must read under a name that holds no field.
 
 ## 2.32.11 -- Hashed redaction labels are HMAC-SHA256, cut to 16 hex (BEHAVIOUR CHANGE)
 
@@ -407,7 +407,7 @@ L1 read only each rule's keywords and `secretGroup` from `gitleaks.toml`. It app
 
 A name is a credential when its last words spell a sensitive field, so `TokenElevationType`, `PasswordLastSet`, `tokens_used`, `token_count`, `max_tokens`, `tokenizer`, `mapping`, `author`, `oauth`, `is_private` and `LogonSession` keep their values where the substring rule masked them. A trailing `value`, `pem`, `hash`, version (`v2`) or number word is read past, a short term's plural such as `tokens` masks any value but a number, and a field of six letters or more may end the last word part-way or take a plural (`PGPASSWORD`, `passwords`). `session` and `private` are no longer fields, and `bearer_token` and `session_key` are.
 
-A Luhn-valid number is a card only when it is printed as 4-4-4-4, 4-6-5 or 4-6-4 with one separator, or follows `card`, `creditcard`, `cc`, `pan`, `visa`, `mastercard` or `amex` as a whole word within 30 characters, where a word inside a redaction label doesn't count. See [core-pillars/scrubbing.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex). **Consumer adjustment** -- a bare 16-digit number in a log line is no longer redacted, so log a card under a name or a card word if it must be masked, and expect a field the substring rule masked, such as `session_timeout_ms`, to show.
+A Luhn-valid number is a card only when it is printed as 4-4-4-4, 4-6-5 or 4-6-4 with one separator, or follows `card`, `creditcard`, `cc`, `pan`, `visa`, `mastercard` or `amex` as a whole word within 30 characters, where a word inside a redaction label doesn't count. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex). **Consumer adjustment** -- a bare 16-digit number in a log line is no longer redacted, so log a card under a name or a card word if it must be masked, and expect a field the substring rule masked, such as `session_timeout_ms`, to show.
 
 ## 2.32.10 -- `DirectoryConfigStore` reads return deep copies (BEHAVIOUR CHANGE)
 
@@ -431,7 +431,7 @@ It returned `libgit2-1.7` for every release but trixie, so an image on bookworm,
 
 ## 2.32.4 -- The secrets disk cache is keyed by backend and principal (BEHAVIOUR CHANGE)
 
-A disk entry was keyed `<provider name>:<path>:<key>`, so managers reading one path from different backends or principals shared it, and colons could collide. It is keyed by the provider's `cache_identity`, the path and the sub-key, and old entries are not read. See [api/secrets.md](api/secrets-operations.md#caching). **Consumer adjustment** -- a custom `SecretProvider` whose reads depend on its config overrides `cache_identity(salt)`, passing each credential through `credential_digest(value, salt)`.
+A disk entry was keyed `<provider name>:<path>:<key>`, so managers reading one path from different backends or principals shared it, and colons could collide. It is keyed by the provider's `cache_identity`, the path and the sub-key, and old entries are not read. See [api/secrets-operations.md](api/secrets-operations.md#caching). **Consumer adjustment** -- a custom `SecretProvider` whose reads depend on its config overrides `cache_identity(salt)`, passing each credential through `credential_digest(value, salt)`.
 
 ## 2.32.4 -- A Kafka consume error no longer skips its batch on the next commit (BEHAVIOUR CHANGE)
 
@@ -487,13 +487,13 @@ New `scalo.rules`, needing the `expression` extra: ordered first-match rule sets
 
 ## 2.31.15 -- A configured secrets provider with no SDK is left out, not fatal (BEHAVIOUR CHANGE)
 
-`SecretsManager.from_config` caught `ImportError` for a provider whose extra is not installed, but the providers raise `ProviderNotAvailableError`. The warning never fired and `from_config` raised at startup. It logs the warning and returns without that provider. Using the provider raises `ProviderNotConfiguredError`, and a named source falls back to ENV. See [api/secrets.md](api/secrets-providers.md#a-provider-whose-sdk-is-not-installed).
+`SecretsManager.from_config` caught `ImportError` for a provider whose extra is not installed, but the providers raise `ProviderNotAvailableError`. The warning never fired and `from_config` raised at startup. It logs the warning and returns without that provider. Using the provider raises `ProviderNotConfiguredError`, and a named source falls back to ENV. See [api/secrets-providers.md](api/secrets-providers.md#a-provider-whose-sdk-is-not-installed).
 
 **Consumer adjustment** -- code that relied on the startup exception to catch a missing extra checks that the provider is in `health_check()`, or builds it directly (`AWSProvider(...)`), which still raises `ProviderNotAvailableError`.
 
 ## 2.31.14 -- The AWS secrets provider has no default region (BEHAVIOUR CHANGE)
 
-`AWSConfig.region` defaults to `None`, and the client sets a region only when one is configured. `SecretsManager.from_config` takes it from `aws.region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`. An unset region was forced to `us-east-1`, so a deployment with no region configured read and wrote secrets in the wrong region. It goes to the SDK, which reads the active profile's region. With none, every call fails because botocore cannot build a client (`NoRegionError`). scalo-rs dropped the same default in 2.12.3. See [api/secrets.md](api/secrets-providers.md#aws-region-kms-key-and-deletion-window).
+`AWSConfig.region` defaults to `None`, and the client sets a region only when one is configured. `SecretsManager.from_config` takes it from `aws.region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`. An unset region was forced to `us-east-1`, so a deployment with no region configured read and wrote secrets in the wrong region. It goes to the SDK, which reads the active profile's region. With none, every call fails because botocore cannot build a client (`NoRegionError`). scalo-rs dropped the same default in 2.12.3. See [api/secrets-providers.md](api/secrets-providers.md#aws-region-kms-key-and-deletion-window).
 
 **Consumer adjustment** -- anything that relied on the `us-east-1` default names the region it means, in `aws.region`, `AWSConfig(region=...)`, `AWS_REGION` or `AWS_DEFAULT_REGION`.
 
@@ -511,7 +511,7 @@ AWS will not read, update or re-create a secret inside its deletion recovery win
 
 ## 2.31.12 -- URL passwords mask to the last `@`, and a list of two names is not a pair (BEHAVIOUR CHANGE)
 
-The password in `scheme://user:password@host` is masked up to the last `@` a host follows, so `postgres://u:ab@cd/ef@host/db`, which logged `cd/ef`, logs as `postgres://u:***REDACTED***@host/db`. The same holds when `?` or `#` follows an `@` in the password. `scalo.logger.filters.mask_url_userinfo` applies the rule to any string. See [core-pillars/scrubbing.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex).
+The password in `scheme://user:password@host` is masked up to the last `@` a host follows, so `postgres://u:ab@cd/ef@host/db`, which logged `cd/ef`, logs as `postgres://u:***REDACTED***@host/db`. The same holds when `?` or `#` follows an `@` in the password. `scalo.logger.filters.mask_url_userinfo` applies the rule to any string. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex).
 
 A two-item list under a key is no longer read as a `(name, value)` pair, so `{"fields": ["email", "name"]}` is logged whole. A two-item tuple, and a two-item list inside a list or tuple, stay pairs. See [core-pillars/logging.md](core-pillars/logging.md#fields).
 
@@ -519,7 +519,7 @@ A two-item list under a key is no longer read as a `(name, value)` pair, so `{"f
 
 ## 2.31.11 -- Credential names match by substring, in any spelling (BEHAVIOUR CHANGE)
 
-Log fields, dict keys, `key=value` and `key: value` text, and Kafka config reprs mask a value whose name holds a sensitive field anywhere in it, the rule scalo-rs uses. Separators and camelCase do not hide one, so `sasl_password`, `x-api-key`, `secretAccessKey` and `PGPASSWORD`, which went out in clear, are masked. `SENSITIVE_FIELDS` is the union of the scalo-py and scalo-rs lists and the standard's sensitive-field floor, adding `pass`, `pin`, `session`, `private`, `email`, `phone` and qualified keys such as `signing_key`. A URL password holding `@` is masked whole. All of it goes through one matcher, `scalo.logger.filters.is_credential_name`. See [core-pillars/scrubbing.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex).
+Log fields, dict keys, `key=value` and `key: value` text, and Kafka config reprs mask a value whose name holds a sensitive field anywhere in it, the rule scalo-rs uses. Separators and camelCase do not hide one, so `sasl_password`, `x-api-key`, `secretAccessKey` and `PGPASSWORD`, which went out in clear, are masked. `SENSITIVE_FIELDS` is the union of the scalo-py and scalo-rs lists and the standard's sensitive-field floor, adding `pass`, `pin`, `session`, `private`, `email`, `phone` and qualified keys such as `signing_key`. A URL password holding `@` is masked whole. All of it goes through one matcher, `scalo.logger.filters.is_credential_name`. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex).
 
 **Consumer adjustment** -- expect more masking. A longer name that includes a field is masked as well: `token_count`, `tokenizer`, `mapping` (`pin`), `author` (`auth`), `session_timeout_ms` (`session`) and `email_count` (`email`). Log a value an operator must read under a name that holds no field. Code that matches a name against `SENSITIVE_FIELDS` itself calls `is_credential_name` instead.
 
@@ -537,7 +537,7 @@ The classmethod did nothing. The memory cache belongs to each instance, so there
 
 ## 2.31.4 -- `CacheConfig(enabled=False)` turns off the memory cache too (BEHAVIOUR CHANGE)
 
-`enabled=False` used to switch off only the disk tier, and the in-process memory cache still served each value for `ttl_secs`. Every read goes to the provider, there is no stale-grace fallback, and a provider failure raises. See [api/secrets.md](api/secrets-operations.md#caching).
+`enabled=False` used to switch off only the disk tier, and the in-process memory cache still served each value for `ttl_secs`. Every read goes to the provider, there is no stale-grace fallback, and a provider failure raises. See [api/secrets-operations.md](api/secrets-operations.md#caching).
 
 **Consumer adjustment** -- a consumer that wants in-process caching sets `enabled: true`. One that turned caching off so a rotated secret is read at once needs no change.
 
@@ -551,7 +551,7 @@ With `enabled=True` the stale-grace fallback serves from the in-memory tier as w
 
 ## 2.31.4 -- L3 email redaction needs a letter in the domain's last label (BEHAVIOUR CHANGE)
 
-`pkg@1.2.3`, npm and pip specs such as `@scope/pkg@2.0.0`, and `user@10.0.0.1` pass through unredacted. Literal, `%40` and `%2540` addresses are redacted as before. See [core-pillars/scrubbing.md](core-pillars/scrubbing-layers.md#layer-3-email-addresses).
+`pkg@1.2.3`, npm and pip specs such as `@scope/pkg@2.0.0`, and `user@10.0.0.1` pass through unredacted. Literal, `%40` and `%2540` addresses are redacted as before. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-3-email-addresses).
 
 **Consumer adjustment** -- none. A consumer that must hide a user-at-IPv4 value masks its field by name with `SensitiveDataFilter.add_sensitive_fields`.
 

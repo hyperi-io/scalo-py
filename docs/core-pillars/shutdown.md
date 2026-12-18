@@ -127,7 +127,7 @@ async def drain():
 
 `scalo.logger.flush()` writes the console queue without stopping the sinks.
 
-Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) to write console lines in the calling thread if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging.md](logging.md#buffered-log-writes).
+Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) to write console lines in the calling thread if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging.md](logging-output.md#buffered-log-writes).
 
 ## The grace period budget
 
