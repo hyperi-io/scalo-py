@@ -167,7 +167,7 @@ sql_where = transpile_to_clickhouse('severity == "critical" && amount > 10000')
 # Returns the ClickHouse WHERE-clause fragment
 ```
 
-Use this when you have a CEL rule the operator defined, and you want to push the filter down into a ClickHouse `WHERE` clause instead of fetching every row and filtering in Python. Raises `TranspileError` for constructs that don't map to SQL. `matches()` transpiles to `match()` only under a profile that allows regex.
+Use this when you have a CEL rule the operator defined, and you want to push the filter down into a ClickHouse `WHERE` clause instead of fetching every row and filtering in Python. It reads CEL with `grippo.expr.parse`, and raises `TranspileError` for constructs that don't map to SQL, such as an index, a map or a bytes literal. `matches()` transpiles to `match()` only under a profile that allows regex.
 
 Division pushes down only where the expression fixes its type, because CEL divides ints as integers and doubles as doubles. An int literal, `int()`, `size()` or `%` on either side makes it ClickHouse's `intDiv`, which truncates toward zero as CEL does, and a double literal or `double()` makes it `/`. `total / count`, with no typed operand, raises `TranspileError`: evaluate it in process, or write `total / double(count)`.
 

@@ -20,9 +20,9 @@ import grippo
 
 from scalo.expression.cel import compile_diagnosed
 from scalo.expression.profile import ProfileConfig, cascade_profile
+from scalo.rules._fields import COMPOSITE, Found, NumberText, normalised_number, parse_path
 
 from ._errors import RuleDiagnostic, error, quoted, warning
-from ._fields import COMPOSITE, Found, NumberText, normalised_number, parse_path
 from ._shape import ActionSpec, MatchSpec, RuleSetSpec, RuleSpec
 
 __all__ = [
@@ -81,7 +81,7 @@ class CompileOptions:
 class FieldSlot:
     """A path a row reads, and the target it names when it names one."""
 
-    segments: tuple[str, ...]
+    path: str
     target: int | None
 
 
@@ -168,7 +168,10 @@ class CompiledRule:
 
 @dataclass(frozen=True, slots=True)
 class CompiledSet:
-    """An immutable compiled set. ``rules`` are grouped by target, each in declared order."""
+    """An immutable compiled set. ``rules`` are grouped by target, each in declared order.
+
+    ``reader`` reads every field path, then every target path, in one pass over a record.
+    """
 
     name: str
     targets: tuple[str, ...]
@@ -179,6 +182,7 @@ class CompiledSet:
     fields: tuple[FieldSlot, ...]
     tables: tuple[Mapping[str, str], ...]
     warnings: tuple[RuleDiagnostic, ...]
+    reader: grippo.PathSet
 
 
 class _Failed:
@@ -313,12 +317,11 @@ class _Builder:
         known = self.field_index.get(text)
         if known is not None:
             return known
-        segments = parse_path(text)
-        if segments is None:
+        if parse_path(text) is None:
             self.fault(location, f"{quoted(text)} is not a dotted field path with no empty segment", rule)
             return None
         index = len(self.fields)
-        self.fields.append(FieldSlot(segments, self.target_index.get(text)))
+        self.fields.append(FieldSlot(text, self.target_index.get(text)))
         self.field_index[text] = index
         return index
 
@@ -365,6 +368,7 @@ class _Builder:
             fields=tuple(self.fields),
             tables=tuple(tables),
             warnings=tuple(d for d in self.found if not d.is_error),
+            reader=grippo.PathSet([slot.path for slot in self.fields] + targets, dots_only=True),
         )
 
     def targets(self, spec: RuleSetSpec) -> list[str]:
