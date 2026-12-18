@@ -1342,30 +1342,31 @@ if control_flag("AUTO_LOGGER_CONFIG") and not control_flag("NO_LOGGER_CONFIG"):
     setup(otel_tracing=False)
 
 
-# Standard logging functions for convenience
+# Standard logging functions for convenience. depth=1 records the caller's
+# file, line and module, not this one.
 def info(msg, **kwargs):
     """Log ``msg`` at INFO, with ``kwargs`` as structured fields."""
-    logger.info(msg, **kwargs)
+    logger.opt(depth=1).info(msg, **kwargs)
 
 
 def warning(msg, **kwargs):
     """Log ``msg`` at WARNING, with ``kwargs`` as structured fields."""
-    logger.warning(msg, **kwargs)
+    logger.opt(depth=1).warning(msg, **kwargs)
 
 
 def error(msg, **kwargs):
     """Log ``msg`` at ERROR, with ``kwargs`` as structured fields."""
-    logger.error(msg, **kwargs)
+    logger.opt(depth=1).error(msg, **kwargs)
 
 
 def success(msg, **kwargs):
     """Log ``msg`` at SUCCESS, with ``kwargs`` as structured fields."""
-    logger.success(msg, **kwargs)
+    logger.opt(depth=1).success(msg, **kwargs)
 
 
 def debug(msg, **kwargs):
     """Log ``msg`` at DEBUG, with ``kwargs`` as structured fields."""
-    logger.debug(msg, **kwargs)
+    logger.opt(depth=1).debug(msg, **kwargs)
 
 
 def log(msg: str, color: str | None = None, level: str = "INFO"):
@@ -1374,9 +1375,9 @@ def log(msg: str, color: str | None = None, level: str = "INFO"):
     if color:
         hex_color = SOLARIZED.get(color, color)
         colored_msg = f"<fg {hex_color}>{msg}</fg {hex_color}>"
-        logger.opt(colors=True).log(level, colored_msg)
+        logger.opt(depth=1, colors=True).log(level, colored_msg)
     else:
-        logger.log(level, msg)
+        logger.opt(depth=1).log(level, msg)
 
 
 # Export for direct usage
