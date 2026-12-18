@@ -63,7 +63,7 @@ OpenSSL lacks the other three ECDHE-PSK suites, so `iana-recommended` drops them
 
 There is no group preset. `TlsExceptionError`, a `ValueError`, names the value for an unknown name, a name the profile has, an unknown `extends` entry or one that adds nothing, an exception that widens nothing, a missing name or reason, a TLS 1.2 suite without TLS 1.2, TLS 1.2 without a TLS 1.2 suite, and any exception on `cnsa2-strict`.
 
-`TlsException(name, reason, *, extends=(), versions=(), ciphers=(), groups=(), signatures=())` builds one in code, and `exception_from_config(mapping)` reads a config's `exception` mapping through the same constructor. `ssl_context` and `server_ssl_context` take `exception=` and `connection=`, which names the connection in the log line. `HttpClient` and `AsyncHttpClient` take `tls_exception=`, and `from_cascade()` reads `http_client.tls.exception`. The version check reads `version_check.tls.exception`, and Kafka its `tls.exception` ([transport/kafka.md](../transport/kafka.md#tls)).
+`TlsException(name, reason, *, extends=(), versions=(), ciphers=(), groups=(), signatures=())` builds one in code, and `exception_from_config(mapping)` reads a config's `exception` mapping through the same constructor. `ssl_context` and `server_ssl_context` take `exception=` and `connection=`, which names the connection in the log line. `HttpClient` and `AsyncHttpClient` take `tls_exception=`, and `from_cascade()` reads `http_client.tls.exception`. The version check reads `version_check.tls.exception`, and Kafka its `tls.exception` ([transport/kafka-security.md](../transport/kafka-security.md#tls)).
 
 ```yaml
 version_check:
