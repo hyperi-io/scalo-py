@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from scalo.config import get_config
+from scalo.config import env_layer, get_config
 from scalo.config.env_layer import EnvLayer, warn_no_prefix
 
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "contract-parity" / "deployment-contract.json"
@@ -65,11 +65,25 @@ def test_env_reaches_the_config_as_scalo_rs_reads_it(monkeypatch, settings_file,
 )
 def test_no_prefix_warns_once(monkeypatch, caplog, settings_file, kwargs, warns):
     monkeypatch.setattr("scalo.config.config.ENV_PREFIX", "")
-    warn_no_prefix.cache_clear()
+    monkeypatch.setattr(env_layer, "_no_prefix_warned", False)
     _config(settings_file, **kwargs)
     _config(settings_file, **kwargs)
     found = [record for record in caplog.records if "env_prefix is empty" in record.getMessage()]
     assert len(found) == (1 if warns else 0)
+
+
+def test_no_prefix_waits_for_a_handler(monkeypatch, caplog, capfd):
+    """Before logging is set up the warning prints nothing, so a JSON-lines stderr stays JSON."""
+    monkeypatch.setattr(env_layer, "_no_prefix_warned", False)
+    monkeypatch.setattr(env_layer._log, "propagate", False)
+    warn_no_prefix()
+    assert capfd.readouterr().err == ""
+
+    monkeypatch.setattr(env_layer._log, "propagate", True)
+    warn_no_prefix()
+    warn_no_prefix()
+    found = [record for record in caplog.records if "env_prefix is empty" in record.getMessage()]
+    assert len(found) == 1
 
 
 # scalo-rs keeps text nested past 128 levels as text, and parses 128.

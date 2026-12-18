@@ -40,11 +40,17 @@ from scalo.config.file_layer import note_key, overlay, warn_fold
 
 _log = logging.getLogger(__name__)
 
+# Process-wide: the warning goes out once, on the first call a handler records.
+_no_prefix_warned = False
 
-@functools.cache
+
 def warn_no_prefix() -> None:
     """Warn once per process, in scalo-rs's words, that a config reads no env var."""
-    _log.warning("env_prefix is empty, so no environment variable reaches the config -- set it to the app's name")
+    global _no_prefix_warned
+    # Logged only where a handler records it, as scalo-rs logs only to a live subscriber.
+    if not _no_prefix_warned and _log.hasHandlers():
+        _no_prefix_warned = True
+        _log.warning("env_prefix is empty, so no environment variable reaches the config -- set it to the app's name")
 
 
 @dataclass(frozen=True, slots=True)
