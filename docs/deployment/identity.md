@@ -1,6 +1,6 @@
 # Contract Identity Annotation Scheme v1
 
-Three greppable keys stamped onto the image so the same contract output is traceable across surfaces (Dockerfile `LABEL`, container manifest JSON `labels`, and YAML annotations on a chart or ArgoCD `Application` built elsewhere) and across scalo-rs and scalo-py. It mirrors scalo-rs's `scalo::deployment::contract_identity`. scalo-py's output is pinned byte for byte by a golden fixture, which scalo-rs keeps no copy of (see [Cross-language parity](#cross-language-parity)).
+Three greppable keys stamp the same contract output across Dockerfile `LABEL` lines, container manifest JSON `labels`, and YAML annotations on charts or ArgoCD `Application` manifests built elsewhere. They match across scalo-rs and scalo-py. It mirrors scalo-rs's `scalo::deployment::contract_identity`. scalo-py's output is pinned byte for byte by the golden fixture copied from scalo-rs (see [Cross-language parity](#cross-language-parity)).
 
 OCI has `org.opencontainers.image.source` and `.revision`, which cover the source repo URL and commit SHA, but stop at the container image. Helm charts and ArgoCD `Application` CRs are separate surfaces with no equivalent convention. The `<namespace>.contract.*` keys put the same values on any of the three, and the reverse-DNS namespace keeps them clear of OCI's reserved namespaces.
 
@@ -21,10 +21,12 @@ from scalo.deployment import (
 The keys sit under `<namespace>.contract`, where `<namespace>` is the contract's `oci_labels.label_namespace`: `io.scalo` unless the app sets its. The table shows the default.
 
 | Key | Value form | Validation |
-|---|---|---|
+| --- | --- | --- |
 | `io.scalo.contract.version` | literal `v1` | constant -- the scheme version |
-| `io.scalo.contract.source-commit` | 40-char lowercase hex SHA | matches `^[0-9a-f]{40}$` exactly. No `sha256:` prefix, no whitespace |
-| `io.scalo.contract.image-ref` | `<registry>/<repo>:<tag>` OR `<registry>/<repo>@sha256:<digest>` | non-empty, includes `/`, and the registry host contains `.` or a port `:`, or is the literal `localhost`. Edge whitespace is kept as given, as scalo-rs keeps it |
+| `io.scalo.contract.source-commit` | 40-char lowercase hex SHA | matches `^[0-9a-f]{40}$` exactly |
+| `io.scalo.contract.image-ref` | a tag or digest reference | non-empty, has `/`, valid registry host |
+
+`source-commit` has no `sha256:` prefix and no whitespace. `image-ref` is `<registry>/<repo>:<tag>` OR `<registry>/<repo>@sha256:<digest>`. It is non-empty and includes `/`, and the registry host contains `.` or a port `:`, or is the literal `localhost`. Edge whitespace is kept as given, as scalo-rs keeps it.
 
 The registry validation forbids an implicit `docker.io`, because an ambiguous registry breaks image provenance. Use the explicit form `docker.io/library/...` if you need Docker Hub.
 
@@ -47,12 +49,13 @@ class ContractIdentity:
 Auto-resolve `source_commit` from the environment, in scalo-rs's order:
 
 1. `GITHUB_SHA` env var (GitHub Actions), trimmed and lowercased. A value that is still not a 40-char hex SHA falls through to the next step.
-2. `CI_COMMIT_SHA` env var (GitLab), read the same way. Deprecated: scalo-rs does not read it, so it logs one warning per process and goes in the next release.
+2. `CI_COMMIT_SHA` env var (GitLab), read the same way. Deprecated: scalo-rs does not read it, so it logs one warning per process.
 3. `git rev-parse HEAD` in the current working directory, trimmed and lowercased, with a 10 s timeout. A missing `git` or a timeout falls through.
 
 If none yield a 40-char lowercase hex SHA, raises `IdentityError`.
 
 ```python
+# pin: example image ref
 identity = ContractIdentity.detect(
     image_ref="ghcr.io/example-org/orders-api:v2.7.3",
 )
@@ -63,6 +66,7 @@ identity = ContractIdentity.detect(
 Three lines under `namespace`, canonical order, NO trailing newline. `as_dockerfile_labels("io.scalo")`:
 
 ```dockerfile
+# pin: example image ref
 LABEL io.scalo.contract.version="v1"
 LABEL io.scalo.contract.source-commit="0123456789abcdef0123456789abcdef01234567"
 LABEL io.scalo.contract.image-ref="ghcr.io/example-org/orders-api:v2.7.3"
@@ -73,6 +77,7 @@ LABEL io.scalo.contract.image-ref="ghcr.io/example-org/orders-api:v2.7.3"
 Three lines under `namespace`, canonical order, NO trailing newline, padded with `indent` spaces. Values are always double-quoted so YAML parsers don't coerce `v1` to a partial version literal and don't misread refs containing `@sha256:`. `as_yaml_annotations("io.scalo", indent=2)`:
 
 ```yaml
+# pin: example image ref
   io.scalo.contract.version: "v1"
   io.scalo.contract.source-commit: "0123456789abcdef0123456789abcdef01234567"
   io.scalo.contract.image-ref: "ghcr.io/example-org/orders-api:v2.7.3"
@@ -96,8 +101,8 @@ Subclasses BOTH `DeploymentError`, so a handler for the broad deployment excepti
 Two valid forms for `image_ref`:
 
 | Form | When | Example |
-|---|---|---|
-| Tag | Pre-push, mutable | `ghcr.io/example-org/orders-api:v2.7.3` |
+| --- | --- | --- |
+| Tag | Pre-push, mutable | `ghcr.io/example-org/orders-api:<tag>` |
 | Digest | Post-push, immutable | `ghcr.io/example-org/orders-api@sha256:abc123...` |
 
 CI typically stamps the tag form during build, before the digest exists, and re-stamps the digest form post-push for the production artefact. Both forms pass validation, and a consumer that needs the immutable form checks for `@sha256:` in the value.
@@ -116,10 +121,12 @@ generate_container_manifest(contract, identity=identity)
 With `identity=None` the output has no identity keys. With an `identity`:
 
 | Generator | Where identity lands |
-|---|---|
+| --- | --- |
 | `generate_dockerfile` | three `LABEL` lines after `io.scalo.profile` |
-| `generate_runtime_stage` | three `LABEL` lines after `io.scalo.profile`, before the dynamic OCI `ARG`/`LABEL` block |
+| `generate_runtime_stage` | three `LABEL` lines after `io.scalo.profile` |
 | `generate_container_manifest` | three keys in the `labels` JSON dict |
+
+In `generate_runtime_stage` the three lines come before the dynamic OCI `ARG`/`LABEL` block.
 
 Every generator renders the keys under the contract's `oci_labels.label_namespace`.
 
@@ -137,6 +144,7 @@ A golden fixture at `tests/fixtures/contract-parity/v1-output.txt` pins the outp
 All sections use the same test inputs:
 
 ```text
+# pin: example image ref
 source_commit = "0123456789abcdef0123456789abcdef01234567"
 image_ref     = "ghcr.io/hyperi-io/dfe-loader:v2.7.3"
 ```

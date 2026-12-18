@@ -84,7 +84,7 @@ store.delete("loaders/ingest-loader", "database.password",
              author="Ops <ops@example.com>")
 ```
 
-Writes hold an exclusive advisory lock (`fcntl.LOCK_EX`) on the table's directory from the read to the write, write the YAML to a temporary sibling and rename it over the table, refresh the cache slot, commit to git if the directory is a repo, and fire change callbacks. Subdirectories are created automatically on first write to a new table. A write to a table whose file is not a YAML mapping raises `ValueError`, and one whose file cannot be read raises the `OSError`, leaving the file as it was rather than replacing it with the one new key.
+Writes hold an exclusive advisory lock (`fcntl.LOCK_EX`) on the table's directory from the read to the write. They write the YAML to a temporary sibling, rename it over the table, refresh the cache slot, commit to git if the directory is a repo, and fire change callbacks. Subdirectories are created automatically on first write to a new table. A write to a table whose file is not a YAML mapping raises `ValueError`, and one whose file cannot be read raises the `OSError`. Either leaves the file as it was.
 
 Read-only stores raise `PermissionError` on writes. Writability is auto-detected from filesystem permissions, and `writable=True` or `writable=False` overrides it. `delete()` raises `KeyError` for a missing table or key.
 
@@ -107,9 +107,9 @@ store.switch_branch("experiments/new-rules", create=True)
 `switch_branch` refreshes the cache after switching, because files on the new branch may differ. `git_push` pushes the current branch to `origin` after every commit. A push that fails is logged at ERROR and the change stays in the local repo.
 
 | Property | Meaning |
-|----------|---------|
-| `store.is_git` | Whether the directory is a git repo's root. |
-| `store.current_branch` | Current branch name (None for detached HEAD or non-repo). |
+| --- | --- |
+| `store.is_git` | Whether the directory is a git repo's root |
+| `store.current_branch` | Current branch name (None for detached HEAD or non-repo) |
 
 ## Hot-reload via background polling
 
@@ -118,7 +118,7 @@ store = DirectoryConfigStore("/config/app", refresh_interval=30)
 store.start()
 ```
 
-A daemon thread polls every `refresh_interval` seconds. When a file's mtime changes, the store reparses it and fires registered callbacks. Set `refresh_interval=0` to disable polling, in tests or when you would rather call the private `store._refresh_all()` from a SIGHUP handler.
+A daemon thread polls every `refresh_interval` seconds. When a file's SHA-256 digest changes, the store reparses it and fires registered callbacks. Set `refresh_interval=0` to disable polling, in tests or when you would rather call the private `store._refresh_all()` from a SIGHUP handler.
 
 Polling works over NFS, FUSE and ConfigMap subPath mounts, where filesystem events such as `inotify` are unreliable.
 
@@ -162,10 +162,12 @@ finally:
 
 ## Constructor reference
 
+The constructor arguments, with the default and meaning of each:
+
 | Arg | Default | Meaning |
-|-----|---------|---------|
-| `directory` | required | Path to the YAML directory. |
-| `refresh_interval` | `30` | Polling interval in seconds. `0` disables polling. |
-| `writable` | auto | `None` = auto-detect from filesystem permissions. |
-| `git_branch` | `None` | Checkout on init. Raises if directory isn't a git repo. |
-| `git_push` | `False` | Push to `origin` after each commit. |
+| --- | --- | --- |
+| `directory` | required | Path to the YAML directory |
+| `refresh_interval` | `30` | Polling interval in seconds. `0` disables polling |
+| `writable` | `None` | Auto-detect from permissions. `True` or `False` overrides |
+| `git_branch` | `None` | Checkout on init. Raises if directory isn't a git repo |
+| `git_push` | `False` | Push to `origin` after each commit |

@@ -12,33 +12,37 @@ ctx = ssl_context(exception=TlsException("billing", "public CA chain on RSA-2048
 
 ## The profiles
 
-| | `cnsa2` (default) | `cnsa2-strict` | `public-web` (clients only) |
+What each profile offers:
+
+| Setting | `cnsa2` (default) | `cnsa2-strict` | `public-web` (clients only) |
 | --- | --- | --- | --- |
 | Versions | TLS 1.3 | TLS 1.3 | TLS 1.3, TLS 1.2 |
-| Cipher suites | `TLS_AES_256_GCM_SHA384` | `TLS_AES_256_GCM_SHA384` | `TLS_AES_256_GCM_SHA384`, `TLS_AES_128_GCM_SHA256`, then ECDHE-ECDSA and ECDHE-RSA with AES-256-GCM and AES-128-GCM |
+| Cipher suites | `TLS_AES_256_GCM_SHA384` | `TLS_AES_256_GCM_SHA384` | two TLS 1.3 suites, then ECDHE |
 | Groups, in order | `MLKEM1024`, `SecP384r1MLKEM1024`, `secp384r1` | `MLKEM1024` | `cnsa2`'s, then `X25519MLKEM768`, `x25519`, `secp256r1` |
 | Signatures | `ecdsa_secp384r1_sha384`, `mldsa87` | `mldsa87` | `cnsa2`'s, then `public_pki` |
 | Exceptions | yes | none: setting one raises `TlsExceptionError` | yes |
 
-`cnsa2` is CNSA 2.0 post-quantum key exchange with a classical P-384 fallback, and it takes P-384 certificates, so never call a `cnsa2` connection CNSA 2.0 compliant. `cnsa2-strict` is the CNSA 2.0 TLS profile, for hops where both ends hold ML-DSA-87 certificates. scalo-rs's [docs/tls-profiles.md](https://github.com/hyperi-io/scalo-rs/blob/main/docs/tls-profiles.md) lists who connects on each and what a handshake costs.
+`public-web` offers `TLS_AES_256_GCM_SHA384` and `TLS_AES_128_GCM_SHA256`, then ECDHE-ECDSA and ECDHE-RSA with AES-256-GCM and AES-128-GCM.
+
+`cnsa2` offers ML-KEM-1024 first and falls back to P-384 (`src/scalo/crypto/__init__.py`), so a connection is post-quantum only when the peer takes an ML-KEM group, and `cnsa2` takes P-384 certificates. Only `cnsa2-strict` is the CNSA 2.0 TLS profile, for hops where both ends hold ML-DSA-87 certificates. scalo-rs's [docs/tls-profiles.md](https://github.com/hyperi-io/scalo-rs/blob/main/docs/tls-profiles.md) lists who connects on each and what a handshake costs.
 
 `public-web` is for a client reaching any public site, in place of the exception each one used to need. It still sends ML-KEM-1024 first, so a site on X25519MLKEM768 or a classical group costs one more round trip. `server_ssl_context`, the config emitters and a Kafka connection raise `ValueError` on it.
 
-Python has no getter for the signature scheme a handshake used. `SSLSocket.group()` returns the agreed group, so a `cnsa2-strict` handshake shows `MLKEM1024` there. The scheme is inferred: a `cnsa2-strict` context offers `mldsa87` alone, so a handshake that completes used it. Python 3.15.2 on OpenSSL 3.5.9 completes one between two `cnsa2-strict` ends on an ML-DSA-87 chain.
+Python has no getter for the signature scheme a handshake used. `SSLSocket.group()` returns the agreed group, so a `cnsa2-strict` handshake shows `MLKEM1024` there. The scheme is inferred: a `cnsa2-strict` context offers `mldsa87` alone, so a handshake that completes used it. Python's `ssl` on OpenSSL 3.5 or later completes one between two `cnsa2-strict` ends on an ML-DSA-87 chain.
 
-`CryptoProfile.parse(name)` and `CryptoProfile(name)` read a name from config. `standard`, `strong`, `commercial`, `prod`, `devtest` and `highsec` are retired and raise `ValueError` naming `cnsa2`, `fips` raises because no scalo build is a FIPS 140-3 build, and any other name raises naming the three. `CryptoProfile.DEFAULT` is `CNSA2`.
+`CryptoProfile.parse(name)` and `CryptoProfile(name)` read a name from config. The retired names (`standard`, `strong`, `commercial`, `prod`, `devtest`, `highsec`) raise `ValueError` naming `cnsa2`. `fips` raises because no scalo build is a FIPS 140-3 build. Any other unknown name raises naming the three valid profiles. `CryptoProfile.DEFAULT` is `CNSA2`.
 
 `profile.lists()` returns the four lists by IANA name, and `profile.openssl_lists()` in OpenSSL 3.5's names (`min_protocol`, `tls13_ciphersuites`, `tls12_ciphers`, `groups`, `sigalgs`). `src/scalo/crypto/data/crypto_profiles_parity.json`, copied from scalo-rs, holds the same lists and the presets, and the tests compare them.
 
-The cascade's `tls.profiles` section is checked on every context: `allow_tls12: true` under either profile raises `ValueError`, and so does a retired or unknown profile name. TLS 1.2 is per connection, through an exception.
+The cascade's `tls.profiles` section is checked on every context: `allow_tls12: true` under any profile raises `ValueError`, and so does a retired or unknown profile name. TLS 1.2 is per connection, through `public-web` or an exception.
 
 ## Exceptions
 
-An exception widens `cnsa2` for one connection or listener. It adds names after the profile's own and never removes one, so the connection still offers ML-KEM-1024 first.
+An exception widens `cnsa2` or `public-web` for one connection or listener. It adds names after the profile's own and never removes one, so the connection still offers ML-KEM-1024 first.
 
 | Key | Takes | Example |
 | --- | --- | --- |
-| `name` | required: letters, digits, `.`, `_` and `-`, at most 63, and not `none`, `cnsa2`, `cnsa2-strict` or `public-web` in any case | `old-billing-api` |
+| `name` | required, see below | `old-billing-api` |
 | `reason` | required: why this peer can't do `cnsa2` | `vendor appliance, TLS 1.2 only` |
 | `extends` | published configurations, below | `mozilla-intermediate` |
 | `versions` | TLS versions, or the preset `tls12` | `tls12` |
@@ -46,22 +50,32 @@ An exception widens `cnsa2` for one connection or listener. It adds names after 
 | `groups` | key-exchange groups | `x25519`, `secp256r1` |
 | `signatures` | signature schemes, or the preset `public_pki` | `public_pki`, `rsa_pss_rsae_sha256` |
 
+`name` is letters, digits, `.`, `_` and `-`, at most 63, and not `none`, `cnsa2`, `cnsa2-strict` or `public-web` in any case.
+
 A name matches the IANA name, the OpenSSL name or the code point (`0x1301`, or an int), with case ignored and `-` matching `_`. An axis takes one name, a comma-separated list or a list. The names accepted are the ones this build's `ssl` module and OpenSSL take, mapped to IANA names by code point through IANA's registries in `src/scalo/crypto/data/`.
 
 - `versions: tls12` adds TLS 1.2 and `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, unless `ciphers` names a TLS 1.2 suite of its own.
 - `signatures: public_pki` adds ECDSA on P-256 and P-521, RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384 or SHA-512, in scalo-rs's order: what a public CA chain is signed with. It leaves out the `rsa_pss_pss_*` schemes scalo-rs's verifier lacks.
 
+## Published configurations
+
 `extends` adds a published configuration in one name. Each entry adds every item the profile lacks and OpenSSL has, in the entry's order, before the exception's own names:
 
-| Entry | Source | Adds to `cnsa2` |
-| --- | --- | --- |
-| `mozilla-modern` | Mozilla's modern configuration, TLSRef server-side TLS guidelines 6.0 | `TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`, `X25519MLKEM768`, `x25519`, `secp256r1`, `ecdsa_secp256r1_sha256` |
-| `mozilla-intermediate` | Mozilla's intermediate configuration, the same file | modern's, then TLS 1.2, the six ECDHE AES-GCM and ChaCha20 suites, and RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384 or SHA-512 |
-| `iana-recommended` | every row IANA marks Recommended in the TLS cipher suite, group and signature scheme registries, and TLS 1.2 | intermediate's items, `TLS_AES_128_CCM_SHA256`, `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, `x448`, `ecdsa_secp521r1_sha512`, `ed25519`, `ed448` and the three `rsa_pss_pss` schemes |
+| Entry | Source |
+| --- | --- |
+| `mozilla-modern` | Mozilla's modern configuration |
+| `mozilla-intermediate` | Mozilla's intermediate configuration |
+| `iana-recommended` | IANA's Recommended rows, and TLS 1.2 |
+
+The Mozilla entries come from the TLSRef server-side TLS guidelines 6.0, the same file. `iana-recommended` takes every row IANA marks Recommended in the TLS cipher suite, group and signature scheme registries. What each adds to `cnsa2`:
+
+- `mozilla-modern` adds `TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`, `X25519MLKEM768`, `x25519`, `secp256r1` and `ecdsa_secp256r1_sha256`.
+- `mozilla-intermediate` adds modern's, then TLS 1.2, the six ECDHE AES-GCM and ChaCha20 suites, and RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384 or SHA-512.
+- `iana-recommended` adds intermediate's items, `TLS_AES_128_CCM_SHA256`, `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`, `x448`, `ecdsa_secp521r1_sha512`, `ed25519`, `ed448` and the three `rsa_pss_pss` schemes.
 
 OpenSSL lacks the other three ECDHE-PSK suites, so `iana-recommended` drops them. scalo-rs drops the items rustls lacks as well, so it adds less than the list above. `src/scalo/crypto/data/tlsref-guidelines-6.0.json` is the TLSRef file as published (MPL-2.0), and `crypto_profiles_parity.json` holds each entry's items.
 
-There is no group preset. `TlsExceptionError`, a `ValueError`, names the value for an unknown name, a name the profile has, an unknown `extends` entry or one that adds nothing, an exception that widens nothing, a missing name or reason, a TLS 1.2 suite without TLS 1.2, TLS 1.2 without a TLS 1.2 suite, and any exception on `cnsa2-strict`.
+There is no group preset. `TlsExceptionError` (a `ValueError`) names the offending value when validation fails: an unknown name or one the profile has, an unknown `extends` entry or one that adds nothing, an exception that widens nothing, a missing name or reason, a TLS 1.2 suite without TLS 1.2 or the reverse, or any exception on `cnsa2-strict`.
 
 `TlsException(name, reason, *, extends=(), versions=(), ciphers=(), groups=(), signatures=())` builds one in code, and `exception_from_config(mapping)` reads a config's `exception` mapping through the same constructor. `ssl_context` and `server_ssl_context` take `exception=` and `connection=`, which names the connection in the log line. `HttpClient` and `AsyncHttpClient` take `tls_exception=`, and `from_cascade()` reads `http_client.tls.exception`. The version check reads `version_check.tls.exception`, and Kafka its `tls.exception` ([transport/kafka-security.md](../transport/kafka-security.md#tls)).
 
@@ -78,7 +92,7 @@ Each exception logs one warning for each connection that names it, with the conn
 
 ## Contexts
 
-Each `SSLContext` takes its lists on itself, through Python 3.15's `set_ciphersuites`, `set_groups`, `set_client_sigalgs` and `set_server_sigalgs`, so two profiles live side by side in one process. OpenSSL before 3.5 refuses the ML-KEM groups, and there `ssl_context` raises `ProfileUnavailableError`.
+Each `SSLContext` takes its lists on itself, through the `SSLContext` methods `set_ciphersuites`, `set_groups`, `set_client_sigalgs` and `set_server_sigalgs`, which `requires-python` guarantees, so two profiles live side by side in one process. OpenSSL before 3.5 refuses the ML-KEM groups, and there `ssl_context` raises `ProfileUnavailableError`.
 
 Certificate verification is always on. No setting or argument turns it off or lowers the floor below the profile's. `cafile=` or `capath=` trusts a private CA.
 

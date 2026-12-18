@@ -21,14 +21,16 @@ descending order of confidence and returns the first match. The matched
 method is stamped into `RuntimePaths.detection_method` for audit trails.
 
 | Order | Indicator | Method tag |
-|------:|-----------|------------|
+| --- | --- | --- |
 | 1 | `/var/run/secrets/kubernetes.io/serviceaccount` exists | `k8s_serviceaccount` |
 | 2 | `KUBERNETES_SERVICE_HOST` env var set | `kubernetes` |
 | 3 | `/.dockerenv` exists | `dockerenv` |
-| 4 | `/proc/1/cgroup` or `/proc/self/cgroup` contains `/docker/`, `/kubepods`, `/lxc/`, `/containerd/` or a `docker-<64 hex>.scope` | `cgroups_cgroup` |
-| 5 | The mount at `/` in `/proc/self/mountinfo` is an overlay with options naming `docker`, `containerd` or `kubelet` | `mountinfo` |
-| 6 | `container` / `DOCKER_CONTAINER` / `ECS_CONTAINER_METADATA_URI` env var set | `env_<var>` |
-| 7 | PID 1 with `/proc/1/comm` not in `systemd` / `init` / `launchd` | `pid1_<comm>` |
+| 4 | `/proc/1/cgroup` or `/proc/self/cgroup` names a container | `cgroups_cgroup` |
+| 5 | The mount at `/` is a container overlay | `mountinfo` |
+| 6 | A container-runtime env var is set | `env_<var>` |
+| 7 | This process is PID 1 and not an init system | `pid1_<comm>` |
+
+Row 4 matches `/docker/`, `/kubepods`, `/lxc/`, `/containerd/` or a `docker-<64 hex>.scope` in the cgroup file. Row 5 matches an overlay at `/` in `/proc/self/mountinfo` whose options name `docker`, `containerd` or `kubelet`. Row 6 reads the `container`, `DOCKER_CONTAINER` or `ECS_CONTAINER_METADATA_URI` env var. Row 7 applies only when `os.getpid() == 1` and `/proc/1/comm` is not `systemd`, `init` or `launchd`, and reports `pid1` if `/proc/1/comm` cannot be read.
 
 If none match -- bare-metal local mode (`detection_method="local"`).
 
@@ -78,7 +80,7 @@ choosing.
 In container mode (`is_container=True`) the base path defaults to `/app`, overridable via `CONTAINER_BASE_PATH`.
 
 | Field | Path | K8s volume kind |
-|-------|------|-----------------|
+| --- | --- | --- |
 | `config_dir` | `{base}/config` | ConfigMap (read-only) |
 | `data_dir` | `{base}/data` | PersistentVolumeClaim |
 | `temp_dir` | `{base}/tmp` | EmptyDir |
@@ -97,18 +99,20 @@ CONTAINER_BASE_PATH=/mnt python -m my_app
 In local mode, as a non-root user:
 
 | Field | Path |
-|-------|------|
+| --- | --- |
 | `config_dir` | `~/.{app}/config` |
 | `data_dir` | `~/.{app}/data` |
-| `temp_dir` | `{tmp}/{app}-{uid}`, where `{tmp}` is the system temp dir (`$TMPDIR`, else `/tmp`), and the UID suffix keeps users apart |
+| `temp_dir` | `{tmp}/{app}-{uid}` |
 | `cache_dir` | `~/.{app}/cache` |
 | `log_dir` | `~/.{app}/logs` |
 | `run_dir` | `None` (non-root doesn't typically use `/run`) |
 
+`{tmp}` is the system temp dir (`$TMPDIR`, else `/tmp`), and the UID suffix keeps users apart.
+
 In local mode, as root or a system daemon:
 
 | Field | Path |
-|-------|------|
+| --- | --- |
 | `config_dir` | `/etc/{app}` |
 | `data_dir` | `/var/lib/{app}` |
 | `temp_dir` | `{tmp}/{app}` |
@@ -116,7 +120,7 @@ In local mode, as root or a system daemon:
 | `log_dir` | `/var/log/{app}` |
 | `run_dir` | `/run/{app}` |
 
-Root detection: `os.getuid() == 0` on Unix. Platforms without `getuid` (Windows) get the non-root paths, with the login name in place of the UID.
+On Unix, `os.getuid() == 0` selects root mode. Platforms without `getuid` (Windows) get the non-root paths, with the login name in place of the UID.
 
 `CONTAINER_BASE_PATH` rebases every container path but `run_dir`, which stays at `/run/{app}` to line up with systemd and `tmpfs` conventions. It is read bare, whatever the env prefix:
 
