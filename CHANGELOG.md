@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.32](https://github.com/hyperi-io/scalo-py/compare/v2.32.31...v2.32.32) (2026-12-18)
+
+### Bug Fixes
+
+* clamp the pressure snapshot and accept a missing secrets config ([b7cb44d](https://github.com/hyperi-io/scalo-py/commit/b7cb44de8418a81c70e83d15b2a84da474eb58f6))
+* **config:** hold the no-prefix warning until logging is set up ([af6d9c1](https://github.com/hyperi-io/scalo-py/commit/af6d9c1c940bdbf1243f58ee0b03812cc0faf11a))
+* **deployment:** point AppProjectContract's docstring at artefacts.md ([6c099e5](https://github.com/hyperi-io/scalo-py/commit/6c099e5c4d402c9da76247dc72abd6bde46f2460))
+
 ## [2.32.31](https://github.com/hyperi-io/scalo-py/compare/v2.32.30...v2.32.31) (2026-12-18)
 
 ### Bug Fixes
