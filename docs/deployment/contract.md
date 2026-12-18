@@ -22,42 +22,48 @@ from scalo.deployment import (
 
 ## Top-level fields
 
-| Field | Type | Default | Purpose |
-|---|---|---|---|
-| `schema_version` | `int` | `4` (`DEFAULT_SCHEMA_VERSION`) | A reader rejects a version it does not support. The v4 schema accepts only 4 |
-| `app_name` | `str` | required | Matches `Chart.yaml` `name` and the image repo segment. A Kubernetes Service name: 1 to 63 lowercase letters, digits and inner hyphens, starting with a letter. Anything else is refused at construction |
-| `binary_name` | `str` | `""` | Falls back to `app_name` via `.binary()` |
-| `description` | `str` | `""` | Chart description |
-| `metrics_port` | `int` (1..65535) | required | Metrics + health listen port |
-| `health` | `HealthContract` | factory | Probe paths -- see below |
-| `env_prefix` | `str` | required | Dynaconf prefix. Env keys read as `<PREFIX>_<SECTION>__<KEY>`, one `_` after the prefix and `__` between levels |
-| `metric_prefix` | `str` | required | Prometheus namespace |
-| `config_mount_path` | `str` | `""` | E.g. `/etc/event-loader/config.yaml`. Empty means the app reads no config file (v4) |
-| `image_registry` | `str` | required | Container registry base. A blank value is refused at construction |
-| `extra_ports` | `list[PortContract]` | `[]` | HTTP / gRPC / data ports beyond metrics |
-| `unbound_listen_paths` | `list[str]` | `[]`, left out when empty | `default_config` listen paths that need no port, e.g. a send-only client's bind address |
-| `entrypoint_args` | `list[str]` | `[]` | Default `CMD` args |
-| `secrets` | `list[SecretGroupContract]` | `[]` | K8s secret groups |
-| `default_config` | `Any \| None` | `None` | Embedded `values.yaml` `config:` block |
-| `depends_on` | `list[str]` | `[]` | Compose-only service deps |
-| `keda` | `KedaContract \| None` | `None` | See [keda.md](keda.md) |
-| `base_image` | `str` | `""` -> `python:{python_version}-slim` | Runtime base for the Dockerfile, read via `effective_base_image()` |
-| `builder_image` | `str` | `""` -> uv image for `python_version` | Builder stage, read via `effective_builder_image()` |
-| `python_version` | `str` | `DEFAULT_PYTHON_VERSION` (`scalo.deployment.registry`) | Drives BOTH default images |
-| `native_deps` | `NativeDepsContract` | factory | See [native-deps.md](native-deps.md) |
-| `image_profile` | `ImageProfile` | `PRODUCTION` | See below |
-| `emit_healthcheck` | `bool` | `True` | A Dockerfile `HEALTHCHECK` on the liveness path. Kubernetes ignores it and Compose uses it, so set False for a cluster-only image. scalo-py only |
-| `oci_labels` | `OciLabels` | factory | Static OCI labels and the namespace of scalo's keys -- see [`OciLabels`](#ocilabels) |
-| `config_schema` | `dict \| None` | `None` | JSON Schema of the app's `Config` (v3). Dials have `x-scalo-dial` (v4) -- see [Dials](#dials) |
-| `capabilities` | `list[Capability]` | `[]` | Runtime-surface catalogue (v3) |
-| `writable_paths` | `list[WritablePath]` | `[]`, left out when empty | Directories the app writes, so the root filesystem stays read-only (v4) -- see [Writable paths, resources and security](#writable-paths-resources-and-security) |
-| `termination_grace_seconds` | `int` (0..2^32-1) | `45` | Seconds between SIGTERM and SIGKILL (v4) |
-| `resources` | `ResourcesContract` | empty, left out when empty | The app's requests and limits. Empty leaves the chart default (v4) |
-| `memory` | `MemoryProfile \| None` | `None`, left out when unset | Memory the service held under the standard load. Only `generate-artefacts --memory-profile` sets it -- see [Writable paths, resources and security](#writable-paths-resources-and-security) |
-| `security` | `SecurityContract` | uid/gid/fsGroup 1000, read-only root | Identity and capabilities the image runs with (v4) |
-| `singleton` | `bool` | `False` | Exactly one pod: nothing autoscales it, and a new pod starts only after the old one stops (v4) |
-| `service_account` | `ServiceAccount` | `OWN`, left out while `own` | `NONE` for an app that calls no Kubernetes API: the scalo-service chart creates no ServiceAccount and the pod names none (v4) |
-| `hot_paths` | `list[str]` | `[]`, left out when empty | Dotted paths in the app config that reload without a pod restart, so the chart leaves them out of the config checksum. Needs `config_mount_path` |
+The fields, grouped by what they configure. Each line gives the field, its type and its default. `model_config = ConfigDict(extra="forbid")` is set on every nested model, so a typo fails at construction.
+
+### Identity and naming
+
+- `schema_version` -- `int`, default `4` (`DEFAULT_SCHEMA_VERSION`). A reader rejects a version it does not support. The v4 schema accepts only 4.
+- `app_name` -- `str`, required. Matches `Chart.yaml` `name` and the image repo segment. A Kubernetes Service name: 1 to 63 lowercase letters, digits and inner hyphens, starting with a letter. Anything else is refused at construction.
+- `binary_name` -- `str`, default `""`. Falls back to `app_name` via `.binary()`.
+- `description` -- `str`, default `""`. Chart description.
+- `env_prefix` -- `str`, required. Dynaconf prefix. Env keys read as `<PREFIX>_<SECTION>__<KEY>`, one `_` after the prefix and `__` between levels.
+- `metric_prefix` -- `str`, required. Prometheus namespace.
+
+### Ports, health and config
+
+- `metrics_port` -- `int` (1..65535), required. Metrics + health listen port.
+- `health` -- `HealthContract`, defaults to `HealthContract()`. Probe paths -- see [`HealthContract`](contract-models.md#healthcontract).
+- `extra_ports` -- `list[PortContract]`, default `[]`. HTTP / gRPC / data ports beyond metrics, see [`PortContract`](contract-models.md#portcontract).
+- `unbound_listen_paths` -- `list[str]`, default `[]`, left out when empty. `default_config` listen paths that need no port, e.g. a send-only client's bind address.
+- `config_mount_path` -- `str`, default `""`. E.g. `/etc/event-loader/config.yaml`. Empty means the app reads no config file (v4)
+- `default_config` -- `Any | None`, default `None`. Embedded `values.yaml` `config:` block.
+- `hot_paths` -- `list[str]`, default `[]`, left out when empty. Dotted paths in the app config that reload without a pod restart, so the chart leaves them out of the config checksum. Needs `config_mount_path`.
+- `config_schema` -- `dict | None`, default `None`. JSON Schema of the app's `Config` (v3). Dials have `x-scalo-dial` (v4) -- see [Dials](#dials)
+
+### Secrets and dependencies
+
+- `secrets` -- `list[SecretGroupContract]`, default `[]`. K8s secret groups, see [`SecretGroupContract`](contract-models.md#secretgroupcontract-and-secretenvcontract).
+- `depends_on` -- `list[str]`, default `[]`. Compose-only service deps.
+- `keda` -- `KedaContract | None`, default `None`. See [keda.md](keda.md)
+- `native_deps` -- `NativeDepsContract`, defaults to `NativeDepsContract()`. See [native-deps.md](native-deps.md)
+- `capabilities` -- `list[Capability]`, default `[]`. Runtime-surface catalogue (v3)
+
+## Image fields
+
+The image fields and the registry, base and builder images they resolve:
+
+- `image_registry` -- `str`, required. Container registry base. A blank value is refused at construction.
+- `base_image` -- `str`, default `""` -> `python:{python_version}-slim`. Runtime base for the Dockerfile, read via `effective_base_image()`.
+- `builder_image` -- `str`, default `""` -> uv image for `python_version`. Builder stage, read via `effective_builder_image()`.
+- `python_version` -- `str`, default `DEFAULT_PYTHON_VERSION` (`scalo.deployment.registry`). Drives BOTH default images.
+- `image_profile` -- `ImageProfile`, default `PRODUCTION`. See [`ImageProfile`](contract-models.md#imageprofile).
+- `emit_healthcheck` -- `bool`, default `True`. A Dockerfile `HEALTHCHECK` on the liveness path. Kubernetes ignores it and Compose uses it, so set False for a cluster-only image. scalo-py only.
+- `oci_labels` -- `OciLabels`, defaults to `OciLabels()`. Static OCI labels and the namespace of scalo's keys -- see [`OciLabels`](contract-models.md#ocilabels)
+- `entrypoint_args` -- `list[str]`, default `[]`. Default `CMD` args.
 
 `image_registry` has no default, and scalo-py rejects a missing or blank one when the contract is built. scalo-rs rejects it later, in `validate()`. Read an organisation-wide value from the cascade:
 
@@ -70,15 +76,11 @@ through their accessors, so `python_version` is the single knob: bump it
 and both images move together. Set either field to override (a digest
 pin belongs here).
 
-Both ends are on Debian 13 trixie. The runtime is `python:{python_version}-slim`, and the builder names `-trixie-slim`, as Astral publishes no bookworm image for Python 3.15. The rule is `glibc(runtime) >= glibc(build)` -- a binary built against older glibc runs on newer, never the reverse. If that ever inverts, the failure is `version 'GLIBC_x.yz' not found` at container exec, in the target environment rather than at build time.
+Both ends are on Debian 13 trixie. The runtime is `python:{python_version}-slim`, and the builder names `-trixie-slim`, as Astral publishes no bookworm image for the Python version `DEFAULT_PYTHON_VERSION` names. The rule is `glibc(runtime) >= glibc(build)` -- a binary built against older glibc runs on newer. If that ever inverts, the failure is `version 'GLIBC_x.yz' not found` at container exec, in the target environment rather than at build time.
 
 ### Pin a digest for anything you ship
 
-Bare tags are fine while iterating. Anything shipped should pin a
-digest, because a tag is a moving pointer -- `python:3.15-slim` is
-rebuilt regularly, so the "same" contract can produce a different image
-tomorrow, and a build you cannot reproduce is a build you cannot
-bisect.
+Bare tags are fine while iterating. Anything shipped should pin a digest, because a tag is a moving pointer. `python:{python_version}-slim` is rebuilt regularly, so the "same" contract can produce a different image tomorrow. A build you cannot reproduce is a build you cannot bisect.
 
 Both fields take a digest-suffixed reference:
 
@@ -96,152 +98,18 @@ costs nothing ongoing. Note that pinning `base_image` opts out of the
 `python_version` derivation -- pin both ends or neither, or a
 `python_version` bump will move only the unpinned one.
 
-`model_config = ConfigDict(extra="forbid")` on every nested model --
-typos fail at construction, not at deploy.
+## Pod fields
 
-## `ImageProfile`
+The fields that describe how the pod runs the image:
 
-`StrEnum` with two members. The difference is debug tooling and the tag suffix.
-
-| Profile | Tag suffix | Adds these APT packages |
-|---|---|---|
-| `PRODUCTION` | none -- `:<version>`, `:latest` | none beyond base |
-| `DEVELOPMENT` | `-dev` -- `:<version>-dev`, `:latest-dev` | `bash strace tcpdump procps dnsutils net-tools less jq` |
-
-`with_dev_profile()` returns a deep-copied clone flipped to
-`DEVELOPMENT`. Use it in CI matrix expansions to emit both image
-variants from one contract.
-
-## `OciLabels`
-
-| Field | Default | Notes |
-|---|---|---|
-| `title` | `""` | Falls back to `app_name` in generators |
-| `description` | `""` | |
-| `vendor` | `""` | `org.opencontainers.image.vendor`. Empty writes no label |
-| `label_namespace` | `"io.scalo"` (`DEFAULT_LABEL_NAMESPACE`) | Namespace of scalo's keys, below |
-| `licenses` | `""` | `org.opencontainers.image.licenses` and the Dockerfile `# License` line. Empty writes neither |
-| `copyright` | `""` | The Dockerfile `# Copyright` line. Empty writes no line |
-
-Dynamic labels (`org.opencontainers.image.source`, `revision`, `version`, `created`) are CI-injected via `--build-arg`, and the static labels listed here come from the contract.
-
-`vendor`, `licenses` and `copyright` name the app's distributor, licence and copyright holder. scalo names none, so an app's artefacts state the app's terms and no others.
-
-scalo stamps a few keys beside the standard `org.opencontainers.image.*` labels, all under `label_namespace`:
-
-| Key | Where | Value |
-| --- | --- | --- |
-| `<namespace>.profile` | Dockerfile, runtime stage, container manifest | `production` or `development` |
-| `<namespace>.app` | container manifest | `app_name` |
-| `<namespace>.metrics_port` | container manifest | `metrics_port` |
-| `<namespace>.contract.version` / `.source-commit` / `.image-ref` | Dockerfile, runtime stage, container manifest, when a `ContractIdentity` is passed. `ContractIdentity.as_yaml_annotations` renders the same keys for a chart or `Application` built elsewhere | see [identity.md](identity.md) |
-
-An app with a namespace of its choosing sets `label_namespace`, and every key above moves with it.
-
-## `HealthContract`
-
-| Field | Default | Purpose |
-|---|---|---|
-| `liveness_path` | `/livez` | Used by Dockerfile `HEALTHCHECK` and Helm `livenessProbe` |
-| `readiness_path` | `/readyz` | Helm `readinessProbe` |
-| `metrics_path` | `/metrics` | Prometheus scrape annotation on the pod |
-| `startup_budget_seconds` | `150` | How long the scalo-service startup probe waits for the liveness path before a restart, at least 1 (v4) |
-
-The Helm `startupProbe` points at `liveness_path`. There is no separate
-startup path and no `/startupz`: Kubernetes suspends liveness until the
-startup probe passes, so one path gives both a generous boot budget and a
-tight liveness period without the two drifting apart.
-
-These three paths are the whole surface. There are no aliases -- a retired
-path returns 404, deliberately, because an alias that keeps answering 200
-hides a probe still aimed at the old name.
-
-## `PortContract` / `SecretGroupContract` / `SecretEnvContract`
-
-`PortContract` -- additional container port beyond `metrics_port`.
-`name` (e.g. `http`), `port` (1..65535), `protocol` (default `TCP`).
-The Dockerfile `EXPOSE`, the container manifest and the Compose fragment
-have each entry, and the scalo-service chart renders a `containerPort`
-and a matching Service port for it.
-
-Construction rejects a `name` Kubernetes would not take: 1 to 15 lowercase letters, digits and single inner hyphens, with at least one letter. It rejects a `protocol` other than `TCP`, `UDP` or `SCTP` in any case. It rejects a control character in a `when` condition, `bound_from` or `app_protocol`, because a generator prints each onto one line and a newline there starts an instruction of its. The refusal reads `extra_ports[<name>].<field>: <reason>`, and names the port by index until its name is valid.
-
-Four optional fields say when the listener exists, which address it serves and how clients reach it. Each is left out of the emitted contract when unset:
-
-| Field | Type | Meaning |
-| --- | --- | --- |
-| `when` | `EnabledCondition \| EqualsCondition \| OneOfCondition \| None` | The values condition under which the listener exists. None means it always listens |
-| `bound_from` | `str \| None` | Dotted `default_config` path of the listen address, e.g. `grpc.listen` |
-| `public` | `bool` | Clients outside the cluster connect here. The scalo-service chart puts such ports on a load balancer when the deployment asks for one (v4) |
-| `app_protocol` | `str` | Written to the Service port's `appProtocol`, e.g. `kubernetes.io/h2c` so a proxy speaks HTTP/2 to a plain-text gRPC port (v4) |
-
-The condition is tagged by `kind`, as scalo-rs's `PortCondition` serialises it. `path` is dotted and `.Values`-relative, e.g. `config.grpc.enabled`:
-
-| Model | JSON |
-| --- | --- |
-| `EnabledCondition(path=...)` | `{"kind": "enabled", "path": ...}` -- true is anything but false, null, zero or empty |
-| `EqualsCondition(path=..., value=...)` | `{"kind": "equals", "path": ..., "value": ...}` |
-| `OneOfCondition(path=..., values=[...])` | `{"kind": "one_of", "path": ..., "values": [...]}` |
-
-scalo-py's generators read none of the four yet: the Dockerfile `EXPOSE`, the container manifest and the Compose fragment have every port unconditionally, where scalo-rs's keep a gated port out of `EXPOSE`. The scalo-service chart renders a gated port only while its condition holds.
-
-`SecretEnvContract` -- one env var fed from a K8s Secret:
-
-- `env_var` -- full env-var name. For a scalo-py app it is the cascade key the app reads, `<PREFIX>_<SECTION>__<KEY>` (e.g. `EVENT_LOADER_KAFKA__PASSWORD` for `kafka.password` under prefix `EVENT_LOADER`)
-- `key_name` -- the values key `secrets.<group>.keys.<key_name>` that overrides the data key
-- `secret_key` -- default K8s Secret key (e.g. `kafka-password`)
-
-`SecretGroupContract` -- a group of secrets from the same K8s Secret, one `SecretEnvContract` per variable in `env_vars`. `group_name` names the scalo-service chart's `secrets.<group>` values section, and the Secret defaults to `<fullname>-<group>`. The chart's KEDA
-`TriggerAuthentication` takes its credentials from
-`keda.triggerAuthentication.secretTargetRef`, not from a group -- see
-[keda.md](keda.md). `optional=True` (v4) lets the app start without the group,
-so a missing Secret or key leaves the variable unset. It is left out of the
-emitted contract when false.
-
-## Writable paths, resources and security
-
-These v4 fields describe what the container needs from the pod. The
-scalo-service library chart in scalo-rs renders them.
-
-```python
-DeploymentContract(
-    ...,
-    writable_paths=[
-        WritablePath(
-            name="spool",
-            path="/var/lib/event-loader/spool",
-            size_limit="2Gi",
-            when=EnabledCondition(path="config.spool.enabled"),
-        ),
-        WritablePath(name="state", path="/var/lib/event-loader/state", persistent=True, size="5Gi"),
-    ],
-    security=SecurityContract(capabilities_add=["NET_BIND_SERVICE"]),
-    singleton=True,
-)
-```
-
-| Model | Field | Default | Notes |
-| --- | --- | --- | --- |
-| `WritablePath` | `name` | required | 1 to 50 lowercase letters, digits and inner hyphens. A persistent path's claim is `<chart name>-<name>` |
-| | `path` | required | Absolute mount path, starting with `/` |
-| | `size_limit` | `""` | Cap on an ephemeral path, a Kubernetes quantity. Empty is no cap |
-| | `persistent` | `False` | A claim that outlives the pod instead of an `emptyDir` |
-| | `size` | `"1Gi"` | The claim's requested size |
-| | `when` | `None` | A port condition, read as for ports. None is always |
-| `ResourcesContract` | `requests`, `limits` | empty | Each a `ResourceList` of `cpu` and `memory` quantities. Empty is unset and left out |
-| `SecurityContract` | `run_as_user`, `run_as_group`, `fs_group` | `1000` | 0 to 2^32-1. uid 0 lets the process run as root |
-| | `read_only_root_filesystem` | `True` | Writes go to `writable_paths` |
-| | `capabilities_add` | `[]` | Upper-case Linux capability names without `CAP_`, added after every other one is dropped |
-
-A chart always adds a scratch `/tmp` beside the declared paths.
-
-`service_account=ServiceAccount.NONE` (`"none"` in the JSON) is for an app with no Kubernetes client and no use for a token. The scalo-service chart then creates no ServiceAccount and leaves `serviceAccountName` off the pod, so it runs as the namespace's `default` account with the token still unmounted. Construction rejects any value other than `own` or `none`.
-
-Construction rejects what scalo-rs's `validate()` rejects here: a writable path name or path outside the rules above, a control character in a writable path's `path`, `size`, `size_limit` or `when`, two writable paths with one name or one mount path (a trailing `/` ignored), a persistent path with a blank `size`, a capability that is not an upper-case name, a `singleton` with KEDA on, a `hot_paths` entry that is not a dotted path of letters, digits, `_` and `-` segments or is listed twice, `hot_paths` with no `config_mount_path`, and KEDA on with nothing to scale on (see [keda.md](keda.md)).
-
-`memory` holds one `bench-memory` run: `min_bytes`, `avg_bytes` and `max_bytes`, the `load` it ran under, `warmup_seconds`, `window_seconds`, `samples`, and the `reading` each sample took (`cgroup-v2`, `cgroup-v1`, `proc-status`, `working-set` or `task-info`). From scalo-rs 2.14.70 it also holds `sustained_records_per_second`, the rate the pipeline kept up, and `process_rss_bytes`, the bench process alone, which a cgroup reading can't separate. Both are left out of an older profile. The scalo-service chart requests `avg_bytes` and limits `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent rounded up. The contract's and the deployment's `resources` still win. The compose fragment takes the same limit and reserves `avg_bytes`, where it was 1G and 256M.
-
-The profile file is its only source. `generate-artefacts --memory-profile <file>` reads it in, and writes nothing when the app's `deployment_contract()` sets `memory` itself. scalo-rs's `bench-memory` writes the file, and scalo-py has none yet. Construction rejects a zero `min_bytes`, `window_seconds`, `samples`, `load`, `sustained_records_per_second` or `process_rss_bytes` figure, and min, average and max bytes that do not rise in that order, as scalo-rs's `validate()` does.
+- `writable_paths` -- `list[WritablePath]`, default `[]`, left out when empty. Directories the app writes, so the root filesystem stays read-only (v4) -- see [Writable paths, resources and security](contract-models.md#writable-paths-resources-and-security)
+- `termination_grace_seconds` -- `int` (0..2^32-1), default `45`. Seconds between SIGTERM and SIGKILL (v4)
+- `resources` -- `ResourcesContract`, default empty, left out when empty. The app's requests and limits. Empty leaves the chart default (v4). See [Writable paths, resources and security](contract-models.md#writable-paths-resources-and-security)
+- `memory` -- `MemoryProfile | None`, default `None`, left out when unset. Memory the service held under the standard load. Only `generate-artefacts --memory-profile` sets it -- see [Service account, memory and validation](contract-models.md#service-account-memory-and-validation)
+- `security` -- `SecurityContract`, default uid/gid/fsGroup 1000, read-only root. Identity and capabilities the image runs with (v4). See [Writable paths, resources and security](contract-models.md#writable-paths-resources-and-security)
+- `singleton` -- `bool`, default `False`. Exactly one pod: nothing autoscales it, and a new pod starts only after the old one stops (v4)
+- `service_account` -- `ServiceAccount`, default `OWN`, left out while `own`. `NONE` for an app that calls no Kubernetes API: the scalo-service chart creates no ServiceAccount and the pod names none (v4). See [Service account, memory and validation](contract-models.md#service-account-memory-and-validation)
+- `openssl_conf` -- `str`, default `""`, always emitted. The file `OPENSSL_CONF` names in the pod, and empty sets none. It is always emitted because the scalo-service chart points `OPENSSL_CONF` at `/tmp/scalo-openssl.cnf` when the key is missing. It must be empty or an absolute path with no space, quote, `$` or `\`, because it is written into a Dockerfile ENV line.
 
 ## Dials
 
@@ -313,21 +181,11 @@ assert restored == contract
 
 `exclude_none=False` so a parsed contract round-trips byte-equal to the
 emitted JSON. CI uses this to diff a freshly emitted contract against
-the one committed in the repo. The fields scalo-rs leaves out when unset are
-left out here as well: `unbound_listen_paths`, a port's `when`, `bound_from`,
-`public` and `app_protocol`, a secret group's `optional`, `writable_paths`
-and a writable path's `size_limit`, `persistent` and `when`, `resources` and
-its empty halves, `memory`, `security.capabilities_add`, and `native_deps.distro`,
-`unresolved_base_image` and `contradicted_base_image`.
+the one committed in the repo. Fields that scalo-rs leaves out when unset are left out here too. At the top level they are `unbound_listen_paths`, `hot_paths`, `writable_paths`, `resources` with its empty halves, `memory` and `service_account` while it is `own`. Inside nested models they are a port's `when`, `bound_from`, `public` and `app_protocol`, a secret group's `optional`, a writable path's `size_limit`, `persistent` and `when`, `security.capabilities_add`, and `native_deps.distro`, `unresolved_base_image` and `contradicted_base_image`.
 
 ## Building a contract from your `Config`
 
-The opinionated path: have your app's `Config.default()` build a
-`DeploymentContract` rather than building artefacts ad-hoc. CI invokes
-`<your-binary> generate-artefacts` to write the JSON and the image
-artefacts, and a chart assembler renders the Kubernetes objects from the
-same JSON -- so the same defaults flow into both the running app and the
-deployment artefacts.
+Build a `DeploymentContract` from your app's `Config.default()` rather than building artefacts ad hoc. CI runs `<your-binary> generate-artefacts` to write the JSON and the image artefacts, and a chart assembler renders the Kubernetes objects from the same JSON. The running app and its deployment artefacts then share one set of defaults.
 
 ```python
 def deployment_contract(cfg: AppConfig) -> DeploymentContract:
@@ -358,7 +216,7 @@ def deployment_contract(cfg: AppConfig) -> DeploymentContract:
         keda=KedaContract.from_config(cfg.keda),
         native_deps=NativeDepsContract.for_scalo_extras(
             ["kafka", "metrics", "opentelemetry", "secrets-vault"],
-            base_image="python:3.15-slim",   # no extra maps to a package, see native-deps.md
+            base_image=DEFAULT_BASE_IMAGE,   # no extra maps to a package, see native-deps.md
         ),
     )
 ```

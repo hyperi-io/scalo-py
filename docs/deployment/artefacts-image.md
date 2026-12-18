@@ -1,0 +1,77 @@
+# Image artefact generators
+
+The generators for the image itself: `generate_dockerfile`, the builder and runtime stages, `generate_dockerignore` and `generate_container_manifest`. The Compose fragment, the Kubernetes objects, the AppProject, sync waves, identity opt-in and errors are in [artefacts.md](artefacts.md).
+
+## `generate_dockerfile`
+
+One-shot Dockerfile for local development and standalone container
+builds -- the convenience composition of `generate_builder_stage` +
+`generate_runtime_stage`, so it is multi-stage. The build toolchain
+stays in the builder stage, and the runtime stage copies `/app` (including `.venv`) forward.
+
+A `# License` and a `# Copyright` header line appear only when `oci_labels.licenses` and `oci_labels.copyright` are set.
+
+The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` hitting `health.liveness_path` over `curl`.
+
+`ENTRYPOINT` is `["<binary>"]`, and `entrypoint_args` becomes the trailing `CMD [...]` line when non-empty. Both are exec-form, so PID 1 receives `SIGTERM`.
+
+## `generate_builder_stage`
+
+The reference uv builder, emitted as `FROM <builder_image> AS builder`. It sets `UV_COMPILE_BYTECODE=1` so bytecode compiles at build time instead of on first import. It then installs in two phases, with `UV_NO_BUILD=1` on the dependency phase only, so no dependency is silently compiled from source while the project itself still installs:
+
+```dockerfile
+COPY pyproject.toml uv.lock ./
+RUN UV_NO_BUILD=1 uv sync --frozen --no-dev --no-install-project
+COPY src/ src/
+RUN uv sync --frozen --no-dev
+```
+
+The split makes the dependency layer cache: with `COPY src/` before a single sync, any one-character source edit reinstalls the entire dependency graph. The generated stage copies only `pyproject.toml`, `uv.lock` and `src/`, so a project whose metadata names other files (such as `project.license-files` or a `readme`) fails the sync until its own builder stage copies them first.
+
+It has **no credentials** and no private-index support: it emits no `ARG`, no `--mount=type=secret` and no uv index settings, so a `--build-arg` reaches nothing. An app with a private index writes its own builder stage that takes the credential as a build secret.
+
+## `generate_runtime_stage`
+
+The runtime stage alone, as a multi-stage fragment starting with `FROM <base_image> AS runtime`. This is the artefact CI uses (`Dockerfile.runtime`): CI composes the full Dockerfile by prepending its builder stage that produces `/app/.venv`.
+
+The fragment emits the `org.opencontainers.image.*` static labels (`vendor` and `licenses` only when the contract sets them) and the four `ARG`-fed dynamic labels, with the build args `OCI_SOURCE`, `OCI_REVISION`, `OCI_VERSION` and `OCI_CREATED` (each defaults to empty) that CI sets via `--build-arg`. It then copies the uv-built virtualenv forward and puts it on `PATH`:
+
+```dockerfile
+COPY --from=builder /app /app
+ENV PATH="/app/.venv/bin:$PATH"
+```
+
+The copy lands before `useradd`, so `/app` (and the venv in it) stays root-owned and `appuser` gets read-only access. An app that expects to write under `/app` needs a `--chown` or its writable path.
+
+The apt packages it installs (`ca-certificates`, `curl`, `netcat-openbsd`, `iputils-ping`) have no version pins, so hadolint's DL3008 is off in `.hadolint.yaml`. Debian drops superseded package versions from its archive, so a pinned build fails once a package is replaced, and a pin holds the image on a version with a known CVE. A digest-pinned base image holds the base layers fixed, but a reproducible build also needs the lock file (`uv sync --frozen`), a pinned uv version in the builder image and fixed timestamps (bytecode compile and `OCI_CREATED`). hadolint's DL3022 is off as well, because the runtime stage is linted alone and cannot see the `builder` alias the builder stage defines, which CI joins to it.
+
+A `HEALTHCHECK` is emitted by default. Kubernetes ignores it (it uses the pod spec's probes) but Compose honours it, so set `emit_healthcheck=False` for an image that only ever runs in a cluster. `curl` stays in the image either way, as a debug utility.
+
+## `generate_dockerignore`
+
+Returns a `.dockerignore` string for the build context. The builder copies explicit paths rather than `COPY . .`, so stray files cannot land in an image layer. The file still matters for build time, because the whole context is sent to the daemon on every build and a local `.venv` or `.git` dwarfs the files copied. It excludes `.git`, local virtualenvs and caches, build outputs, editor files, `docs` and `*.md` (but `README.md`), and the secret files `.env`, `.env.*` (but `.env.sample`), `*.pem` and `*.key`. A secret under any other name is still sent to the daemon.
+
+## `generate_container_manifest`
+
+A JSON document hyperi-ci reads to plan the build. It holds the subset of the contract CI needs: no secrets, no K8s probes. Its `schema_version` is independent of the parent contract's. The keys:
+
+```json
+{
+  "schema_version": "1",
+  "app_name": "...",
+  "binary_name": "...",
+  "base_image": "python:{python_version}-slim",
+  "image_registry": "registry.example.com/team",
+  "image_profile": "production",
+  "runtime_packages": { "apt_repos": [...], "apt_packages": [...] },
+  "expose_ports": [9090, 8080],
+  "healthcheck": { "path": "/livez", "port": 9090, "interval": "30s", ... },
+  "entrypoint": ["..."],
+  "cmd": [...],
+  "user": "appuser",
+  "uid": 1000,
+  "labels": { "io.scalo.profile": "...", "io.scalo.app": "...", "io.scalo.metrics_port": "...", "org.opencontainers.image.*": "...", ... }
+}
+```
+
+The `io.scalo.*` keys follow `oci_labels.label_namespace`, and the `vendor` and `licenses` labels appear only when the contract sets them. When `identity` is passed the three Contract Identity Annotation Scheme v1 keys (`io.scalo.contract.version`, `.source-commit`, `.image-ref`) land in the `labels` dict.

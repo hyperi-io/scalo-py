@@ -1,6 +1,6 @@
 # Shutdown
 
-scalo-py installs no signal handlers, and neither does `ServiceApp`, which turns Ctrl-C into a clean exit and leaves SIGTERM to Python's default. Shutdown ordering is the app's job. What scalo-py ships is the set of pieces every shutdown path needs: `gather_with_timeouts` for parallel drain with per-task budgets, bounded `atexit` flushes for OTel metrics and spans, and the readiness flag on `HealthManager` so K8s removes the pod from the load balancer before the drain starts. Wire these into your SIGTERM handler and the pod exits inside its termination grace period.
+scalo-py installs no `SIGTERM` or `SIGINT` handler, and neither does `ServiceApp`, which turns Ctrl-C into a clean exit and leaves SIGTERM to Python's default. Only `ConfigReloader.start()` registers a handler, for `SIGHUP`, unless `enable_sighup` is false. Shutdown ordering is the app's job. What scalo-py ships is the set of pieces every shutdown path needs: `gather_with_timeouts` for parallel drain with per-task budgets, bounded `atexit` flushes for OTel metrics and spans, and the readiness flag on `HealthManager` so K8s removes the pod from the load balancer before the drain starts. Wire these into your SIGTERM handler and the pod exits inside its termination grace period.
 
 ```python
 import signal
@@ -43,7 +43,7 @@ async def drain():
 K8s shutdown is a six-step sequence the app cannot skip. The pod gets `terminationGracePeriodSeconds` from SIGTERM to exit (the Kubernetes default is 30s, and the scalo-service chart sets it from its `terminationGracePeriodSeconds` value, else the contract's `termination_grace_seconds`, default 45). Miss it and K8s SIGKILLs the process.
 
 | # | Actor | Action | scalo-py piece |
-|---|-------|--------|----------------|
+| --- | --- | --- | --- |
 | 1 | K8s | Sends SIGTERM to PID 1 | -- |
 | 2 | K8s | Removes pod from Endpoints (eventual, ~5s) | -- |
 | 3 | App | Flips `/readyz` to 503 | `health.set_ready(False)` |
@@ -51,7 +51,7 @@ K8s shutdown is a six-step sequence the app cannot skip. The pod gets `terminati
 | 5 | App | Closes downstreams in parallel | `gather_with_timeouts(...)` |
 | 6 | App | Process exits | `sys.exit(0)` |
 
-The Endpoints removal is asynchronous, and ingress controllers and kube-proxy keep separate caches. Step 3 (flip readiness) changes what `/readyz` answers, and the kubelet sees it at its next readiness probe: with the chart's probe (`periodSeconds: 5`, `failureThreshold: 2`) that takes up to 10 seconds, and the Endpoints change then propagates as above. So the wait in step 4 must cover the probe period and the propagation, not the in-flight requests alone.
+The Endpoints removal is asynchronous, and ingress controllers and kube-proxy keep separate caches. Step 3 (flip readiness) changes what `/readyz` answers, and the kubelet sees it at its next readiness probe: with the chart's probe (`periodSeconds: 5`, `failureThreshold: 2`) that takes up to 10 seconds, and the Endpoints change then propagates as above. So size the wait in step 4 for the probe period, the propagation and the in-flight requests together.
 
 A `preStop` hook runs before SIGTERM is sent. Use it to give the service mesh time to remove the pod before the app starts draining:
 
@@ -91,14 +91,14 @@ results = await gather_with_timeouts(
         "cache_close": lambda: cache.close(),
         "secrets_close": lambda: secrets.close(),
     },
-    per_task_timeout=10.0,
+    per_task_timeout=12.0,
 )
 for name, result in results.items():
     if isinstance(result, Exception):
         logger.warning("drain task failed", task=name, error=str(result))
 ```
 
-Pass factories (`lambda: producer.flush(...)`) not coroutines -- factories let the helper cancel cleanly on timeout. `SecretsManager.close()` is async.
+Pass factories (`lambda: run_blocking(producer.flush, 10.0)`) rather than coroutines, so the helper can cancel each task cleanly on timeout. `SecretsManager.close()` is async.
 
 Producer buffers can hold thousands of records at SIGTERM. Outside the event loop, flush synchronously with a timeout matching your drain budget:
 
@@ -112,7 +112,7 @@ A `with KafkaProducer(...) as producer:` block flushes, with no timeout, when it
 
 ## OTel and log flush
 
-The OTel metrics backend builds its `MeterProvider` with the SDK's exit hook turned off and registers an `atexit` hook of scalo's instead. It shuts each metric reader and then the provider down, each bounded at 2 seconds, and ignores export errors, so a collector that is unreachable at shutdown costs the unsent metrics and nothing else. No app code is needed.
+The OTel metrics backend builds its `MeterProvider` with the SDK's exit hook turned off and registers an `atexit` hook of scalo's instead. It calls `MeterProvider.shutdown` once, bounded at 2 seconds, and ignores export errors, so a collector that is unreachable at shutdown costs the unsent metrics and at most 2 seconds. No app code is needed.
 
 Span export registers a second `atexit` hook when `logger.setup()` turns it on. It flushes buffered spans and stops the tracer provider, bounded at 2 seconds for both, and drops what is still queued at the bound. See [tracing.md](tracing.md#bounded-so-a-missing-collector-costs-telemetry-and-nothing-else).
 
@@ -127,7 +127,7 @@ async def drain():
 
 `scalo.logger.flush()` writes the console queue without stopping the sinks.
 
-Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) to write console lines in the calling thread if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging.md](logging.md#buffered-log-writes).
+Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) to write console lines in the calling thread if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging-output.md](logging-output.md#buffered-log-writes).
 
 ## The grace period budget
 
@@ -155,7 +155,7 @@ flowchart TB
 
 *Figure 1. L4 Detail -- Shutdown sequence. Read each stage left to right, then down.* Up: [scalo docs](../README.md).
 
-`terminationGracePeriodSeconds` must cover (`preStop sleep`) + (in-flight request budget) + (drain per_task_timeout) + (the OTel flush bounds). For the example above: 5s preStop + up to 10s for the readiness probe to notice + 10s drain + up to 8s OTel (2s for each of the two metric readers, 2s for the meter provider, 2s for spans) = 33s, inside the contract default of 45s.
+`terminationGracePeriodSeconds` must cover (`preStop sleep`) + (in-flight request budget) + (drain per_task_timeout) + (the OTel flush bounds). For the example above: 5s preStop + up to 10s for the readiness probe to notice + 12s drain + up to 4s OTel (2s for the meter provider, 2s for spans) = 31s, inside the contract default of 45s.
 
 ## What scalo-py does NOT do
 
@@ -164,4 +164,4 @@ flowchart TB
 - Flush Kafka producers on SIGTERM. The producer lifecycle is app-specific.
 - Auto-close database pools. Connection ownership lives in app code.
 
-The process-wide hooks scalo-py registers are the two OTel `atexit` flushes, once metrics or span export is set up, and nothing else. They replace the SDK's hooks, which have a 30-second timeout an unreachable collector would spend in full.
+The `atexit` hooks scalo-py registers are the two OTel flushes, once metrics or span export is set up. The buffered console log writer adds fork and child-exit hooks. They replace the SDK's hooks, which have a 30-second timeout an unreachable collector would spend in full.

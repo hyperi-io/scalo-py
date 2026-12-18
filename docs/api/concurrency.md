@@ -1,6 +1,6 @@
 # Concurrency
 
-Four async primitives, in the base package with no extra to install. `run_blocking`, `make_async` and `Bulkhead` are built on AnyIO and asyncer, so they run under asyncio or trio. `gather_with_timeouts` uses `asyncio.timeout` and `asyncio.gather`, so it needs asyncio. scalo's health checks, Kafka async wrappers and secrets providers go through `run_blocking`.
+Four async primitives, in the base package with no extra to install. `run_blocking`, `make_async` and `Bulkhead` are built on AnyIO and asyncer, so they run under asyncio or trio. `gather_with_timeouts` uses `asyncio.timeout` and `asyncio.gather`, so it needs asyncio. scalo's health checks, Kafka async wrappers and the sync-SDK secrets providers (AWS, Azure, file reads) go through `run_blocking`.
 
 ```python
 from scalo.concurrency import (
@@ -69,9 +69,11 @@ asyncio and trio. AnyIO's global limiter (40 threads) caps total thread
 usage. Pass a per-dependency limiter or a `Bulkhead` for finer control.
 
 | Arg | Default | What it does |
-|-----|---------|--------------|
-| `abandon_on_cancel` | `False` | If `False`, the task waits for the thread even when cancelled. Python cannot interrupt a running thread, so the wait keeps result handling deterministic. |
-| `limiter` | AnyIO default (40) | `anyio.CapacityLimiter` to bound this specific call. |
+| --- | --- | --- |
+| `abandon_on_cancel` | `False` | Whether a cancel abandons the thread |
+| `limiter` | AnyIO default (40) | `anyio.CapacityLimiter` for this call |
+
+If `abandon_on_cancel` is `False`, the task waits for the thread even when cancelled. Python cannot interrupt a running thread, so the wait keeps result handling deterministic. `limiter` bounds this specific call.
 
 ## `make_async` -- dual-API pattern
 
@@ -88,11 +90,11 @@ class FileProvider:
     get_async = make_async(get_sync)
 ```
 
-`make_async` is `asyncer.asyncify`, so type checkers see the wrapped signature and the async version always offloads to a worker thread. The bad pattern, `async def foo(): return self.foo_sync()`, blocks the loop without a word. scalo's `tests/unit/test_async_correctness.py` fails on it in scalo's code, and your code needs a separate check.
+`make_async` wraps `asyncer.asyncify` (taking `abandon_on_cancel` and `limiter`), so the async version always offloads to a worker thread. Bound as a class attribute, it needs `# ty: ignore[missing-argument, invalid-argument-type]` under `ty`, which types a `Callable` class attribute as unbound. The bad pattern, `async def foo(): return self.foo_sync()`, blocks the loop without a word. scalo's `tests/unit/test_async_correctness.py` fails on it in scalo's code, and your code needs a separate check.
 
 ## `Bulkhead` -- bounded concurrency per dependency
 
-Pattern: one `Bulkhead` instance per `(service, endpoint)` pair. When
+Create one `Bulkhead` instance per `(service, endpoint)` pair. When
 the in-flight count hits `limit`, the next async caller waits.
 
 ```python
@@ -120,7 +122,7 @@ stateDiagram-v2
     Available --> Available: enter
     Available --> AtCapacity: limit reached
     AtCapacity --> AtCapacity: enter waits
-    AtCapacity --> Available: call completes
+    AtCapacity --> Available: call completes, no waiters
 ```
 
 *Figure 1. L4 Detail -- Bulkhead.* Up: [scalo docs](../README.md).
@@ -145,17 +147,21 @@ results = await gather_with_timeouts(
 healthy = {k: v for k, v in results.items() if not isinstance(v, Exception)}
 ```
 
-Values in the input dict are **coroutine factories**, not coroutines: passing a coroutine directly couples its lifetime to the gather call and prevents clean cancellation. Each factory must return an awaitable, so wrap a sync call in `run_blocking`.
+Pass **coroutine factories** as the dict values. A bare coroutine couples its lifetime to the gather call and prevents clean cancellation. Each factory must return an awaitable, so wrap a sync call in `run_blocking`.
 
 It returns `dict[str, T | Exception]`. Inspect with `isinstance(v, Exception)` to separate success from failure.
 
 ## When to reach for which primitive
 
+What to reach for, by what you have:
+
 | You have | Reach for |
-|----------|-----------|
+| --- | --- |
 | A sync function you must call from async code | `run_blocking` |
 | A sync class you want to expose async methods on | `make_async` (one bind per method) |
 | A downstream service that occasionally goes slow | `Bulkhead` around the call |
 | A bunch of independent async health checks | `gather_with_timeouts` |
-| Retry + circuit breaker + bulkhead | Compose `CircuitBreaker` / `ReconnectingResilience` from [`resilience.md`](resilience.md) with `Bulkhead` |
+| Retry + circuit breaker + bulkhead | Compose the resilience types with `Bulkhead` |
 | Parallel CPU-bound work | Not this module -- use `ProcessPoolExecutor` or move to Rust |
+
+For the retry, circuit breaker and bulkhead row, compose `CircuitBreaker` or `ReconnectingResilience` from [`resilience.md`](resilience.md) with `Bulkhead`.

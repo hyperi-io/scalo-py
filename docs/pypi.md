@@ -49,17 +49,19 @@ Each extra adds one capability:
 
 | Extra | Adds |
 |---|---|
-| `api` | FastAPI conventions: operation ids, ETag and If-Match, problem+json errors, pagination |
+| `api` | FastAPI conventions, listed below the table |
 | `cli` | A whole CLI generated from an OpenAPI spec |
-| `mcp` | MCP tools generated from a `scalo.api` app's spec, served on the same app |
+| `mcp` | MCP tools generated from a `scalo.api` app's spec |
 | `http` | An httpx client with jittered retry |
 | `metrics` | Prometheus and OTLP export, process and container gauges |
 | `opentelemetry` | The four OpenTelemetry packages of `metrics` |
 | `expression` | CEL expressions |
 | `kafka` | Produce, consume and schema inference |
-| `deployment` | The deployment contract and its Dockerfile and manifest generators |
-| `secrets-vault`, `secrets-aws`, `secrets-gcp`, `secrets-azure`, `secrets-kubernetes` | One secrets backend each |
+| `deployment` | The deployment contract and its generators |
+| `secrets-<backend>` | One secrets backend |
 | `secrets` | Every secrets backend |
+
+The `api` conventions are operation ids, ETag and If-Match, problem+json errors and pagination. The `mcp` tools are served on the same app. The `deployment` generators write the Dockerfile and manifest. The `<backend>` in `secrets-<backend>` is `vault`, `aws`, `gcp`, `azure` or `kubernetes`.
 
 Pick the secrets backend you use rather than `secrets`, since the AWS, GCP and Azure backends each bring a cloud SDK.
 

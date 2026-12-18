@@ -1,3 +1,5 @@
+<!-- doc-age: history -->
+
 # Migrations
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
@@ -16,7 +18,7 @@ With no env prefix the cascade reads no env var, where 2.32.29 read every var in
 
 ## 2.32.29 -- Console log lines go out in batches, and `logger.complete()` doesn't wait for them (BEHAVIOUR CHANGE)
 
-A writer thread takes the console lines queued since its last write and writes them at once. The queue is bounded, so near full it drops DEBUG and INFO first and counts them in `log_lines_dropped_total{level}`. `buffer.enabled: false` under `logging` writes each line on its own. See [core-pillars/logging.md](core-pillars/logging.md#buffered-log-writes).
+A writer thread takes the console lines queued since its last write and writes them at once. The queue is bounded, so near full it drops DEBUG and INFO first and counts them in `log_lines_dropped_total{level}`. `buffer.enabled: false` under `logging` writes each line on its own. See [core-pillars/logging-output.md](core-pillars/logging-output.md#buffered-log-writes).
 
 **Consumer adjustment** -- code or tests that call `logger.complete()` to wait for console output call `scalo.logger.flush()` instead. `logger.remove()`, interpreter exit and a multiprocessing child's exit still drain the queue.
 
@@ -28,7 +30,7 @@ scalo needs `grippo>=0.5,<0.6`. grippo 0.5.0's bundled rules mask more: a privat
 
 ## 2.32.25 -- An operator's `OPENSSL_CONF` must hold the Kafka TLS floor (BEHAVIOUR CHANGE)
 
-A probe reads librdkafka's ClientHello once per process, under scalo's floor file and an operator's alike. A TLS 1.3 suite outside the profile, or no ClientHello, raises `ProfileUnavailableError` for every Kafka TLS client. TLS 1.2 on offer raises it for a client with no TLS 1.2 exception. An operator's file was taken on trust before. See [transport/kafka.md](transport/kafka.md#tls-floor).
+A probe reads librdkafka's ClientHello once per process, under scalo's floor file and an operator's alike. A TLS 1.3 suite outside the profile, or no ClientHello, raises `ProfileUnavailableError` for every Kafka TLS client. TLS 1.2 on offer raises it for a client with no TLS 1.2 exception. An operator's file was taken on trust before. See [transport/kafka-security.md](transport/kafka-security.md#tls-floor).
 
 **Consumer adjustment** -- an operator's OpenSSL config sets `MinProtocol` and `Ciphersuites` to the profile's, as scalo's floor file does, with `MinProtocol = TLSv1.2` where a client's exception enables TLS 1.2.
 
@@ -57,7 +59,7 @@ A `TlsException` named `cnsa2`, `cnsa2-strict` or `public-web`, in any case, rai
 
 ## 2.32.22 -- A TLS exception reaches only the hosts it names (BEHAVIOUR CHANGE)
 
-`HttpClient` and `AsyncHttpClient` with a `tls_exception` need `origins=` (or `http_client.origins`), the URLs they reach, and raise `ValueError` without them. A request or redirect to any other origin raises `scalo.http.OriginError` before it connects. A Kafka `versions: tls12` exception loads only under an operator's OpenSSL config at `OPENSSL_CONF`. With it unset the client raises `ProfileUnavailableError` in place of the warning. A file at `OPENSSL_CONF` that scalo can't read or write, that another user owns, or that group or others can write raises `ProfileUnavailableError` for every Kafka TLS client, where it was taken as the operator's. See [api/http-client.md](api/http-client.md#tls) and [transport/kafka.md](transport/kafka.md#tls-floor).
+`HttpClient` and `AsyncHttpClient` with a `tls_exception` need `origins=` (or `http_client.origins`), the URLs they reach, and raise `ValueError` without them. A request or redirect to any other origin raises `scalo.http.OriginError` before it connects. A Kafka `versions: tls12` exception loads only under an operator's OpenSSL config at `OPENSSL_CONF`. With it unset the client raises `ProfileUnavailableError` in place of the warning. A file at `OPENSSL_CONF` that scalo can't read or write, that another user owns, or that group or others can write raises `ProfileUnavailableError` for every Kafka TLS client, where it was taken as the operator's. See [api/http-client.md](api/http-client.md#tls) and [transport/kafka-security.md](transport/kafka-security.md#tls-floor).
 
 **Consumer adjustment** -- an HTTP client with an exception lists its hosts in `origins`, with any host a redirect reaches. A TLS 1.2 Kafka broker points `openssl_conf` or `extraEnv.OPENSSL_CONF` at an OpenSSL config of the app's own, owned by its user or root with mode 0600 or 0644.
 
@@ -98,17 +100,17 @@ version_check:
 
 In code, `ssl_context(exception=...)`, `server_ssl_context(exception=...)` and `HttpClient(tls_exception=...)` take a `TlsException`. `HttpClient.from_cascade()` reads `http_client.tls.profile` and `http_client.tls.exception`. `OpenBaoConfig` and `KubernetesConfig` take `tls_exception`, read from `tls.exception` in their `secrets` section. A Kubernetes API server on k3s's P-256 chain or a managed cluster's RSA one needs it. The Python API moves with it:
 
-| Was | Now |
-| --- | --- |
-| `CryptoProfile.STANDARD`, `CryptoProfile.wider()`, `CryptoProfile.has_tls12()` | `CryptoProfile.DEFAULT`, `CryptoProfile.takes_exceptions()` |
-| `TlsProfiles`, `ProfileOptions`, `PqcMode` | none: an exception goes on the connection |
-| `CryptoProfile.openssl_lists(allow_tls12)`, `OpenSslLists.apply_groups_and_sigalgs` | `CryptoProfile.openssl_lists()`, which always sets groups and signatures |
-| `config_text(profile, allow_tls12)`, `Floor(profile, allow_tls12)` | `config_text(profile)`, `Floor(profile, tls12)`, `tls12` the exception's name or None |
-| the parity fixture, in the tests | `scalo/crypto/data/crypto_profiles_parity.json`, shipped beside IANA's three TLS registries |
+Each old name and what replaces it:
+
+- `CryptoProfile.STANDARD`, `CryptoProfile.wider()`, `CryptoProfile.has_tls12()` -- now `CryptoProfile.DEFAULT`, `CryptoProfile.takes_exceptions()`
+- `TlsProfiles`, `ProfileOptions`, `PqcMode` -- now none: an exception goes on the connection
+- `CryptoProfile.openssl_lists(allow_tls12)`, `OpenSslLists.apply_groups_and_sigalgs` -- now `CryptoProfile.openssl_lists()`, which always sets groups and signatures
+- `config_text(profile, allow_tls12)`, `Floor(profile, allow_tls12)` -- now `config_text(profile)`, `Floor(profile, tls12)`, `tls12` the exception's name or None
+- the parity fixture, in the tests -- now `scalo/crypto/data/crypto_profiles_parity.json`, shipped beside IANA's three TLS registries
 
 ## 2.32.20 -- A Kafka connection takes a TLS exception, and owns its TLS lists (BEHAVIOUR CHANGE)
 
-A Kafka `tls.exception` widens `ssl.curves.list`, `ssl.sigalgs.list` and the TLS 1.2 suites in `ssl.cipher.suites`. A TLS 1.3 suite in it raises, because librdkafka takes those only from the `OPENSSL_CONF` floor file. A config or a client's defaults that set `ssl.cipher.suites`, `ssl.curves.list` or `ssl.sigalgs.list` raise `ValueError` naming the exception axis to use. `versions: tls12` builds with `OPENSSL_CONF` unset or naming an operator's file, and raises under a floor file scalo writes. See [transport/kafka.md](transport/kafka.md#tls).
+A Kafka `tls.exception` widens `ssl.curves.list`, `ssl.sigalgs.list` and the TLS 1.2 suites in `ssl.cipher.suites`. A TLS 1.3 suite in it raises, because librdkafka takes those only from the `OPENSSL_CONF` floor file. A config or a client's defaults that set `ssl.cipher.suites`, `ssl.curves.list` or `ssl.sigalgs.list` raise `ValueError` naming the exception axis to use. `versions: tls12` builds with `OPENSSL_CONF` unset or naming an operator's file, and raises under a floor file scalo writes. See [transport/kafka-security.md](transport/kafka-security.md#tls).
 
 **Consumer adjustment** -- move a raw TLS list into `tls.exception`. A broker with TLS 1.2 alone moves to TLS 1.3, or takes `versions: tls12` with the floor off: `openssl_conf: ""` in the deployment contract.
 
@@ -126,7 +128,9 @@ The masked output changes in three places:
 
 ## 2.32.19 -- CEL runs on grippo, and common-expression-language is gone (BEHAVIOUR CHANGE)
 
-`scalo.expression` and `scalo.rules` run on grippo, its own checks where they cover an expression and cel-rust 0.16.1 elsewhere, so both are in the base install and need no Rust toolchain on any platform. The `expression` extra is empty. `Program.execute` takes a mapping, which reaches CEL as JSON: a `datetime` is an RFC 3339 string in UTC for `timestamp()`, a `timedelta` is `<n>s` for `duration()`, and a `Decimal`, UUID or IP address is its string. `bytes` raise `TypeError`, and NaN or an infinity raises `ValueError`. An evaluation error is a `ValueError` naming cel's error, such as `missing_root`, where it was a `RuntimeError` or `TypeError`. An ordering with NaN is `false`, and `has(name)` on a bare name evaluates. A syntax error is one diagnostic, cel's first parse error, where the CEL library reported each. Text cel's lexer can't read, a vertical tab for one, is refused whole, as scalo-rs refuses it. `scalo._grippo` is gone, and a grippo panic is `grippo.PanicError`, an `Exception`. See [api/expression.md](api/expression.md).
+`scalo.expression` and `scalo.rules` run on grippo, its own checks where they cover an expression and cel-rust 0.16.1 elsewhere, so both are in the base install and need no Rust toolchain on any platform. The `expression` extra is empty. `Program.execute` takes a mapping, which reaches CEL as JSON: a `datetime` is an RFC 3339 string in UTC for `timestamp()`, a `timedelta` is `<n>s` for `duration()`, and a `Decimal`, UUID or IP address is its string. `bytes` raise `TypeError`, and NaN or an infinity raises `ValueError`.
+
+An evaluation error is a `ValueError` naming cel's error, such as `missing_root`, where it was a `RuntimeError` or `TypeError`. An ordering with NaN is `false`, and `has(name)` on a bare name evaluates. A syntax error is one diagnostic, cel's first parse error, where the CEL library reported each. Text cel's lexer can't read, a vertical tab for one, is refused whole, as scalo-rs refuses it. `scalo._grippo` is gone, and a grippo panic is `grippo.PanicError`, an `Exception`. See [api/expression.md](api/expression.md).
 
 **Consumer adjustment** -- pass a mapping to `program.execute`, not a `cel.Context`, and compare a timestamp with `timestamp(field)`. Catch `ValueError` or `EVALUATION_ERRORS`, not `RuntimeError`. Pass bytes as a string. Drop `common-expression-language` from an image or lock that named it.
 
@@ -138,19 +142,19 @@ A contract with a `memory` block limits the compose service to `MemoryProfile.li
 
 ## 2.32.18 -- Under an operator's `OPENSSL_CONF`, a later Kafka client only warns (BEHAVIOUR CHANGE)
 
-Where `OPENSSL_CONF` names a file scalo didn't write, a later Kafka TLS client that needs a higher `MinProtocol` or other TLS 1.3 suites logs a warning and is built, as in scalo-rs, where it raised `ProfileUnavailableError`. Where scalo wrote the floor file it still raises. See [transport/kafka.md](transport/kafka.md#tls).
+Where `OPENSSL_CONF` names a file scalo didn't write, a later Kafka TLS client that needs a higher `MinProtocol` or other TLS 1.3 suites logs a warning and is built, as in scalo-rs, where it raised `ProfileUnavailableError`. Where scalo wrote the floor file it still raises. See [transport/kafka-security.md](transport/kafka-security.md#tls).
 
 **Consumer adjustment** -- none.
 
 ## 2.32.18 -- A Kafka client on a profile with other groups shares the TLS floor (BEHAVIOUR CHANGE)
 
-A later Kafka TLS client raises `ProfileUnavailableError` only when its floor would raise the first client's `MinProtocol` or change its TLS 1.3 `Ciphersuites`. A `cnsa2` or `cnsa2-strict` client after a `standard` one is built, with a warning, and offers its own groups and signature algorithms through `ssl.curves.list` and `ssl.sigalgs.list`. See [transport/kafka.md](transport/kafka.md#tls).
+A later Kafka TLS client raises `ProfileUnavailableError` only when its floor would raise the first client's `MinProtocol` or change its TLS 1.3 `Ciphersuites`. A `cnsa2` or `cnsa2-strict` client after a `standard` one is built, with a warning, and offers its own groups and signature algorithms through `ssl.curves.list` and `ssl.sigalgs.list`. See [transport/kafka-security.md](transport/kafka-security.md#tls).
 
 **Consumer adjustment** -- none. A client with TLS 1.2 off still raises after a first client with it on, so build the TLS 1.3-only client first.
 
 ## 2.32.17 -- Kafka has scalo-rs's `tls` section and TLS floor, and `verify_ssl` is gone (BEHAVIOUR CHANGE)
 
-A Kafka config's `tls` section, or the cascade's `kafka.tls`, sets the profile, trust, CA files and client identity, as in scalo-rs. Over `ssl` or `sasl_ssl` every client sets `ssl.cipher.suites` to the profile's AES-256-GCM suites, the cnsa2 profiles set `ssl.curves.list` and `ssl.sigalgs.list`, and a client with no CA named trusts `SSL_CERT_FILE`, `SSL_CERT_DIR` or librdkafka's `probe`. The first TLS client sets the profile's version floor and TLS 1.3 suites through a scoped `OPENSSL_CONF` file, and a self-test fails it closed with `ProfileUnavailableError` when librdkafka ignores the floor. The `verify_ssl` argument is gone from every client, `merge_config`, `get_default_config`, `external_sasl_scram` and `provider_config`, and `metrics` is keyword-only on `KafkaConsumer` and `AsyncKafkaConsumer`. See [transport/kafka.md](transport/kafka.md#tls).
+A Kafka config's `tls` section, or the cascade's `kafka.tls`, sets the profile, trust, CA files and client identity, as in scalo-rs. Over `ssl` or `sasl_ssl` every client sets `ssl.cipher.suites` to the profile's AES-256-GCM suites, the cnsa2 profiles set `ssl.curves.list` and `ssl.sigalgs.list`, and a client with no CA named trusts `SSL_CERT_FILE`, `SSL_CERT_DIR` or librdkafka's `probe`. The first TLS client sets the profile's version floor and TLS 1.3 suites through a scoped `OPENSSL_CONF` file, and a self-test fails it closed with `ProfileUnavailableError` when librdkafka ignores the floor. The `verify_ssl` argument is gone from every client, `merge_config`, `get_default_config`, `external_sasl_scram` and `provider_config`, and `metrics` is keyword-only on `KafkaConsumer` and `AsyncKafkaConsumer`. See [transport/kafka-security.md](transport/kafka-security.md#tls).
 
 **Consumer adjustment** -- drop `verify_ssl`, and trust a private broker CA with `tls.ca_paths`. A broker with no ECDHE AES-256-GCM suite needs a raw `ssl.cipher.suites`. Pass `metrics=` by name. Build a process's first Kafka TLS client before any plaintext one, and on its strongest profile, or a later client raises.
 
@@ -180,7 +184,7 @@ A Kafka config's `tls` section, or the cascade's `kafka.tls`, sets the profile, 
 
 ## 2.32.17 -- The secrets disk cache derives its key with HKDF-SHA384 (BEHAVIOUR CHANGE)
 
-The disk cache writes envelope version 2, keyed through HKDF-SHA384 with a new salt, as scalo-rs 2.14.67 does. A version 1 entry reads as a miss: the file is dropped and the secret fetched from its source. See [api/secrets.md](api/secrets.md#caching).
+The disk cache writes envelope version 2, keyed through HKDF-SHA384 with a new salt, as scalo-rs 2.14.67 does. A version 1 entry reads as a miss: the file is dropped and the secret fetched from its source. See [api/secrets-operations.md](api/secrets-operations.md#caching).
 
 **Consumer adjustment** -- none for one app. Apps that share a cache directory move to this release and scalo-rs 2.14.67 together, or each refetches what the other wrote.
 
@@ -268,18 +272,18 @@ An env value was parsed as TOML. It is typed by scalo-rs's rule, so `True`, `1e3
 
 ## 2.32.16 -- Config names follow scalo-rs (RENAME)
 
-| Old | New |
-|-----|-----|
-| `logging.*` section, env `LOGGING__*` | `logger.*`, env `LOGGER__*` |
-| `metrics.opentelemetry.*` | `metrics.otel.*` |
-| `metrics.opentelemetry.export_interval_millis`, `export_timeout_millis` | `metrics.otel.export_interval_secs`, `export_timeout_secs`, in seconds |
-| `otel_tracing.batch_scheduled_delay_millis`, `export_timeout_millis` | `otel_tracing.batch_scheduled_delay_ms`, `export_timeout_ms` |
+Each old name and its new name:
+
+- `logging.*` section, env `LOGGING__*` -- now `logger.*`, env `LOGGER__*`
+- `metrics.opentelemetry.*` -- now `metrics.otel.*`
+- `metrics.opentelemetry.export_interval_millis`, `export_timeout_millis` -- now `metrics.otel.export_interval_secs`, `export_timeout_secs`, in seconds
+- `otel_tracing.batch_scheduled_delay_millis`, `export_timeout_millis` -- now `otel_tracing.batch_scheduled_delay_ms`, `export_timeout_ms`
 
 The old names are read for this release beneath the new ones, so a key set under both takes the new name's value, and each old name logs one warning. **Consumer adjustment** -- rename the keys in config files, Helm values and env before the next release, which reads only the new names.
 
 ## 2.32.16 -- HTTP retries and Kafka defaults follow scalo-rs (BEHAVIOUR CHANGE)
 
-`HttpClient` and `AsyncHttpClient` retry a 408, 429, 500, 502, 503 or 504, honour `Retry-After`, and wait 100 ms doubling to 30 s. A 501 or 505 is no longer retried, a 408 or 429 now is, and PURGE and any other method outside GET, HEAD, PUT, DELETE and OPTIONS is sent once unless it carries an idempotency key. `retries` counts the retries after the first attempt, so the default 3 makes 4 attempts where it made 3. A 10 s connect timeout is new. See [api/http-client.md](api/http-client.md#retry-policy).
+`HttpClient` and `AsyncHttpClient` retry a 408, 429, 500, 502, 503 or 504, honour `Retry-After`, and wait 100 ms doubling to 30 s. A 501 or 505 is no longer retried, a 408 or 429 now is, and PURGE and any other method outside GET, HEAD, PUT, DELETE and OPTIONS is sent once unless it carries an idempotency key. `retries` counts the retries on top of the initial attempt, so the default 3 makes 4 attempts where it made 3. A 10 s connect timeout is new. See [api/http-client.md](api/http-client.md#retry-policy).
 
 `PRODUCER_DEFAULTS` sets `enable.idempotence: true`, and `CONSUMER_DEFAULTS` sets `partition.assignment.strategy: cooperative-sticky`, as scalo-rs does. A user `message.timeout.ms` now replaces the default `delivery.timeout.ms`.
 
@@ -291,7 +295,7 @@ The old names are read for this release beneath the new ones, so a key set under
 
 ## 2.32.16 -- The secrets disk cache moves to `<user cache dir>/scalo/secrets` (BEHAVIOUR CHANGE)
 
-With no `directory` and no `SECRETS_CACHE_DIR`, the disk tier writes under `<user cache dir>/scalo/secrets`, scalo-rs's directory, where it wrote `$XDG_CACHE_HOME/hs-secrets` or `scalo/secrets-cache`. On macOS that is `~/Library/Caches`. For one release it also reads and deletes entries at the old default and takes its `.salt`, so a warm cache keeps serving. See [api/secrets.md](api/secrets.md#caching). **Consumer adjustment** -- a volume or cleanup job that names the old path names the new one, or sets `SECRETS_CACHE_DIR`.
+With no `directory` and no `SECRETS_CACHE_DIR`, the disk tier writes under `<user cache dir>/scalo/secrets`, scalo-rs's directory, where it wrote `$XDG_CACHE_HOME/hs-secrets` or `scalo/secrets-cache`. On macOS that is `~/Library/Caches`. For one release it also reads and deletes entries at the old default and takes its `.salt`, so a warm cache keeps serving. See [api/secrets-operations.md](api/secrets-operations.md#caching). **Consumer adjustment** -- a volume or cleanup job that names the old path names the new one, or sets `SECRETS_CACHE_DIR`.
 
 ## 2.32.16 -- `ConfigReloader` reloads only when a watched file changes (BEHAVIOUR CHANGE)
 
@@ -323,7 +327,9 @@ The poll reloaded every `poll_interval` whether or not anything changed, firing 
 
 ## 2.32.16 -- The log throttle is scalo-rs's token bucket (BEHAVIOUR CHANGE)
 
-`setup()` throttles with a token bucket per line signature, as scalo-rs does: burst 50 and one token a second by default, set by `LOG_THROTTLE_ENABLED`, `LOG_THROTTLE_BURST` and `LOG_THROTTLE_RATE` or by `setup(throttle=ThrottleConfig(...))`. A signature leaves out `request_id`, `trace_id` and `span_id` and keeps every other field and the call site. A dropped line is no longer counted into a `(suppressed N similar)` suffix on the next one. `setup(rate_limit_sec=N)` still works for this release with one warning, as `ThrottleConfig(enabled=True, burst=1, rate=1 / N)`. A record reaching both the console and a log file now passes the throttle once, where the file sink got none of the lines while `rate_limit_sec` was set. See [core-pillars/logging.md](core-pillars/logging.md#throttling-and-the-record-path). **Consumer adjustment** -- replace `rate_limit_sec=N` with `throttle=ThrottleConfig(enabled=True, ...)` or the `LOG_THROTTLE_*` variables, and stop matching `(suppressed N similar)` in log searches. `RateLimitFilter` used on its own is unchanged.
+`setup()` throttles with a token bucket per line signature, as scalo-rs does: burst 50 and one token a second by default, set by `LOG_THROTTLE_ENABLED`, `LOG_THROTTLE_BURST` and `LOG_THROTTLE_RATE` or by `setup(throttle=ThrottleConfig(...))`. A signature leaves out `request_id`, `trace_id` and `span_id` and keeps every other field and the call site. A dropped line is no longer counted into a `(suppressed N similar)` suffix on the next one. `setup(rate_limit_sec=N)` still works for this release with one warning, as `ThrottleConfig(enabled=True, burst=1, rate=1 / N)`. A record reaching both the console and a log file now passes the throttle once, where the file sink got none of the lines while `rate_limit_sec` was set. See [core-pillars/logging-output.md](core-pillars/logging-output.md#throttling-and-the-record-path).
+
+**Consumer adjustment** -- replace `rate_limit_sec=N` with `throttle=ThrottleConfig(enabled=True, ...)` or the `LOG_THROTTLE_*` variables, and stop matching `(suppressed N similar)` in log searches. `RateLimitFilter` used on its own is unchanged.
 
 ## 2.32.16 -- The scaling memory gate defaults to 0.8 (BEHAVIOUR CHANGE)
 
@@ -335,11 +341,13 @@ The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` o
 
 ## 2.32.16 -- TLS profiles are scalo-rs's (BEHAVIOUR CHANGE)
 
-`CryptoProfile` is `STRONG` (the default), `COMMERCIAL` and `CNSA2`, with scalo-rs's TLS 1.2 suites and groups. `strong` keeps TLS 1.2 on by default for this release, on its two AES-256-GCM suites, so a TLS 1.2-only peer on the old `PROD` default still connects. The release after makes `strong` TLS 1.3 only, as scalo-rs's is. TLS 1.2 is the cascade key `tls.profiles.<profile>.allow_tls12`, and the env valves are the cascade keys `tls.verify` and `tls.allow_weak`. `PROD`, `DEVTEST` and `HIGHSEC` map onto `strong`, `strong` and `cnsa2`, and `SCALO_TLS_VERIFY` and `SCALO_TLS_ALLOW_WEAK` still work, each for one release with a deprecation warning. See [api/crypto.md](api/crypto.md). **Consumer adjustment** -- for a peer with no TLS 1.3, set `tls.profiles.strong.allow_tls12: true` now, or pass `CryptoProfile.COMMERCIAL`, so it keeps working when the default flips. `allow_tls12: false` opts into TLS 1.3 only today. Move the env valves to `tls.verify` and `tls.allow_weak`, and the old names to the new ones.
+`CryptoProfile` is `STRONG` (the default), `COMMERCIAL` and `CNSA2`, with scalo-rs's TLS 1.2 suites and groups. `strong` keeps TLS 1.2 on by default for this release, on its two AES-256-GCM suites, so a TLS 1.2-only peer on the old `PROD` default still connects. The release after makes `strong` TLS 1.3 only, as scalo-rs's is. TLS 1.2 is the cascade key `tls.profiles.<profile>.allow_tls12`, and the env valves are the cascade keys `tls.verify` and `tls.allow_weak`. `PROD`, `DEVTEST` and `HIGHSEC` map onto `strong`, `strong` and `cnsa2`, and `SCALO_TLS_VERIFY` and `SCALO_TLS_ALLOW_WEAK` still work, each for one release with a deprecation warning. See [api/crypto.md](api/crypto.md).
+
+**Consumer adjustment** -- for a peer with no TLS 1.3, set `tls.profiles.strong.allow_tls12: true` now, or pass `CryptoProfile.COMMERCIAL`, so it keeps working when the default flips. `allow_tls12: false` opts into TLS 1.3 only today. Move the env valves to `tls.verify` and `tls.allow_weak`, and the old names to the new ones.
 
 ## 2.32.16 -- OpenBao reads Vault's env names, with a 60 s timeout (BEHAVIOUR CHANGE)
 
-`timeout_secs` defaults to 60, the Vault CLI's, where it was 30, and `0` sets no limit. A key the `openbao` section leaves out is read from `VAULT_TOKEN_FILE` or `~/.vault-token`, `VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_K8S_ROLE` and `VAULT_CLIENT_TIMEOUT`, besides the `VAULT_*` names it read before. With no `auth.method`, AppRole or Kubernetes is taken when their env names are set and no token is found. The `vault` section, source `provider` and `provider=` name still work, each for one release with a deprecation warning. See [api/secrets.md](api/secrets.md#openbao-connection). **Consumer adjustment** -- rename `vault` to `openbao`. On a machine with a `~/.vault-token`, a section with no token now uses it.
+`timeout_secs` defaults to 60, the Vault CLI's, where it was 30, and `0` sets no limit. A key the `openbao` section leaves out is read from `VAULT_TOKEN_FILE` or `~/.vault-token`, `VAULT_CACERT`, `VAULT_SKIP_VERIFY`, `VAULT_K8S_ROLE` and `VAULT_CLIENT_TIMEOUT`, besides the `VAULT_*` names it read before. With no `auth.method`, AppRole or Kubernetes is taken when their env names are set and no token is found. The `vault` section, source `provider` and `provider=` name still work, each for one release with a deprecation warning. See [api/secrets-providers.md](api/secrets-providers.md#openbao-connection). **Consumer adjustment** -- rename `vault` to `openbao`. On a machine with a `~/.vault-token`, a section with no token now uses it.
 
 ## 2.32.16 -- The JSON log line is scalo-rs's (BEHAVIOUR CHANGE)
 
@@ -347,7 +355,7 @@ The payload's `os` is `linux`, `macos` or `windows` and its `arch` is `x86_64` o
 
 ## 2.32.16 -- An OpenBao 403 from a bad token serves the stale cache (BEHAVIOUR CHANGE)
 
-Every OpenBao 403 raised `SecretPermissionError`, so an expired or revoked token dropped the cached secret and every read failed. On a 403 the provider now reads `auth/token/lookup-self`. A refused lookup raises `AuthenticationError`, which serves the stale copy within `stale_grace_secs`, and AppRole or Kubernetes logs in again on the next read. A policy denial stays `SecretPermissionError`. See [api/secrets.md](api/secrets.md#when-a-read-fails). **Consumer adjustment** -- code that caught `SecretPermissionError` to spot a bad token catches `AuthenticationError`. A token made with `no_default_policy` can't read its own lookup, so its 403s read as a bad token.
+Every OpenBao 403 raised `SecretPermissionError`, so an expired or revoked token dropped the cached secret and every read failed. On a 403 the provider now reads `auth/token/lookup-self`. A refused lookup raises `AuthenticationError`, which serves the stale copy within `stale_grace_secs`, and AppRole or Kubernetes logs in again on the next read. A policy denial stays `SecretPermissionError`. See [api/secrets-operations.md](api/secrets-operations.md#when-a-read-fails). **Consumer adjustment** -- code that caught `SecretPermissionError` to spot a bad token catches `AuthenticationError`. A token made with `no_default_policy` can't read its own lookup, so its 403s read as a bad token.
 
 ## 2.32.16 -- Managed policy refuses more secrets, and an unreadable store fails the load (BEHAVIOUR CHANGE)
 
@@ -385,7 +393,7 @@ A page token is base64url JSON with an HMAC-SHA256, so a client can read the off
 
 ## 2.32.12 -- Credential names read past `data`, `primary` and `secondary` (BEHAVIOUR CHANGE)
 
-`pgpass` is a sensitive field, and a trailing `data`, `primary` or `secondary` is read past as `value` and `hash` are, so `PGPASS`, `privateKeyData`, `x-api-key-primary` and `client_secret_secondary` mask. A bare `key`, `keys`, `value` or `values` masks when the name of the mapping or list holding it is a credential, so `client_auth={"key": ...}` and `credentials={"key": ...}` mask and `partitioner={"key": ...}` does not. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md#layer-2-field-name-regex). **Consumer adjustment** -- expect more masking, and log a value an operator must read under a name that holds no field.
+`pgpass` is a sensitive field, and a trailing `data`, `primary` or `secondary` is read past as `value` and `hash` are, so `PGPASS`, `privateKeyData`, `x-api-key-primary` and `client_secret_secondary` mask. A bare `key`, `keys`, `value` or `values` masks when the name of the mapping or list holding it is a credential, so `client_auth={"key": ...}` and `credentials={"key": ...}` mask and `partitioner={"key": ...}` does not. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex). **Consumer adjustment** -- expect more masking, and log a value an operator must read under a name that holds no field.
 
 ## 2.32.11 -- Hashed redaction labels are HMAC-SHA256, cut to 16 hex (BEHAVIOUR CHANGE)
 
@@ -397,7 +405,9 @@ L1 read only each rule's keywords and `secretGroup` from `gitleaks.toml`. It app
 
 ## 2.32.11 -- Credential names match their last words, and a card needs evidence (BEHAVIOUR CHANGE)
 
-A name is a credential when its last words spell a sensitive field, so `TokenElevationType`, `PasswordLastSet`, `tokens_used`, `token_count`, `max_tokens`, `tokenizer`, `mapping`, `author`, `oauth`, `is_private` and `LogonSession` keep their values where the substring rule masked them. A trailing `value`, `pem`, `hash`, version (`v2`) or number word is read past, a short term's plural such as `tokens` masks any value but a number, and a field of six letters or more may end the last word part-way or take a plural (`PGPASSWORD`, `passwords`). `session` and `private` are no longer fields, and `bearer_token` and `session_key` are. A Luhn-valid number is a card only when it is printed as 4-4-4-4, 4-6-5 or 4-6-4 with one separator, or follows `card`, `creditcard`, `cc`, `pan`, `visa`, `mastercard` or `amex` as a whole word within 30 characters, where a word inside a redaction label doesn't count. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md#layer-2-field-name-regex). **Consumer adjustment** -- a bare 16-digit number in a log line is no longer redacted, so log a card under a name or a card word if it must be masked, and expect a field the substring rule masked, such as `session_timeout_ms`, to show.
+A name is a credential when its last words spell a sensitive field, so `TokenElevationType`, `PasswordLastSet`, `tokens_used`, `token_count`, `max_tokens`, `tokenizer`, `mapping`, `author`, `oauth`, `is_private` and `LogonSession` keep their values where the substring rule masked them. A trailing `value`, `pem`, `hash`, version (`v2`) or number word is read past, a short term's plural such as `tokens` masks any value but a number, and a field of six letters or more may end the last word part-way or take a plural (`PGPASSWORD`, `passwords`). `session` and `private` are no longer fields, and `bearer_token` and `session_key` are.
+
+A Luhn-valid number is a card only when it is printed as 4-4-4-4, 4-6-5 or 4-6-4 with one separator, or follows `card`, `creditcard`, `cc`, `pan`, `visa`, `mastercard` or `amex` as a whole word within 30 characters, where a word inside a redaction label doesn't count. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex). **Consumer adjustment** -- a bare 16-digit number in a log line is no longer redacted, so log a card under a name or a card word if it must be masked, and expect a field the substring rule masked, such as `session_timeout_ms`, to show.
 
 ## 2.32.10 -- `DirectoryConfigStore` reads return deep copies (BEHAVIOUR CHANGE)
 
@@ -421,7 +431,7 @@ It returned `libgit2-1.7` for every release but trixie, so an image on bookworm,
 
 ## 2.32.4 -- The secrets disk cache is keyed by backend and principal (BEHAVIOUR CHANGE)
 
-A disk entry was keyed `<provider name>:<path>:<key>`, so managers reading one path from different backends or principals shared it, and colons could collide. It is keyed by the provider's `cache_identity`, the path and the sub-key, and old entries are not read. See [api/secrets.md](api/secrets.md#caching). **Consumer adjustment** -- a custom `SecretProvider` whose reads depend on its config overrides `cache_identity(salt)`, passing each credential through `credential_digest(value, salt)`.
+A disk entry was keyed `<provider name>:<path>:<key>`, so managers reading one path from different backends or principals shared it, and colons could collide. It is keyed by the provider's `cache_identity`, the path and the sub-key, and old entries are not read. See [api/secrets-operations.md](api/secrets-operations.md#caching). **Consumer adjustment** -- a custom `SecretProvider` whose reads depend on its config overrides `cache_identity(salt)`, passing each credential through `credential_digest(value, salt)`.
 
 ## 2.32.4 -- A Kafka consume error no longer skips its batch on the next commit (BEHAVIOUR CHANGE)
 
@@ -445,7 +455,9 @@ Broker calls that waited forever wait at most `socket.timeout.ms` (30 s unset), 
 
 ## 2.31.20 -- `matches()` needs `allow_regex` (BEHAVIOUR CHANGE)
 
-The expression profile rejects `matches()` unless it allows regex, as scalo-rs's does, because regex cost per record is unbounded. `validate`, `diagnose`, `compile_expression`, `evaluate`, `evaluate_condition` and `transpile_to_clickhouse` all enforce it. The profile is now `ProfileConfig` (`allow_regex`, `allow_iteration`, `allow_time`), read from the cascade's `expression` key, and `validate`, `diagnose`, `compile_expression` and `transpile_to_clickhouse` take `profile=` to override it per call. `matches` moved from `ALLOWED_FUNCTIONS` to `DISALLOWED_FUNCTIONS` and `RESTRICTED_REGEX`. The profile check reads string and bytes literals (quoted, triple-quoted and raw), `//` comments and the gap before a call the way CEL's lexer does. A function name inside a literal or comment is no longer reported, so `msg.contains("map(x)")` validates clean. A call hidden behind a raw literal's backslash, a triple-quoted literal, a comment, or a tab or newline before its `(` is refused, where it validated clean and ran: `r"\" == "x" || x.matches("a")` and `x.matches//\n("a")` are two. See [api/expression.md](api/expression.md#the-expression-profile).
+The expression profile rejects `matches()` unless it allows regex, as scalo-rs's does, because regex cost per record is unbounded. `validate`, `diagnose`, `compile_expression`, `evaluate`, `evaluate_condition` and `transpile_to_clickhouse` all enforce it. The profile is now `ProfileConfig` (`allow_regex`, `allow_iteration`, `allow_time`), read from the cascade's `expression` key, and `validate`, `diagnose`, `compile_expression` and `transpile_to_clickhouse` take `profile=` to override it per call. `matches` moved from `ALLOWED_FUNCTIONS` to `DISALLOWED_FUNCTIONS` and `RESTRICTED_REGEX`.
+
+The profile check reads string and bytes literals (quoted, triple-quoted and raw), `//` comments and the gap before a call the way CEL's lexer does. A function name inside a literal or comment is no longer reported, so `msg.contains("map(x)")` validates clean. A call hidden behind a raw literal's backslash, a triple-quoted literal, a comment, or a tab or newline before its `(` is refused, where it validated clean and ran: `r"\" == "x" || x.matches("a")` and `x.matches//\n("a")` are two. See [api/expression.md](api/expression.md#the-expression-profile).
 
 **Consumer adjustment** -- an app that validates, evaluates or transpiles regex conditions sets `expression.allow_regex: true` in its config, or passes `profile=ProfileConfig(allow_regex=True)`. A test that expects `matches` in `ALLOWED_FUNCTIONS` looks in `RESTRICTED_REGEX`.
 
@@ -475,13 +487,13 @@ New `scalo.rules`, needing the `expression` extra: ordered first-match rule sets
 
 ## 2.31.15 -- A configured secrets provider with no SDK is left out, not fatal (BEHAVIOUR CHANGE)
 
-`SecretsManager.from_config` caught `ImportError` for a provider whose extra is not installed, but the providers raise `ProviderNotAvailableError`. The warning never fired and `from_config` raised at startup. It logs the warning and returns without that provider. Using the provider raises `ProviderNotConfiguredError`, and a named source falls back to ENV. See [api/secrets.md](api/secrets.md#a-provider-whose-sdk-is-not-installed).
+`SecretsManager.from_config` caught `ImportError` for a provider whose extra is not installed, but the providers raise `ProviderNotAvailableError`. The warning never fired and `from_config` raised at startup. It logs the warning and returns without that provider. Using the provider raises `ProviderNotConfiguredError`, and a named source falls back to ENV. See [api/secrets-providers.md](api/secrets-providers.md#a-provider-whose-sdk-is-not-installed).
 
 **Consumer adjustment** -- code that relied on the startup exception to catch a missing extra checks that the provider is in `health_check()`, or builds it directly (`AWSProvider(...)`), which still raises `ProviderNotAvailableError`.
 
 ## 2.31.14 -- The AWS secrets provider has no default region (BEHAVIOUR CHANGE)
 
-`AWSConfig.region` defaults to `None`, and the client sets a region only when one is configured. `SecretsManager.from_config` takes it from `aws.region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`. An unset region was forced to `us-east-1`, so a deployment with no region configured read and wrote secrets in the wrong region. It goes to the SDK, which reads the active profile's region. With none, every call fails because botocore cannot build a client (`NoRegionError`). scalo-rs dropped the same default in 2.12.3. See [api/secrets.md](api/secrets.md#aws-region-kms-key-and-deletion-window).
+`AWSConfig.region` defaults to `None`, and the client sets a region only when one is configured. `SecretsManager.from_config` takes it from `aws.region`, then `AWS_REGION`, then `AWS_DEFAULT_REGION`. An unset region was forced to `us-east-1`, so a deployment with no region configured read and wrote secrets in the wrong region. It goes to the SDK, which reads the active profile's region. With none, every call fails because botocore cannot build a client (`NoRegionError`). scalo-rs dropped the same default in 2.12.3. See [api/secrets-providers.md](api/secrets-providers.md#aws-region-kms-key-and-deletion-window).
 
 **Consumer adjustment** -- anything that relied on the `us-east-1` default names the region it means, in `aws.region`, `AWSConfig(region=...)`, `AWS_REGION` or `AWS_DEFAULT_REGION`.
 
@@ -499,7 +511,7 @@ AWS will not read, update or re-create a secret inside its deletion recovery win
 
 ## 2.31.12 -- URL passwords mask to the last `@`, and a list of two names is not a pair (BEHAVIOUR CHANGE)
 
-The password in `scheme://user:password@host` is masked up to the last `@` a host follows, so `postgres://u:ab@cd/ef@host/db`, which logged `cd/ef`, logs as `postgres://u:***REDACTED***@host/db`. The same holds when `?` or `#` follows an `@` in the password. `scalo.logger.filters.mask_url_userinfo` applies the rule to any string. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md#layer-2-field-name-regex).
+The password in `scheme://user:password@host` is masked up to the last `@` a host follows, so `postgres://u:ab@cd/ef@host/db`, which logged `cd/ef`, logs as `postgres://u:***REDACTED***@host/db`. The same holds when `?` or `#` follows an `@` in the password. `scalo.logger.filters.mask_url_userinfo` applies the rule to any string. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex).
 
 A two-item list under a key is no longer read as a `(name, value)` pair, so `{"fields": ["email", "name"]}` is logged whole. A two-item tuple, and a two-item list inside a list or tuple, stay pairs. See [core-pillars/logging.md](core-pillars/logging.md#fields).
 
@@ -507,7 +519,7 @@ A two-item list under a key is no longer read as a `(name, value)` pair, so `{"f
 
 ## 2.31.11 -- Credential names match by substring, in any spelling (BEHAVIOUR CHANGE)
 
-Log fields, dict keys, `key=value` and `key: value` text, and Kafka config reprs mask a value whose name holds a sensitive field anywhere in it, the rule scalo-rs uses. Separators and camelCase do not hide one, so `sasl_password`, `x-api-key`, `secretAccessKey` and `PGPASSWORD`, which went out in clear, are masked. `SENSITIVE_FIELDS` is the union of the scalo-py and scalo-rs lists and the standard's sensitive-field floor, adding `pass`, `pin`, `session`, `private`, `email`, `phone` and qualified keys such as `signing_key`. A URL password holding `@` is masked whole. All of it goes through one matcher, `scalo.logger.filters.is_credential_name`. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md#layer-2-field-name-regex).
+Log fields, dict keys, `key=value` and `key: value` text, and Kafka config reprs mask a value whose name holds a sensitive field anywhere in it, the rule scalo-rs uses. Separators and camelCase do not hide one, so `sasl_password`, `x-api-key`, `secretAccessKey` and `PGPASSWORD`, which went out in clear, are masked. `SENSITIVE_FIELDS` is the union of the scalo-py and scalo-rs lists and the standard's sensitive-field floor, adding `pass`, `pin`, `session`, `private`, `email`, `phone` and qualified keys such as `signing_key`. A URL password holding `@` is masked whole. All of it goes through one matcher, `scalo.logger.filters.is_credential_name`. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-2-field-name-regex).
 
 **Consumer adjustment** -- expect more masking. A longer name that includes a field is masked as well: `token_count`, `tokenizer`, `mapping` (`pin`), `author` (`auth`), `session_timeout_ms` (`session`) and `email_count` (`email`). Log a value an operator must read under a name that holds no field. Code that matches a name against `SENSITIVE_FIELDS` itself calls `is_credential_name` instead.
 
@@ -525,7 +537,7 @@ The classmethod did nothing. The memory cache belongs to each instance, so there
 
 ## 2.31.4 -- `CacheConfig(enabled=False)` turns off the memory cache too (BEHAVIOUR CHANGE)
 
-`enabled=False` used to switch off only the disk tier, and the in-process memory cache still served each value for `ttl_secs`. Every read goes to the provider, there is no stale-grace fallback, and a provider failure raises. See [api/secrets.md](api/secrets.md#caching).
+`enabled=False` used to switch off only the disk tier, and the in-process memory cache still served each value for `ttl_secs`. Every read goes to the provider, there is no stale-grace fallback, and a provider failure raises. See [api/secrets-operations.md](api/secrets-operations.md#caching).
 
 **Consumer adjustment** -- a consumer that wants in-process caching sets `enabled: true`. One that turned caching off so a rotated secret is read at once needs no change.
 
@@ -539,7 +551,7 @@ With `enabled=True` the stale-grace fallback serves from the in-memory tier as w
 
 ## 2.31.4 -- L3 email redaction needs a letter in the domain's last label (BEHAVIOUR CHANGE)
 
-`pkg@1.2.3`, npm and pip specs such as `@scope/pkg@2.0.0`, and `user@10.0.0.1` pass through unredacted. Literal, `%40` and `%2540` addresses are redacted as before. See [core-pillars/scrubbing.md](core-pillars/scrubbing.md#layer-3-email-addresses).
+`pkg@1.2.3`, npm and pip specs such as `@scope/pkg@2.0.0`, and `user@10.0.0.1` pass through unredacted. Literal, `%40` and `%2540` addresses are redacted as before. See [core-pillars/scrubbing-layers.md](core-pillars/scrubbing-layers.md#layer-3-email-addresses).
 
 **Consumer adjustment** -- none. A consumer that must hide a user-at-IPv4 value masks its field by name with `SensitiveDataFilter.add_sensitive_fields`.
 
@@ -631,20 +643,30 @@ Tracebacks are formatted the way the stdlib formats them and scrubbed before any
 
 The names `scalo.deployment` writes into artefacts, and the defaults it falls back on, named one organisation and one product. They are scalo's or the app's, and an app that relied on the old value sets it explicitly. Once it does, every artefact is byte-for-byte what it was with three exceptions: `deployment-contract.json` adds the two new `oci_labels` fields, a secret field's schema adds `x-scalo-secret` and ends with the three marker keys, and `Chart.yaml` names only the app. scalo-rs's section of the same name is the same change.
 
-| Old | New | To keep the old value |
-| --- | --- | --- |
-| Secret schema marker `x-dfe-secret` | `x-scalo-secret`, with `x-dfe-secret` still emitted beside it. Either one in `json_schema_extra` opts a field in. A secret field ends `"x-scalo-secret": true, "x-dfe-secret": true, "writeOnly": true`, the order scalo-rs's `SensitiveString` emits | Nothing: both are emitted. Move every reader to `x-scalo-secret` |
-| Label keys `io.hyperi.profile`, `io.hyperi.app`, `io.hyperi.metrics_port`, `io.hyperi.contract.*` | `io.scalo.*`, under the new `OciLabels.label_namespace` | `OciLabels(label_namespace="io.hyperi")` |
-| `KEY_PREFIX` (`io.hyperi.contract`) | `KEY_SEGMENT` (`contract`), under the label namespace, and `DEFAULT_LABEL_NAMESPACE` (`io.scalo`) | -- |
-| `ContractIdentity.as_dockerfile_labels()`, `as_yaml_annotations(indent=0)` | take the namespace: `as_dockerfile_labels(namespace)`, `as_yaml_annotations(namespace, indent=0)`. New `as_labels(namespace)` returns the keys as a dict | pass `"io.hyperi"` |
-| `DEFAULT_VENDOR` (`HYPERI PTY LIMITED`), the `OciLabels.vendor` default | removed. `vendor` is empty by default, and an empty `vendor` writes no label | `OciLabels(vendor="HYPERI PTY LIMITED")` |
-| `DEFAULT_LICENSE` (`Apache-2.0`), the `OciLabels.licenses` default | removed. `licenses` is empty by default, and an empty licence writes no `org.opencontainers.image.licenses` label and no `# License:` line | `OciLabels(licenses="Apache-2.0")`, or the app's licence |
-| `generate_dockerfile` header `# License:   Apache-2.0` and `# Copyright: (c) 2026 HYPERI PTY LIMITED`, written whatever the contract named | `# License:` follows `OciLabels.licenses` and `# Copyright:` the new `OciLabels.copyright`, each only when set. With neither set the header drops both lines and the `#` after them | `OciLabels(licenses="Apache-2.0", copyright="(c) 2026 HYPERI PTY LIMITED")` writes the header exactly as before. An app that set another licence gets it in the header as well |
-| `DeploymentContract.image_registry` default `localhost:5000`, and `DEFAULT_IMAGE_REGISTRY` | required, with no default. A missing or blank registry raises `ValidationError` when the contract is built. `DEFAULT_IMAGE_REGISTRY` is removed | `image_registry="localhost:5000"`, or the registry the app pushes to |
-| `image_registry_from_cascade() -> str`, falling back to `localhost:5000` | `-> str \| None`, `None` when unset | `image_registry_from_cascade() or "localhost:5000"` |
-| `argocd_repo_url_from_cascade(app_name) -> str`, falling back to `https://github.com/your-org/<app>` | `argocd_repo_url_from_cascade() -> str \| None`. `generate-artefacts` writes no `argocd-application.yaml` without it, and warns on stderr | `deployment.argocd.repo_url` in a config file the cascade reads |
-| `ArgocdConfig().dest_namespace` `dfe` | empty, which deploys into a namespace named after `app_name`. New cascade key `deployment.argocd.dest_namespace`, read by `argocd_dest_namespace_from_cascade()` | `ArgocdConfig(dest_namespace="dfe")`, or `deployment.argocd.dest_namespace: dfe` for `generate-artefacts` |
-| `generate_chart`'s `Chart.yaml` keywords `hyperi` and `dfe`, and maintainer `HyperI` at `https://github.com/hyperi-io` | one keyword, `app_name`, and no `maintainers` block | no setting: an app that wants its keywords or maintainers edits the generated `Chart.yaml` |
+The changes, each with how to keep the old value:
+
+- The secret schema marker `x-dfe-secret` is now `x-scalo-secret`, with `x-dfe-secret` still emitted beside it. Either one in `json_schema_extra` opts a field in. A secret field ends `"x-scalo-secret": true, "x-dfe-secret": true, "writeOnly": true`, the order scalo-rs's `SensitiveString` emits. Both markers are emitted, so nothing needs setting to keep the old one. Move every reader to `x-scalo-secret`.
+- The label keys `io.hyperi.profile`, `io.hyperi.app`, `io.hyperi.metrics_port` and `io.hyperi.contract.*` are now `io.scalo.*`, under the new `OciLabels.label_namespace`. `OciLabels(label_namespace="io.hyperi")` keeps the old keys.
+- `KEY_PREFIX` (`io.hyperi.contract`) is now `KEY_SEGMENT` (`contract`), under the label namespace, and `DEFAULT_LABEL_NAMESPACE` (`io.scalo`) joins it. No setting keeps the old constant.
+- `ContractIdentity.as_dockerfile_labels()` and `as_yaml_annotations(indent=0)` now take the namespace: `as_dockerfile_labels(namespace)` and `as_yaml_annotations(namespace, indent=0)`. The new `as_labels(namespace)` returns the keys as a dict. Passing `"io.hyperi"` keeps the old labels.
+
+## 2.31.0 -- Contract defaults: labels and licence
+
+2.31.0 removes the `vendor`, `licenses` and `copyright` defaults from `OciLabels` and the generated Dockerfile header. Each change below says how to keep the old value:
+
+- `DEFAULT_VENDOR` (`HYPERI PTY LIMITED`), the `OciLabels.vendor` default, is removed. `vendor` is empty by default, and an empty `vendor` writes no label. `OciLabels(vendor="HYPERI PTY LIMITED")` keeps the old value.
+- `DEFAULT_LICENSE` (`Apache-2.0`), the `OciLabels.licenses` default, is removed. `licenses` is empty by default, and an empty licence writes no `org.opencontainers.image.licenses` label and no `# License:` line. `OciLabels(licenses="Apache-2.0")`, or the app's licence, keeps the old value.
+- The `generate_dockerfile` header `# License:   Apache-2.0` and `# Copyright: (c) 2026 HYPERI PTY LIMITED` was written whatever the contract named. Now `# License:` follows `OciLabels.licenses` and `# Copyright:` the new `OciLabels.copyright`, each when set. With neither set the header drops both lines and the `#` after them. `OciLabels(licenses="Apache-2.0", copyright="(c) 2026 HYPERI PTY LIMITED")` writes the header exactly as before. An app that set another licence gets it in the header as well.
+
+## 2.31.0 -- Contract defaults: registry and ArgoCD
+
+2.31.0 also changes the registry, ArgoCD and chart defaults. Each change below says how to keep the old value:
+
+- `DeploymentContract.image_registry` had the default `localhost:5000`, and `DEFAULT_IMAGE_REGISTRY` held it. The field is now required, with no default. A missing or blank registry raises `ValidationError` when the contract is built, and `DEFAULT_IMAGE_REGISTRY` is removed. `image_registry="localhost:5000"`, or the registry the app pushes to, keeps the old value.
+- `image_registry_from_cascade() -> str` fell back to `localhost:5000`. It is now `-> str | None`, `None` when unset. `image_registry_from_cascade() or "localhost:5000"` keeps the old value.
+- `argocd_repo_url_from_cascade(app_name) -> str` fell back to `https://github.com/your-org/<app>`. It is now `argocd_repo_url_from_cascade() -> str | None`, and `generate-artefacts` writes no `argocd-application.yaml` without it and warns on stderr. `deployment.argocd.repo_url` in a config file the cascade reads keeps the old value.
+- `ArgocdConfig().dest_namespace` was `dfe`. It is now empty, which deploys into a namespace named after `app_name`. The new cascade key `deployment.argocd.dest_namespace` is read by `argocd_dest_namespace_from_cascade()`. `ArgocdConfig(dest_namespace="dfe")`, or `deployment.argocd.dest_namespace: dfe` for `generate-artefacts`, keeps the old value.
+- `generate_chart`'s `Chart.yaml` had the keywords `hyperi` and `dfe`, and the maintainer `HyperI` at `https://github.com/hyperi-io`. It now has one keyword, `app_name`, and no `maintainers` block. No setting keeps the old value: an app that wants its keywords or maintainers edits the generated `Chart.yaml`.
 
 scalo-rs's rows for `KafkaSource` consumer groups, the DLQ paths and topic, and the spool and file-output paths have no counterpart here. scalo-py derives no consumer group (every consumer takes an explicit `group_id`) and has no DLQ, spool or file-output module.
 
@@ -657,7 +679,7 @@ scalo-rs's rows for `KafkaSource` consumer groups, the DLQ paths and topic, and 
 
 ## 2.30.2 -- Internal Kafka group ids derive from the client's config (BEHAVIOUR CHANGE)
 
-The consumer that `KafkaClient`, `AsyncKafkaClient` and `ReadOnlyKafkaClient` build for watermark and offset-for-time queries used fixed scalo group ids: `scalo-offset-lookup-<n>`, `scalo-watermark-<n>`, `scalo-async-<n>`, `scalo-async-wm-<n>` and `scalo-readonly-<n>`, where `<n>` was the Python object id of the client. A broker granting groups by prefix refused all five, logging `GroupAuthorizationFailed`. They are one id, `<group.id>-admin`, falling back to `<client.id>-admin` and then `scalo-admin`. See [transport/kafka.md](transport/kafka.md), "Internal consumer groups and broker ACLs".
+The consumer that `KafkaClient`, `AsyncKafkaClient` and `ReadOnlyKafkaClient` build for watermark and offset-for-time queries used fixed scalo group ids: `scalo-offset-lookup-<n>`, `scalo-watermark-<n>`, `scalo-async-<n>`, `scalo-async-wm-<n>` and `scalo-readonly-<n>`, where `<n>` was the Python object id of the client. A broker granting groups by prefix refused all five, logging `GroupAuthorizationFailed`. They are one id, `<group.id>-admin`, falling back to `<client.id>-admin` and then `scalo-admin`. See [Internal consumer groups and broker ACLs](transport/kafka-security.md#internal-consumer-groups-and-broker-acls).
 
 None of those consumers ever joined its group or committed an offset, and `<n>` changed with every process, so no offsets are stranded under the old names.
 

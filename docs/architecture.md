@@ -1,53 +1,89 @@
 # Architecture
 
-How the pieces fit: the layering, which module imports which, and what each module exports. [README.md](README.md) has what scalo does for a service, and [integration.md](integration.md) the recipe for building one.
+How the pieces fit: the layering, which module imports which, and what each module exports. See the [docs overview](README.md) for what scalo does for a service and the [integration guide](integration.md) for building one.
+
+```mermaid
+flowchart LR
+    accTitle: L3 Components -- scalo-py layers
+    accDescr: The clients and top layer (cli, mcp, kafka, deployment) import from the feature modules. The feature modules import from the runtime layer and the core. The runtime layer imports from the core, which holds config, logger, concurrency and crypto.
+
+    subgraph scalo["scalo-py"]
+        direction LR
+        top["Clients and top layer"]
+        feat["Feature modules"]
+        rt["Runtime"]
+        core["Core"]
+        top --> feat --> rt --> core
+    end
+
+    classDef default fill:#F8FAFC,stroke:#64748B,stroke-width:1px,color:#0F172A
+    classDef group fill:none,stroke:#64748B,stroke-width:1px,stroke-dasharray:2 4
+    class scalo group
+```
+
+*Figure 1. L3 Components -- scalo-py layers. An arrow points at the layer the module imports from, and a module may import from any layer to its right.* Up: [L1 Context -- scalo-py](README.md#what-scalo-py-talks-to). Down: [L4 Detail -- scalo-py module tiers](#module-import-graph).
+
+## Components
+
+Each layer in Figure 1 groups modules by what they import.
+
+| Box | What it holds |
+| --- | --- |
+| Clients and top layer | `cli`, `mcp`, `kafka` and `deployment` |
+| Feature modules | the modules an app wires as it needs them |
+| Runtime | environment detection and container-aware paths |
+| Core | `config`, `logger`, `concurrency` and `crypto` |
 
 ## Layering
 
-Three layers, top to bottom:
+Four layers, top to bottom:
 
-- Core: `config` and `logger`, always installed and importing each other. Nearly every other module imports one or both.
+- Clients and top layer: the Kafka producer, consumer (sync and async) and admin (sync) clients, the deployment generators (the `DeploymentContract` Pydantic model and the Dockerfile, container manifest, Compose and ArgoCD AppProject generators), `mcp` and `cli`. The scalo-service chart renders the Kubernetes objects from the serialised contract.
+- Feature modules, which an app wires as it needs them: `api`, `ddl`, `expression`, `health`, `http`, `metrics`, `resilience`, `rules`, `scaling`, `secrets` and `version_check`. Most import only the core. `rules` imports `expression`, `secrets` imports `health` and `metrics`, and `metrics` imports `runtime`.
 - Runtime: environment detection (K8s / Docker / BareMetal) and container-aware paths. `config` runs its container detection at import, which `runtime` reuses, and `metrics` reads `RuntimeEnvironment` for its container gauges.
-- Feature modules, which an app wires as it needs them: metrics, health, HTTP, secrets, expression and rules, resilience, concurrency, version-check, scaling, the CLI, API conventions and MCP. Most stand alone. `cli` imports `metrics`, `health`, `http` and `deployment`, `mcp` imports `api`, and `rules` imports `expression`.
+- Core: `config` and `logger`, importing each other, with `concurrency` and `crypto`. Nearly every other module imports `config` or `logger`.
 
-Beside them sit the Kafka producer, consumer and admin clients (sync and async), and the deployment generators: the `DeploymentContract` Pydantic model and the Dockerfile, container manifest, Compose and ArgoCD AppProject generators. The scalo-service chart renders the Kubernetes objects from the serialised contract. `health` needs no extra: `HealthManager` and the observability listener run on the base install, and `create_health_router` alone needs FastAPI.
+`health` needs no extra: `HealthManager` and the observability listener run on the base install, and `create_health_router` alone needs FastAPI.
 
 ## Module import graph
 
-`cli` sits on top and pulls in most of the library, and `config`, `logger`, `concurrency` and `crypto` import nothing outside the base tier.
+`cli` sits on top and pulls in most of the library, and `config`, `logger`, `concurrency`, `crypto` and `scaling` import nothing outside the base tier.
 
 ```mermaid
 flowchart LR
     accTitle: L4 Detail -- scalo-py module tiers
-    accDescr: cli imports modules from every tier. metrics, deployment, rules and mcp import from the tier below them. runtime, secrets, health, http, kafka and five more import from the base tier, which holds config, logger, concurrency and crypto.
+    accDescr: cli imports deployment, deployment imports secrets, and secrets and kafka import metrics and health. metrics, mcp and rules import from the tier below them. runtime, health, http and five more import only from the base tier, which holds config, logger, concurrency, crypto and scaling.
 
     cli["cli"]
-    tier2["metrics, deployment,<br/>rules, mcp"]
-    tier1["runtime, secrets, health,<br/>http, kafka and 5 more"]
-    base["config, logger,<br/>concurrency, crypto"]
+    tier3["deployment"]
+    tier2["secrets, kafka"]
+    tier1["metrics, mcp, rules"]
+    tier0["runtime, health, http<br/>and 5 more"]
+    base["config, logger, concurrency,<br/>crypto, scaling"]
 
-    cli --> tier2
-    tier2 --> tier1
-    tier1 --> base
+    cli --> tier3 --> tier2 --> tier1 --> tier0 --> base
 
     classDef default fill:#F8FAFC,stroke:#64748B,stroke-width:1px,color:#0F172A
 ```
 
-*Figure 1. L4 Detail -- scalo-py module tiers.* Up: [L1 Context -- scalo-py](README.md#what-scalo-py-talks-to).
+*Figure 2. L4 Detail -- scalo-py module tiers.* Up: [L3 Components -- scalo-py layers](#components).
 
-An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The table has every edge, counting imports at module level and inside a function. Private helpers (`_env_compat`, `_yaml`, `_openapi`, `_retry_after`, `otel_backoff`, `otel_tracing`) are left out.
+An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The table has every edge, counting imports at module level and inside a function. Private helpers (`_aliases`, `_bools`, `_env_compat`, `_loguru`, `_openapi`, `_retry_after`, `_text`, `_yaml`, `otel_backoff`, `otel_tracing`) are left out.
+
+<details>
+<summary>Every import edge, by module</summary>
 
 | Module | Imports from scalo |
-|---|---|
-| `cli` | `config`, `logger`, `metrics`, `health`, `http`, `deployment`, `crypto` |
+| --- | --- |
+| `cli` | most of the library, see below |
 | `metrics` | `config`, `logger`, `runtime` |
 | `deployment` | `config`, `secrets` |
 | `rules` | `expression` |
 | `mcp` | `api`, `logger` |
-| `secrets` | `config`, `logger`, `concurrency`, `crypto` |
-| `kafka` | `config`, `logger`, `concurrency` |
+| `secrets` | `config`, `concurrency`, `crypto`, `health`, `metrics` |
+| `kafka` | `config`, `logger`, `concurrency`, `crypto`, `metrics` |
 | `health` | `logger`, `concurrency` |
-| `http` | `logger`, `crypto` |
+| `http` | `config`, `logger`, `crypto` |
 | `runtime` | `config`, `logger` |
 | `api` | `config`, `logger` |
 | `expression` | `config` |
@@ -57,41 +93,58 @@ An arrow means some module in the box imports one in the next box, and a module 
 | `crypto` | `config` |
 | `concurrency`, `scaling` | nothing |
 
+</details>
+
+`cli` imports `config`, `logger`, `metrics`, `health`, `http`, `deployment` and `crypto`.
+
 `resilience` is a hand-rolled `CircuitBreaker` and `ReconnectingResilience` that nothing else in scalo imports, so wrap a call in one yourself. The HTTP client retries with stamina and has no breaker.
 
 ## Module map
 
-Each module under `src/scalo/` and what you import from it:
+Each module under `src/scalo/` and what you import from it.
 
-| Module | Public API entry |
-|---|---|
-| `api` | `Hierarchy`, `install`, `scalo_extra`, `permission`, `PreconditionHeaders`, `ListParams`, `Page`, `ProblemError`, `assert_conformant` (the `api` extra) |
-| `cli` | `ServiceApp`, `CommonArgs`, `VersionInfo`, re-exported Typer types, and `cli.openapi`, a CLI built from a spec (the `cli` extra) |
-| `concurrency` | `run_blocking`, `make_async`, `Bulkhead`, `gather_with_timeouts` |
-| `config` | `settings`, `get_config`, `get_environment`, `get_app_name`, `init_config_directory`, `ConfigReloader`, `DirectoryConfigStore` |
-| `crypto` | `CryptoProfile`, `TlsException`, `ssl_context`, `server_ssl_context`: the TLS profiles and per-connection exceptions every scalo TLS client and listener shares |
-| `ddl` | `EngineResolver`, `parse_engine`: ClickHouse table-engine selection |
-| `deployment` | `DeploymentContract`, `generate_*`, `ContractIdentity`, `test_support` |
-| `expression` | `evaluate`, `evaluate_condition`, `validate`, `compile_expression` |
-| `health` | `HealthManager`, `create_health_router`, `serve_observability` |
-| `http` | `HttpClient`, `AsyncHttpClient` |
-| `kafka` | `KafkaProducer`, `KafkaConsumer`, `AsyncKafka*`, `KafkaAdmin`, `SchemaAnalyser` |
-| `logger` | `logger`, convenience fns, `scrub/` package |
-| `mcp` | `mount`, `McpServer`, `tools_from_spec` (the `mcp` extra) |
-| `metrics` | `create_metrics`, `groups/*`, `CardinalityTracker` |
-| `resilience` | `CircuitBreaker`, `CircuitBreakerConfig`, `ReconnectingResilience` |
-| `rules` | `RuleSet`, `Clamp`, `RuleUsage` |
-| `runtime` | `get_runtime_paths`, `RuntimePaths`, `RuntimeEnvironment` |
-| `scaling` | `ScalingPressure`, `ScalingPressureConfig`, `PressureSnapshot` |
-| `secrets` | `SecretsManager`, providers (file/openbao/aws/gcp/azure/kubernetes) |
-| `version_check` | `check_on_startup`, `VersionCheckConfig` |
+### Core
+
+- `concurrency` exports `run_blocking`, `make_async`, `Bulkhead` and `gather_with_timeouts`.
+- `config` exports `settings`, `get_config`, `get_environment`, `get_app_name`, `init_config_directory`, `ConfigReloader` and `DirectoryConfigStore`.
+- `crypto` exports `CryptoProfile`, `TlsException`, `ssl_context` and `server_ssl_context`: the TLS profiles and per-connection exceptions every scalo TLS client and listener shares.
+- `logger` exports `logger`, convenience fns and the `scrub/` package.
+
+### Runtime
+
+- `runtime` exports `get_runtime_paths`, `RuntimePaths` and `RuntimeEnvironment`.
+
+### Feature modules for services
+
+- `health` exports `HealthManager`, `create_health_router` and `serve_observability`.
+- `http` exports `HttpClient` and `AsyncHttpClient`.
+- `metrics` exports `create_metrics`, `groups/*` and `CardinalityTracker`.
+- `resilience` exports `CircuitBreaker`, `CircuitBreakerConfig` and `ReconnectingResilience`.
+- `scaling` exports `ScalingPressure`, `ScalingPressureConfig` and `PressureSnapshot`.
+- `secrets` exports `SecretsManager` and the providers (file/openbao/aws/gcp/azure/kubernetes).
+- `version_check` exports `check_on_startup` and `VersionCheckConfig`.
+
+### Feature modules for data and APIs
+
+- `api` exports `Hierarchy`, `install`, `scalo_extra`, `permission`, `PreconditionHeaders`, `ListParams`, `Page`, `ProblemError` and `assert_conformant` (the `api` extra).
+- `ddl` exports `EngineResolver` and `parse_engine`: ClickHouse table-engine selection.
+- `expression` exports `evaluate`, `evaluate_condition`, `validate` and `compile_expression`.
+- `grippo` re-exports grippo's public names.
+- `rules` exports `RuleSet`, `Clamp` and `RuleUsage`.
+
+### Clients, generators and the top layer
+
+- `cli` exports `ServiceApp`, `CommonArgs`, `VersionInfo` and re-exported Typer types (core package), plus `cli.openapi`, a CLI built from a spec (needs the `cli` extra).
+- `deployment` exports `DeploymentContract`, `generate_*`, `ContractIdentity` and `test_support`.
+- `kafka` exports `KafkaProducer`, `KafkaConsumer`, `AsyncKafka*`, `KafkaAdmin` and `SchemaAnalyser`.
+- `mcp` exports `mount`, `McpServer` and `tools_from_spec` (the `mcp` extra).
 
 ## Against scalo-rs
 
 scalo-rs has pieces scalo-py does not, by design. It has a transport layer, with Kafka, gRPC, HTTP, File, Pipe and Memory transports behind its `TransportSender` and `TransportReceiver` traits, where scalo-py has Kafka clients and no transport abstraction. It has the pieces its `docs/pipeline/` covers: `BatchEngine`, `WorkerPool`, `TieredSink`, `Spool`, DLQ and STRmatch. Python's async model and the GIL make the hot-path concurrency story different, so scalo-py has `concurrency.gather_with_timeouts` for the simple cases. scalo-py has pieces scalo-rs does not: `api` (FastAPI conventions), `mcp`, and `cli.openapi`.
 
 | Concept | scalo-rs | scalo-py |
-|---|---|---|
+| --- | --- | --- |
 | Runtime entry point | `ServiceApp` trait + `ServiceRuntime` | `ServiceApp` base class |
 | HTTP client | `reqwest` + `backon` retry | `httpx` + stamina retry |
 | Circuit breaker | hand-rolled `tiered_sink::CircuitBreaker` | hand-rolled `resilience.CircuitBreaker` |
@@ -99,6 +152,6 @@ scalo-rs has pieces scalo-py does not, by design. It has a transport layer, with
 | Logger | `tracing` | `loguru` |
 | Metrics | `metrics` crate + `metrics-exporter-prometheus` + OTel | `prometheus-client` + `opentelemetry-*` |
 | CLI | `clap` + `src/cli/app.rs` | `typer` + `src/scalo/cli/app.py` |
-| Expression | grippo and the `cel` crate (cel-rust) | grippo's Python binding, cel-rust 0.16.1 as its fallback |
+| Expression | grippo and the `cel` crate (cel-rust) | grippo's Python binding, with cel-rust as its fallback |
 
 The doc subdirs match where the concept maps one to one. Where scalo-py lacks the concept, the subdir is absent: there is no `pipeline/`, and `transport/` covers Kafka alone.

@@ -2,7 +2,7 @@
 
 Typer-based CLI framework with two entry points:
 
-- `ServiceApp`, the service framework. Subclass it and get `run`, `version`, `config-check` and `generate-artefacts` subcommands, plus standard flags wired into the config cascade, logger setup and metrics auto-init.
+- `ServiceApp`, the service framework. Subclass it and get `run`, `version`, `config-check`, `config-schema` and `generate-artefacts` subcommands, plus standard flags wired into the config cascade, logger setup and metrics auto-init.
 - Raw Typer, for one-off tools and utilities. The `scalo.cli` module re-exports `Typer`, `Argument`, `Option` plus a library of pre-built standard options and output helpers.
 
 Use `ServiceApp` for long-running services and raw Typer for everything else. Both ship in the base package, where Typer is a core dependency.
@@ -40,6 +40,7 @@ That gives you:
 my-service run                  # start the service
 my-service version              # print version
 my-service config-check         # validate config and exit
+my-service config-schema        # write the config schema and capability catalogue
 my-service generate-artefacts   # write the contract JSON + runtime Dockerfile
 my-service --help               # also what my-service prints with no subcommand
 ```
@@ -81,26 +82,37 @@ class MyService(ServiceApp):
     # async def run_service_async(self, config): ...   # async alternative
 ```
 
-| Subcommand | What it does |
-|------------|--------------|
-| `run` | Load config, initialise the logger and metrics, then call `run_service` / `run_service_async`. |
-| `version` | Print the `VersionInfo` and exit. |
-| `config-check` | Load the cascade and run `check_config()`, print a key-value summary to stderr, exit. |
-| `generate-artefacts` | Write `deployment-contract.json`, `container-manifest.json`, `Dockerfile.runtime` and `.dockerignore`, and `config-schema.*` and `capability-catalog.*` when the contract carries them, to `--output-dir` / `-o` (default `docs/`, as scalo-rs). Needs `ServiceApp.deployment_contract()` overridden. `--memory-profile <file>` puts a `bench-memory` profile in the contract as its `memory` block. scalo-rs's `metrics-manifest.json` has no scalo-py counterpart. |
-| `config-schema` | Write only `config-schema.{json,yaml}` and `capability-catalog.{json,yaml}`, the same bytes `generate-artefacts` writes, to `--dir` (default `docs/`). |
+Each subcommand and what it does:
+
+- `run` -- Load config, initialise the logger and metrics, then call `run_service` / `run_service_async`
+- `version` -- Print the `VersionInfo` and exit
+- `config-check` -- Load the cascade and run `check_config()`, print a key-value summary to stderr, exit
+- `generate-artefacts` -- Write `deployment-contract.json`, `container-manifest.json`, `Dockerfile.runtime` and `.dockerignore`, and `config-schema.*` and `capability-catalog.*` when the contract carries them, to `--output-dir` / `-o` (default `docs/`, as scalo-rs). Needs `ServiceApp.deployment_contract()` overridden. `--memory-profile <file>` puts a `bench-memory` profile in the contract as its `memory` block. scalo-rs's `metrics-manifest.json` has no scalo-py counterpart
+- `config-schema` -- Write only `config-schema.{json,yaml}` and `capability-catalog.{json,yaml}`, the same bytes `generate-artefacts` writes, to `--dir` (default `docs/`)
 
 Standard flags on `run`. `config-check` takes the same set without `--log-format`:
 
-| Flag | Env var | Default | Purpose |
-|------|---------|---------|---------|
-| `--config`, `-c` | `<PREFIX>_CONFIG`, else `CLI_CONFIG` | none | Path to the config file, read as the whole config in place of the standard locations and `.env`. A relative path is read from the working directory, and a missing or unreadable file stops `run` and `config-check` with exit 1 |
-| `--log-level`, `-l` | `LOG_LEVEL` | config, else `info` | Log level |
-| `--log-format` | `LOG_FORMAT` | config, else `auto` | `json`, `text` or `auto` (JSON unless stderr is a TTY), see [logging.md](../core-pillars/logging.md#format-selection) |
-| `--metrics-addr` | `METRICS_ADDR` | `metrics.address`, else `0.0.0.0:9090` | Bind address for `/metrics`, `/livez` and `/readyz`. An IPv6 literal goes in brackets, and `[::]:9090` answers IPv4 as well where the kernel allows dual-stack |
-| `--verbose`, `-v` | none | False | Force `DEBUG` |
-| `--quiet`, `-q` | none | False | Suppress non-error output |
+| Flag | Env var | Default |
+| --- | --- | --- |
+| `--config`, `-c` | `<PREFIX>_CONFIG`, else `CLI_CONFIG` | - |
+| `--log-level`, `-l` | `LOG_LEVEL` | config, else `info` |
+| `--log-format` | `LOG_FORMAT` | config, else `auto` |
+| `--metrics-addr` | `METRICS_ADDR` | `metrics.address`, else `0.0.0.0:9090` |
+| `--verbose`, `-v` | - | `False` |
+| `--quiet`, `-q` | - | `False` |
+
+What each flag does:
+
+- `--config`, `-c` is the path to the config file, read as the whole config in place of the standard locations and `.env`. A relative path is read from the working directory, and a missing or unreadable file stops `run` and `config-check` with exit 1.
+- `--log-level`, `-l` sets the log level.
+- `--log-format` is `json`, `text` (aliases `console`, `pretty`, `human`) or `auto` (JSON when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, text in CI, text on a TTY, JSON otherwise). See [logging.md](../core-pillars/logging.md#format-selection).
+- `--metrics-addr` is the bind address for `/metrics`, `/livez` and `/readyz`. An IPv6 literal goes in brackets, and `[::]:9090` answers IPv4 as well where the kernel allows dual-stack.
+- `--verbose`, `-v` forces `DEBUG`.
+- `--quiet`, `-q` suppresses non-error output.
 
 On `run`, `--verbose` and `--quiet` are mutually exclusive, and passing both exits with code 1. `config-check` takes both, and `--verbose` wins.
+
+## Extending `ServiceApp`
 
 Override `register_commands` to add more:
 
@@ -145,7 +157,7 @@ from scalo.cli.version import version_option
 Pre-configured `Option(...)` values for any command signature:
 
 | Name | Flag | Type | Env var |
-|------|------|------|---------|
+| --- | --- | --- | --- |
 | `VERBOSE_OPTION` | `--verbose`, `-v` | `bool` | `CLI_VERBOSE` |
 | `QUIET_OPTION` | `--quiet`, `-q` | `bool` | `CLI_QUIET` |
 | `DEBUG_OPTION` | `--debug`, `-d` | `bool` | `CLI_DEBUG` |
@@ -216,7 +228,7 @@ result = CliRunner().invoke(app, ["process", "input.txt", "--verbose"])
 assert result.exit_code == 0
 ```
 
-For `ServiceApp`, invoke `MyService().cli(["version"])`, passing `args` in place of `sys.argv`. Typer's standalone mode ends it with `SystemExit`, so wrap the call in `pytest.raises(SystemExit)` or use `CliRunner`.
+For `ServiceApp`, invoke `MyService().cli(["version"])`, passing `args` in place of `sys.argv`. Typer's standalone mode ends the call with `SystemExit`, so wrap it in `pytest.raises(SystemExit)`.
 
 ```toml
 [project.scripts]
@@ -224,92 +236,14 @@ my-service = "my_package.cli:main"   # ServiceApp: def main(): MyService().cli()
 my-tool    = "my_package.cli:app"    # raw Typer
 ```
 
-A console script is called with no arguments, so a `ServiceApp` needs a module-level function that builds the instance. `pip install` (or `uv tool install`) puts the command on the user's PATH.
-
-## Generated from an OpenAPI spec
-
-`scalo.cli.openapi` turns an OpenAPI spec into a whole CLI, after the AWS CLI's model-driven commands. The spec, a file or a server's `/openapi.json`, is the one input, so the CLI installs without FastAPI, uvicorn or mcp. It needs the `cli` extra (`typer`, `jmespath`).
-
-```python
-from scalo.cli.openapi import SpecCli, invocation, load_spec
-
-cli = SpecCli(load_spec("openapi.json"), name="svc", version="1.2.3")
-
-@cli.command("auth", "whoami")                  # hand-written, beside the generated commands
-def whoami(ctx: typer.Context) -> None:
-    run = invocation(ctx)
-    run.emit(run.client().send("GET", "/api/v1/auth/me").json())
-
-def main() -> None:
-    cli.main()
-```
-
-The tree is the spec's resource hierarchy, read from the `x-scalo` extension `scalo.api` writes: a group per resource, a command per verb.
-
-```bash
-svc sources rules list --source syslog -o table
-svc sources apply --source syslog --body file://source.yaml --if-none-match '*' --dry-run
-svc sources apply --generate-cli-skeleton -o yaml > input.yaml
-svc sources apply --cli-input-yaml file://input.yaml
-```
-
-Without `x-scalo` a dotted `operationId` (`sources.rules.list`) places the command, else its path (`GET /sources/{source}/rules`). Names are lower kebab-case. `x-scalo.cli` hides an operation, adds hidden aliases, and makes parameters positional. An invocation builds the branch of the tree it names and no more.
-
-## Spec CLI options
-
-| Option | What it does |
-|---|---|
-| `--<parameter>` | One per path, query and header parameter, and per top-level writable body field, kebab-case. A name taken twice goes to the later one as `--<location>-<name>`. `readOnly` properties and the headers a client or proxy sets (`Authorization`, `Host`, `X-Forwarded-*`, `X-Oidc-*` and the like) get none |
-| `--body` | The whole JSON body as JSON, YAML or `file://<path>`, sent as written. Field options override its fields |
-| `--cli-input-json`, `--cli-input-yaml` | Every input as one document with `path`, `query`, `header` and `body` sections. Flags win over it |
-| `--generate-cli-skeleton` | Print that document with `null` for every value, JSON or with `-o yaml` YAML, and send nothing |
-| `--dry-run`, `-n` | On every operation that declares `dry_run` |
-| `--max-items`, `--starting-token`, `--page-size`, `--no-paginate` | On a list that answers `scalo.api`'s page: follow `next_page_token` to the end, cut at `--max-items` and resume mid-page |
-| `-o`, `--output` | `json`, `yaml`, `table` or `text`. Default: JSON off a terminal, else YAML for `get`, a table for `list` |
-| `--query` | JMESPath, applied before formatting |
-| `--endpoint-url`, `--profile` | Where to call and with which stored credential |
-| `-y`, `--yes` | Skip the confirmation a delete asks for. Off a terminal a delete without it is refused |
-| `--no-input` | Never prompt: a delete without `--yes` is refused even at a terminal |
-| `-v`, `--verbose` | Each request and its answer's status on stderr. Credentials are never printed |
-| `-q`, `--quiet` | No warnings, and a value or list of values printed bare, one per line, for piping |
-| `-d`, `--debug` | Tracebacks instead of one-line errors |
-
-## Spec CLI inputs, paging and credentials
-
-The global options go before any command, or after a generated one. In an input document a `null` counts as not given at any depth, and so does an empty parameter, so a filled-in skeleton sends what was filled in and nothing else. An object or list emptied that way is dropped, and one written as `{}` or `[]` is sent. To send an explicit `null`, as a merge patch does to remove a field, use `--body`. A YAML date or timestamp in a body is sent as its ISO 8601 text, and a value JSON has no form for, such as `!!binary`, is refused as bad input.
-
-An API `skip` (`--skip`) goes on the first request alone, because it counts from the page token's position. A list stops following pages at an empty page that still names a next one, and after `max_pages` pages (`SpecCli(max_pages=...)`, 10,000 by default). Either way it warns and prints the `next_page_token` to resume from. A table prints that token on a last line, `next_page_token: <token>`.
-
-The endpoint comes from `--endpoint-url`, then `<PREFIX>_API_URL`, then the profile. The credential comes from `<PREFIX>_API_KEY` (sent as `X-API-Key`), then `<PREFIX>_API_TOKEN` (a bearer token), then the profile's stored credential. Profiles live under `~/.config/<name>`, moved by `<PREFIX>_CONFIG_HOME`. `Store` reads and writes them, and `Credential` is what it stores, for a login command. The credential file is replaced whole on every save, and one that does not parse is a configuration error rather than an empty store, so a save never drops accounts it could not read. A save or delete holds an advisory lock on `.credentials.lock` beside it, `fcntl` on POSIX and `msvcrt` on Windows, so two CLI processes saving at once keep both accounts.
-
-## Spec CLI errors, transports and exports
-
-Exit codes come from the problem+json status. A failed command prints its report on stderr: a JSON object when the output format is JSON, otherwise lines for a person. Both name the input that failed and, where the CLI can tell, a suggestion:
-
-```json
-{"error_type": "source_not_found", "message": "no source 'nope'", "input": {"source": "nope"},
- "suggestion": "run 'svc sources list' to see what exists", "retryable": false, "status": 404}
-```
-
-| Code | When |
-|---|---|
-| 0 | Success |
-| 1 | 5xx, 429, an unreachable API |
-| 2 | Bad flags or input, or a 400, 422 or 428 |
-| 3 | 404 or 410 |
-| 4 | 401 or 403 |
-| 5 | 409 or 412 |
-
-`UrllibTransport` sends requests by default, on the standard library alone and with scalo's TLS settings, never carrying credentials to a redirect target. `ScaloHttpTransport` sends through `scalo.http`, retrying GET and HEAD, for a consumer with the `http` extra. Any object with the `Transport` method serves, such as one over an in-process ASGI app in tests: it returns a `Response`, and raises `TransportError` when no answer arrived.
-
-`SpecCli.command(*path)` registers a Typer function at a path and `SpecCli.add_typer(app, *path)` mounts a Typer app. Both refuse a taken path unless `replace=True`. `invocation(ctx)` hands a hand-written command the run's `Invocation`: the same endpoint, credential, output and error handling the generated ones use. `load_spec` raises `SpecError` for a document it cannot read. Those names are the package's exports.
+A console script is called with no arguments, so a `ServiceApp` needs a module-level function that builds the instance. `pip install` (or `uv tool install`) puts the command on the user's PATH. The CLI that `scalo.cli.openapi` generates from an OpenAPI spec is in [cli-openapi.md](cli-openapi.md).
 
 ## When to reach for which
 
-| Building | Use |
-|----------|-----|
-| Long-running service (Kafka consumer, FastAPI, scheduled worker) | `ServiceApp` |
-| Operator tool / data-pipeline runner / one-off CLI | Raw Typer + standard options |
-| CLI for a service that publishes an OpenAPI spec | `scalo.cli.openapi.SpecCli` |
-| Quick script bound to one function | Raw `app.command()` |
-| Custom subcommands on top of `ServiceApp` defaults | `register_commands` |
+Each thing you can build and when to use it:
+
+- Long-running service (Kafka consumer, FastAPI, scheduled worker) -- `ServiceApp`
+- Operator tool / data-pipeline runner / one-off CLI -- Raw Typer + standard options
+- CLI for a service that publishes an OpenAPI spec -- `scalo.cli.openapi.SpecCli`
+- Quick script bound to one function -- Raw `app.command()`
+- Custom subcommands on top of `ServiceApp` defaults -- `register_commands`
