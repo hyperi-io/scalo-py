@@ -23,10 +23,11 @@ The reference uv builder, emitted as `FROM <builder_image> AS builder`. It sets 
 COPY pyproject.toml uv.lock ./
 RUN UV_NO_BUILD=1 uv sync --frozen --no-dev --no-install-project
 COPY src/ src/
+COPY README* LICENSE* COPYING* NOTICE* ./
 RUN uv sync --frozen --no-dev
 ```
 
-The split makes the dependency layer cache: with `COPY src/` before a single sync, any one-character source edit reinstalls the entire dependency graph. The generated stage copies only `pyproject.toml`, `uv.lock` and `src/`, so a project whose metadata names other files (such as `project.license-files` or a `readme`) fails the sync until its own builder stage copies them first.
+The split makes the dependency layer cache: with `COPY src/` before a single sync, any one-character source edit reinstalls the entire dependency graph. Building the project reads the readme and the `project.license-files` the metadata names, so phase 2 copies `README*`, `LICENSE*`, `COPYING*` and `NOTICE*` from the build context root. A wildcard that matches nothing is skipped, and a readme at another path (such as `docs/pypi.md`) needs the app's own `COPY` before the sync.
 
 It has **no credentials** and no private-index support: it emits no `ARG`, no `--mount=type=secret` and no uv index settings, so a `--build-arg` reaches nothing. An app with a private index writes its own builder stage that takes the credential as a build secret.
 

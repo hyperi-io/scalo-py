@@ -19,5 +19,7 @@ COPY pyproject.toml uv.lock ./
 RUN UV_NO_BUILD=1 uv sync --frozen --no-dev --no-install-project
 
 # Phase 2: the project itself -- only this layer rebuilds on a source edit.
+# The build backend reads the readme and license files the metadata names.
 COPY src/ src/
+COPY README* LICENSE* COPYING* NOTICE* ./
 RUN uv sync --frozen --no-dev
