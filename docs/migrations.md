@@ -4,9 +4,9 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 ## 2.32.30 -- The config reads env vars as scalo-rs does (BEHAVIOUR CHANGE)
 
-With no env prefix the cascade reads no env var, where 2.32.29 read every var in the process as a key. `get_config()` logs one warning then, unless an `env_map` names the vars to read. A var set to `""` is unset, so the layers beneath decide the key, where 2.32.29 set the key to `""`. scalo's own knobs such as `LOG_LEVEL` still read bare. See [core-pillars/config.md](core-pillars/config.md).
+With no env prefix the cascade reads no env var, where 2.32.29 read every var in the process as a key. `get_config()` logs one warning then, unless an `env_map` names the vars to read, and only once a logging handler is set up. A var set to `""` is unset, so the layers beneath decide the key, where 2.32.29 set the key to `""`. scalo's own knobs such as `LOG_LEVEL` still read bare. See [core-pillars/config.md](core-pillars/config.md).
 
-**Consumer adjustment** -- an app that set config keys through bare env vars sets `ENV_PREFIX` or `ServiceApp.env_prefix` and renames them `<PREFIX>_<KEY>`. An app that needs an empty var to clear a key passes `env_empty_as_unset=False`.
+**Consumer adjustment** -- an app that set config keys through bare env vars sets `ENV_PREFIX` or `ServiceApp.env_prefix` and renames them `<PREFIX>_<KEY>`. An app that needs an empty var to clear a key passes `env_empty_as_unset=False`. A test suite that pins keys through bare env vars, such as `os.environ.setdefault` in a `conftest.py`, sets `ENV_PREFIX` before it imports scalo, because the module-level config reads `ENV_PREFIX` at import.
 
 ## 2.32.30 -- Dropped log lines count under scalo-rs's level names (BEHAVIOUR CHANGE)
 
