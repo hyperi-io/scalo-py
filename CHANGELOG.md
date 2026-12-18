@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.33](https://github.com/hyperi-io/scalo-py/compare/v2.32.32...v2.32.33) (2026-12-18)
+
+### Bug Fixes
+
+* **deployment:** copy readme and licence files into the builder stage ([7d23e5e](https://github.com/hyperi-io/scalo-py/commit/7d23e5ec4bf3523516adf27a16d18dc4a94560b0))
+
 ## [2.32.32](https://github.com/hyperi-io/scalo-py/compare/v2.32.31...v2.32.32) (2026-12-18)
 
 ### Bug Fixes
