@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.30](https://github.com/hyperi-io/scalo-py/compare/v2.32.29...v2.32.30) (2026-12-18)
+
+### Bug Fixes
+
+* **config:** match scalo-rs on env vars and log queue drops ([ecd9d67](https://github.com/hyperi-io/scalo-py/commit/ecd9d67e88f7dc76f0749bee1a4979f773f56276))
+* move CEL transpiling and rules field reads onto grippo ([ad3aac3](https://github.com/hyperi-io/scalo-py/commit/ad3aac363f97531d2a10713c09dd53bfbd2cc3a3))
+
 ## [2.32.29](https://github.com/hyperi-io/scalo-py/compare/v2.32.28...v2.32.29) (2026-12-17)
 
 ### Bug Fixes
