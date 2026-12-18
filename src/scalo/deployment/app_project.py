@@ -15,11 +15,9 @@ ArgoCD project with restricted ``sourceRepos``, ``destinations``, and
 Mirrors ``scalo::deployment::app_project`` for byte-level
 cross-language parity.
 
-See the Topology section in ``docs/deployment/contract.md`` for how this
-fits with the per-app deployment contract.
+``docs/deployment/artefacts.md`` covers how this fits with the per-app
+deployment contract.
 """
-
-from __future__ import annotations
 
 from dataclasses import dataclass, field
 
