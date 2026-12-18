@@ -44,7 +44,7 @@ from typing import Any
 from scalo._env_compat import control_flag, control_var
 from scalo._loguru import logger as _logger
 from scalo._text import control_escapes
-from scalo.logger.buffer import LogWriter, WriterConfig, cut_line, flush, utf8_length
+from scalo.logger.buffer import LogWriter, WriterConfig, cut_line, flush, tracing_level, utf8_length
 from scalo.logger.filters import (
     RateLimitFilter,
     ThrottleConfig,
@@ -246,6 +246,7 @@ _LEVEL_ALIASES = {
     "5": "TRACE",
 }
 _LEVEL_NAMES = frozenset({"TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"})
+_DROPPED_MESSAGE = "log lines dropped because the log writer fell behind"
 
 
 def parse_level(name: str | None) -> str | None:
@@ -355,14 +356,6 @@ def _utc_rfc3339(moment) -> str:
     return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _tracing_level(number: int) -> str:
-    """Return tracing's level name for a loguru level number: SUCCESS reads INFO, CRITICAL reads ERROR."""
-    for ceiling, name in ((10, "TRACE"), (20, "DEBUG"), (30, "INFO"), (40, "WARN")):
-        if number < ceiling:
-            return name
-    return "ERROR"
-
-
 def _json_line(record, root: Mapping[str, str], over: int = 0) -> str:
     """Render one record as scalo-rs's JSON log line, followed by a newline.
 
@@ -392,7 +385,7 @@ def _json_line(record, root: Mapping[str, str], over: int = 0) -> str:
         fields["truncated"] = True
     entry: dict[str, Any] = {
         "timestamp": _utc_rfc3339(record["time"]),
-        "level": _tracing_level(record["level"].no),
+        "level": tracing_level(record["level"].no),
         "fields": fields,
         "target": record["name"],
         "filename": record["file"].path,
@@ -508,7 +501,7 @@ def _json_writer(stream, root: Mapping[str, str], config: WriterConfig, **kwargs
         entry = {
             "timestamp": _utc_rfc3339(datetime.now(UTC)),
             "level": "WARN",
-            "fields": {"message": "log lines dropped", "dropped": dict(dropped)},
+            "fields": {"message": _DROPPED_MESSAGE, "dropped": dict(dropped)},
             "target": "scalo.logger",
         }
         entry.update(root)
@@ -543,7 +536,7 @@ def _text_writer(stream, config: WriterConfig, **kwargs: Any) -> LogWriter:
 
     def report(dropped: Mapping[str, int]) -> str:
         counts = ", ".join(f"{level}={count}" for level, count in dropped.items())
-        return f"{datetime.now(UTC).isoformat()} | WARNING  | scalo.logger - log lines dropped: {counts}\n"
+        return f"{datetime.now(UTC).isoformat()} | WARNING  | scalo.logger - {_DROPPED_MESSAGE}: {counts}\n"
 
     return LogWriter(
         stream,

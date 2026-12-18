@@ -66,11 +66,16 @@ def test_legacy_hyperi_is_not_read(monkeypatch):
     assert control_var("DEBUG") is None
 
 
-def test_control_flag(monkeypatch):
-    monkeypatch.setenv("AUTO_DETECT", "yes")
-    assert control_flag("AUTO_DETECT") is True
-    monkeypatch.setenv("AUTO_DETECT", "0")
-    assert control_flag("AUTO_DETECT") is False
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("yes", True), ("on", True), (" ON ", True), ("1", True), ("0", False), ("off", False), ("maybe", False)],
+)
+def test_control_flag(monkeypatch, value, expected):
+    monkeypatch.setenv("AUTO_DETECT", value)
+    assert control_flag("AUTO_DETECT") is expected
+
+
+def test_control_flag_unset_takes_the_default(monkeypatch):
     monkeypatch.delenv("AUTO_DETECT", raising=False)
     assert control_flag("AUTO_DETECT", default=True) is True
 

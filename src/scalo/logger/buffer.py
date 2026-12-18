@@ -16,9 +16,11 @@ is scalo-rs's: the same keys, defaults and drop rules.
 
 - The queue holds at most ``queue_max_lines`` lines and ``queue_max_bytes``
   bytes. A line that would pass either bound is dropped, and with 20% or less
-  of either left a DEBUG or INFO line is dropped so WARNING and above still fit.
+  of either left after it a DEBUG or INFO line is dropped so WARN and above
+  still fit. An empty queue takes a WARN or above line of any size.
   On a full queue WARNING and above wait up to 10 ms for room. A line from the
-  ``security`` target or bound with ``audit=True`` is never dropped.
+  ``security`` target or bound with an ``audit`` field, whatever its value, is
+  never dropped.
   ``log_lines_dropped_total{level}`` counts drops, and a WARN line written
   straight to the stream reports them at most every 10 s and at exit.
   ``log_write_errors_total`` counts writes the stream failed.
@@ -107,6 +109,14 @@ def _positive(value: Any, default: int) -> int:
     return number if number > 0 else default
 
 
+def tracing_level(number: int) -> str:
+    """Return tracing's level name for a loguru level number: SUCCESS reads INFO, CRITICAL reads ERROR."""
+    for ceiling, name in ((10, "TRACE"), (20, "DEBUG"), (30, "INFO"), (40, "WARN")):
+        if number < ceiling:
+            return name
+    return "ERROR"
+
+
 def utf8_length(text: str) -> int:
     """Return the bytes ``text`` takes on the stream."""
     return len(text.encode("utf-8", "surrogateescape"))
@@ -171,12 +181,12 @@ class LogWriter:
         record = message.record
         line = self._render(message, self._config.max_line_bytes)
         size = utf8_length(line)
-        level = record["level"].name
+        level = tracing_level(record["level"].no)
         if not self._threaded:
             self._stream.write(line)
             self._stream.flush()
             return
-        kept = record["name"] == "security" or record["extra"].get("audit") is True
+        kept = record["name"] == "security" or "audit" in record["extra"]
         level_no = record["level"].no
         with self._condition:
             admitted = kept or self._admits(level_no, size)
@@ -210,13 +220,14 @@ class LogWriter:
     def _admits(self, level_no: int, size: int) -> bool:
         lines_after = self._config.queue_max_lines - len(self._queue) - 1
         bytes_after = self._config.queue_max_bytes - self._queued_bytes - size
-        if lines_after < 0 or bytes_after < 0:
+        # An empty queue takes a WARN or above line bigger than the byte bound, alone.
+        if (lines_after < 0 or bytes_after < 0) and self._queue:
             return False
         if level_no >= _WARNING_LEVEL:
             return True
         return (
-            lines_after >= self._config.queue_max_lines * _HEADROOM
-            and bytes_after >= self._config.queue_max_bytes * _HEADROOM
+            lines_after > self._config.queue_max_lines * _HEADROOM
+            and bytes_after > self._config.queue_max_bytes * _HEADROOM
         )
 
     @staticmethod

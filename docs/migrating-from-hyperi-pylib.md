@@ -51,8 +51,7 @@ Dropping `cache` removed `psycopg`, `cashews`, and `msgpack` from scalo's depend
 **removed entirely** (no deprecated fallback). `scalo` uses a single,
 configurable env-var prefix that is **bare ("") by default**:
 
-- With no prefix set, control/config vars are read bare: `DEBUG`,
-  `LOG_LEVEL`, `DATABASE_HOST`, ...
+- With no prefix set, control vars are read bare (`DEBUG`, `LOG_LEVEL`, ...) and no env var reaches the config cascade, as in scalo-rs.
 - A consuming app sets its prefix once, and scalo's control knobs and your config-cascade keys are then read as `<PREFIX>_<KEY>`:
 
   ```python

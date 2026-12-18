@@ -19,7 +19,7 @@ uv sync
 uv run python main.py
 
 # Override with environment variables
-DATABASE__HOST=prod-db.example.com uv run python main.py
+MYAPP_DATABASE__HOST=prod-db.example.com uv run python main.py
 
 # Load local values from .env
 cp .env.example .env
@@ -32,14 +32,14 @@ uv run pytest
 ## Configuration Cascade (Priority Order)
 
 1. **CLI arguments** (highest priority)
-2. **Environment variables** - `DATABASE__HOST`
-3. **.env file** - Local secrets (gitignored), loaded by the `get_config()` call at the top of `main()`
+2. **Environment variables** - `MYAPP_DATABASE__HOST`
+3. **.env file** - Local secrets (gitignored), loaded by the `get_config(env_prefix="MYAPP")` call at the top of `main()`
 4. **settings.{env}.yaml** - Environment-specific, picked by `APP_ENV` (`APP_ENV=dev` loads `settings.dev.yaml`)
 5. **settings.yaml** - Project base config
 6. **defaults.yaml** - Safe fallback defaults
 7. **Hard-coded defaults** (lowest priority)
 
-Importing scalo reads no `.env`. An app that reads `settings` directly calls `get_config()` once at startup, as `main()` does here.
+Importing scalo reads no `.env` and no env var. An app that reads `settings` directly calls `adopt_config(get_config(env_prefix=...))` once at startup, as `main()` does here.
 
 ## Files in This Example
 
@@ -55,26 +55,26 @@ config-cascade/
 
 ## Environment Variables
 
-Variable names are bare by default. A double underscore nests the key:
+Variable names take the app's prefix, `MYAPP_` here. A double underscore nests the key:
 
 ```bash
 # For settings.database.host
-export DATABASE__HOST=localhost
+export MYAPP_DATABASE__HOST=localhost
 
 # For settings.api.timeout
-export API__TIMEOUT=30
+export MYAPP_API__TIMEOUT=30
 ```
 
-With `ENV_PREFIX=MYAPP` set, the same keys read as `MYAPP_DATABASE__HOST` and `MYAPP_API__TIMEOUT`.
+With no prefix no env var reaches the config, as in scalo-rs.
 
 ## Example Output
 
-`DATABASE__HOST=prod-db uv run python main.py` ends with:
+`MYAPP_DATABASE__HOST=prod-db uv run python main.py` ends with:
 
 ```
 === Environment Variable Override ===
 Resolved database.host: prod-db
-DATABASE__HOST env var: prod-db
+MYAPP_DATABASE__HOST env var: prod-db
 (Environment variable takes precedence over config file)
 
 === Summary ===

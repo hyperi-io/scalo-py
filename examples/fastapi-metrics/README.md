@@ -53,7 +53,7 @@ process_cpu_seconds_total 0.52
 from scalo.metrics import create_metrics
 
 # Create metrics manager
-metrics = create_metrics(namespace="myapp")
+metrics = create_metrics(backend="prometheus", metric_prefix="myapp")
 
 # Counter - things that only go up
 requests = metrics.counter("http_requests", "Total HTTP requests", ["method", "endpoint"])

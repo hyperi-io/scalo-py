@@ -313,8 +313,9 @@ def test_github_actions_plain_output_without_a_command_is_not_wrapped(monkeypatc
 # ---------------------------------------------------------------------------
 
 
-def test_log_color_true_colours_text_on_a_pipe(monkeypatch):
-    monkeypatch.setenv("LOG_COLOR", "true")
+@pytest.mark.parametrize("value", ["true", "on", "YES", " 1 "])
+def test_log_color_true_colours_text_on_a_pipe(monkeypatch, value):
+    monkeypatch.setenv("LOG_COLOR", value)
     stream = _setup(monkeypatch, tty=False, log_format="text")
     _probe()
 
