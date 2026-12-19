@@ -19,12 +19,12 @@ Config, logging, TLS and the service CLI are in the core package, and the rest a
 
 - Reads [config](docs/core-pillars/config.md) in seven layers, [secrets](docs/api/secrets.md) from files, OpenBao, Vault, AWS, GCP, Azure or Kubernetes.
 - Writes [logs](docs/core-pillars/logging.md) that mask the secrets and PII it recognises, and serves Prometheus and OTLP [metrics](docs/core-pillars/metrics.md).
-- Applies CNSA 2.0 post-quantum [TLS](docs/api/crypto.md) as standard to every client and listener it builds.
 - Gives a service [`run`, `config-check` and `generate-artefacts` commands](docs/api/cli.md), their flags layered over the config cascade.
+- Applies CNSA 2.0 post-quantum [TLS](docs/api/crypto.md) as standard to every client and listener it builds.
 - Generates the Dockerfile and Helm chart input from a [deployment contract](docs/deployment/contract.md) you declare.
 - Asks [KEDA](docs/api/scaling.md) for more pods before memory runs out, and holds off while a [circuit breaker](docs/api/resilience.md) is open.
 - Builds a whole [CLI from an OpenAPI spec](docs/api/cli.md) alone.
-- Installs and wires in only the [extras](docs/extras-flags.md) you pick.
+- Use only what you need with [extras](docs/extras-flags.md).
 
 ## Quick start
 
