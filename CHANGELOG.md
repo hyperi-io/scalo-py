@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.44](https://github.com/hyperi-io/scalo-py/compare/v2.32.43...v2.32.44) (2026-12-19)
+
+### Bug Fixes
+
+* **deps:** require grippo 0.5.6 and use its line-break escape ([c64a67a](https://github.com/hyperi-io/scalo-py/commit/c64a67aebf5d853ff7fd720df43448ebcf3c2cf2))
+
 ## [2.32.43](https://github.com/hyperi-io/scalo-py/compare/v2.32.42...v2.32.43) (2026-12-19)
 
 ### Bug Fixes
