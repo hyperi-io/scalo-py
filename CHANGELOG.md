@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.38](https://github.com/hyperi-io/scalo-py/compare/v2.32.37...v2.32.38) (2026-12-19)
+
+### Bug Fixes
+
+* **api:** add a task runner, merge_patch and secret minting ([c416ed3](https://github.com/hyperi-io/scalo-py/commit/c416ed32d21ca586151ffc45212c1eca499e54af)), closes [#300](https://github.com/hyperi-io/scalo-py/issues/300) [#301](https://github.com/hyperi-io/scalo-py/issues/301)
+
 ## [2.32.37](https://github.com/hyperi-io/scalo-py/compare/v2.32.36...v2.32.37) (2026-12-19)
 
 ### Bug Fixes
