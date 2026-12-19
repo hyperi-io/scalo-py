@@ -294,7 +294,7 @@ def test_backoff_doubles_with_jitter_and_caps():
     waits = [hook(_status_error(503)) for _ in range(5)]
     for wait, base in zip(waits, [0.1, 0.2, 0.4, 0.8, 1.6], strict=True):
         assert isinstance(wait, float)
-        assert min(0.5, base * 0.8) <= wait <= min(0.5, base * 1.2)
+        assert min(0.5, base) * 0.8 <= wait <= min(0.5, base * 1.2)
 
 
 @pytest.mark.parametrize(

@@ -45,7 +45,6 @@ or whose POST is a read, opts in for every request with
 ``retry_non_idempotent=True``.
 """
 
-import random
 import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -55,6 +54,7 @@ import stamina
 
 from scalo._bools import read_bool
 from scalo._retry_after import retry_after_seconds
+from scalo.backoff import Backoff
 from scalo.crypto import CryptoProfile, TlsException, exception_from_config, ssl_context
 from scalo.http.origins import Origins
 from scalo.logger import logger
@@ -68,8 +68,6 @@ MAX_RETRY_INTERVAL = 30.0
 
 _RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "PUT", "DELETE", "OPTIONS"})
-_JITTER = 0.2
-_MAX_DOUBLINGS = 16
 
 
 def _apply_crypto_posture(
@@ -183,6 +181,7 @@ def _retry_after(response: httpx.Response) -> float | None:
 def _backoff(replayable: bool, min_wait: float, max_wait: float) -> Callable[[BaseException], bool | float]:
     """Return a stamina hook giving each retry's wait: the server's ``Retry-After``, else a jittered doubling."""
     failures = 0
+    schedule = Backoff(min(min_wait, max_wait), max_wait)
 
     def hook(exc: BaseException) -> bool | float:
         nonlocal failures
@@ -191,10 +190,7 @@ def _backoff(replayable: bool, min_wait: float, max_wait: float) -> Callable[[Ba
         failures += 1
         error = exc.error if isinstance(exc, _RetriedHTTPError) else exc
         hint = _retry_after(error.response) if isinstance(error, httpx.HTTPStatusError) else None
-        if hint is not None:
-            return min(hint, max_wait)
-        doubled = min_wait * 2 ** min(failures - 1, _MAX_DOUBLINGS)
-        return min(max_wait, doubled * random.uniform(1 - _JITTER, 1 + _JITTER))
+        return schedule.next_delay(failures, retry_after=hint)
 
     return hook
 

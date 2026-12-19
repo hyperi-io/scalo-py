@@ -10,6 +10,12 @@ A refresh drops a table whose file is gone, so `get()` returns the default for i
 
 **Consumer adjustment** -- code that popped `store._cache` after deleting a file calls `store.delete_table(name)` or `store.refresh()`.
 
+## 2.32.35 -- HTTP client retries spread below the ceiling (BEHAVIOUR CHANGE)
+
+A retry wait that reaches `max_wait` is spread up to 20% below it, as `scalo.backoff.Backoff` and scalo-rs do, where 2.32.34 waited exactly `max_wait`.
+
+**Consumer adjustment** -- none, unless a test pins a wait of exactly `max_wait`.
+
 ## 2.32.34 -- YAML aliases are bounded (BEHAVIOUR CHANGE)
 
 Every scalo YAML read rejects a recursive alias, and aliases that replay past 1,000,000 nodes, with `yaml.YAMLError`. A `DirectoryConfigStore` table like that is logged and skipped.
