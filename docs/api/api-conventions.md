@@ -224,6 +224,8 @@ list:
 
 `order_by` is a comma-separated list of fields, each optionally followed by `asc` or `desc`. A field outside the allow-list, a field given twice, or any other direction answers 400 `invalid_order_by`. The parsed `ListQuery.order_by` is a tuple of `SortKey(field, descending)`. It ends in the `tiebreak` field when the client didn't name it, so pages stay stable when sort values tie. With no `order_by`, it's the `tiebreak` field alone. `sort_by_order(items, query.order_by)` sorts mappings or objects in memory by dotted field paths. Missing values go last ascending and first descending.
 
+`filter_by_search(items, query)` keeps the items where any field `list_query(search=...)` declared contains `query.search`, ignoring case. `ListQuery.search_fields` holds those fields, and no search term keeps every item.
+
 A list answers `Page[T]`: `items`, `next_page_token` and an optional `total_size`. `next_page_token` is `null` on the last page. A UI stops paging on it with `getNextPageParam: p => p.next_page_token || undefined`. Use `||`, not `??`, so an empty string stops it as well.
 
 `paginate(items, query, bound={...}, with_total=True)` cuts a page out of a list the server has filtered and ordered. Pass in `bound` every list parameter you add that changes `items`, such as an `enabled` flag. `search` is bound already. `encode_page_token` and `decode_page_token` do the same for a list that pages in its datastore.
@@ -359,7 +361,7 @@ Each public name and what it is:
 
 `DryRun`, `View`, `ListView`, `GetView` -- Shared query parameters
 
-`ListParams`, `ListQuery`, `list_query`, `SortKey`, `sort_by_order`, `Page`, `paginate`, `encode_page_token`, `decode_page_token`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`, `PAGE_TOKEN_KEY_SETTING`, `PAGE_TOKEN_TTL_SECONDS` -- Pagination
+`ListParams`, `ListQuery`, `list_query`, `SortKey`, `sort_by_order`, `filter_by_search`, `Page`, `paginate`, `encode_page_token`, `decode_page_token`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`, `PAGE_TOKEN_KEY_SETTING`, `PAGE_TOKEN_TTL_SECONDS` -- Pagination
 
 `Operation`, `accept`, `ACCEPTED_RESPONSES` -- Long-running operations
 
