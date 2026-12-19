@@ -4,6 +4,24 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.35 -- A table deleted on disk leaves the DirectoryConfigStore cache (BEHAVIOUR CHANGE)
+
+A refresh drops a table whose file is gone, so `get()` returns the default for it, where 2.32.34 kept serving the last copy. The table's `on_change` callbacks get an empty dict.
+
+**Consumer adjustment** -- code that popped `store._cache` after deleting a file calls `store.delete_table(name)` or `store.refresh()`.
+
+## 2.32.35 -- HTTP client retries spread below the ceiling (BEHAVIOUR CHANGE)
+
+A retry wait that reaches `max_wait` is spread up to 20% below it, as `scalo.backoff.Backoff` and scalo-rs do, where 2.32.34 waited exactly `max_wait`.
+
+**Consumer adjustment** -- none, unless a test pins a wait of exactly `max_wait`.
+
+## 2.32.34 -- YAML aliases are bounded (BEHAVIOUR CHANGE)
+
+Every scalo YAML read rejects a recursive alias, and aliases that replay past 1,000,000 nodes, with `yaml.YAMLError`. A `DirectoryConfigStore` table like that is logged and skipped.
+
+**Consumer adjustment** -- none for config written by hand. A generated document that leans on aliases that heavily writes the values out.
+
 ## 2.32.30 -- The config reads env vars as scalo-rs does (BEHAVIOUR CHANGE)
 
 With no env prefix the cascade reads no env var, where 2.32.29 read every var in the process as a key. `get_config()` logs one warning then, unless an `env_map` names the vars to read, and only once a logging handler is set up. A var set to `""` is unset, so the layers beneath decide the key, where 2.32.29 set the key to `""`. scalo's own knobs such as `LOG_LEVEL` still read bare. See [core-pillars/config.md](core-pillars/config.md).

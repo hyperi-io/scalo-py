@@ -1,9 +1,10 @@
 # Resilience
 
-Two primitives, both in the base package with no extra to install:
+Three primitives, all in the base package with no extra to install:
 
 - `CircuitBreaker` -- trip-and-reject a one-shot outbound call. It runs the three-state machine (CLOSED / OPEN / HALF_OPEN) and the defaults of the breaker in scalo-rs's tiered sink, `src/tiered_sink/circuit.rs`. The API differs, and so do the behaviours listed under "Cross-language parity" below.
 - `ReconnectingResilience` -- reconnect and retry a pooled connection through a transient outage, until it recovers or a budget runs out. It is for a dependency you hold a pool against (a ClickHouse client, or any other pooled backend) rather than a single request/response call. scalo-rs has no equivalent.
+- `Backoff` (`scalo.backoff`) -- the wait between retries, doubling to a ceiling with +/-20% jitter, as `scalo::backoff` in scalo-rs. See "Backoff" below.
 
 ```python
 from scalo.resilience import (
@@ -195,6 +196,18 @@ A probe that never reports is lost once `reset_timeout` has elapsed. In scalo-py
   in flight.
 
 The error message includes the breaker name. It is a plain `Exception` subclass, so catch it with `try/except CircuitBreakerError`.
+
+## Backoff
+
+```python
+from scalo.backoff import Backoff, parse_retry_after
+
+schedule = Backoff(0.1, 5.0)        # seconds: first wait, ceiling
+wait = schedule.delay(3)            # 0.32 to 0.48
+wait = schedule.next_delay(3, retry_after=parse_retry_after(response.headers["retry-after"]))
+```
+
+The caller keeps the failure count and resets it on success. A `retry_after` hint replaces the schedule, unjittered and capped at the ceiling. `Backoff.TRANSIENT` is 0.1 s doubling to 2 s. `delays()` yields the waits without end, so slice it to bound the retries. `hinted_delay(advertised, candidate, ceiling)` returns None once the retry budget is spent, whatever the hint. The HTTP client and the OTLP exporters wait on the same schedule.
 
 ## Reconnecting resilience
 

@@ -33,12 +33,14 @@ class CircuitBreakerMetrics:
         {p}_circuit_breaker_transitions_total counter (labels: target, to_state)
     """
 
-    def __init__(self, mgr: MetricsManager) -> None:
+    def __init__(self, mgr: MetricsManager, *, prefix: str = "") -> None:
         """Register circuit breaker metrics.
 
         Args:
             mgr: MetricsManager instance
+            prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
         """
+        mgr = mgr.scoped(prefix)
         self._state: Any = mgr.gauge(
             "circuit_breaker_state",
             "Circuit breaker state (0=closed, 1=open, 2=half_open)",

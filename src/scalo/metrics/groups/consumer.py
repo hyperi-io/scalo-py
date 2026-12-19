@@ -41,13 +41,17 @@ class ConsumerMetrics:
         self,
         mgr: MetricsManager,
         poll_duration_buckets: tuple[float, ...] | None = None,
+        *,
+        prefix: str = "",
     ) -> None:
         """Register all consumer metrics.
 
         Args:
             mgr: MetricsManager instance
             poll_duration_buckets: Custom histogram buckets for poll duration
+            prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
         """
+        mgr = mgr.scoped(prefix)
         buckets = poll_duration_buckets or DEFAULT_POLL_DURATION_BUCKETS
 
         self._consumer_lag: Any = mgr.gauge(

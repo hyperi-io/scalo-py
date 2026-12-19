@@ -31,6 +31,7 @@ Configuration (settings.yaml):
 from .._env_compat import metric_prefix, set_metric_prefix
 
 # Primary API (backend-agnostic)
+from .base import NoOpMetric
 from .cardinality import CardinalityTracker
 
 # Metric groups (composable structs matching scalo-rs)
@@ -42,7 +43,7 @@ from .groups import (
     ConsumerMetrics,
     SinkMetrics,
 )
-from .manager import MetricsManager, create_metrics
+from .manager import MetricsManager, NullMetricsManager, create_metrics
 from .naming import validate_metric_name, validate_metric_prefix
 
 # Backward compatibility: Re-export Prometheus-specific classes
@@ -64,6 +65,8 @@ __all__ = [
     "ContainerMetrics",
     "HTTPMetrics",
     "MetricsManager",
+    "NoOpMetric",
+    "NullMetricsManager",
     "ProcessMetrics",
     # Backward compatibility
     "PrometheusMetrics",

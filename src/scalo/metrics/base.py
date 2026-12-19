@@ -159,3 +159,46 @@ class NoOpMetric:
 
     def __exit__(self, *args):
         """No-op context manager exit."""
+
+
+class NullBackend(MetricsBackend):
+    """A backend that records nothing: every instrument is a :class:`NoOpMetric`."""
+
+    def __init__(self, app_name: str = "") -> None:
+        super().__init__(app_name)
+        self.enabled = False
+
+    def counter(self, name: str, description: str, labels: list[str] | None = None) -> Any:
+        """Return a :class:`NoOpMetric`."""
+        return NoOpMetric()
+
+    def gauge(self, name: str, description: str, labels: list[str] | None = None) -> Any:
+        """Return a :class:`NoOpMetric`."""
+        return NoOpMetric()
+
+    def histogram(
+        self,
+        name: str,
+        description: str,
+        labels: list[str] | None = None,
+        buckets: tuple[float, ...] | None = None,
+    ) -> Any:
+        """Return a :class:`NoOpMetric`."""
+        return NoOpMetric()
+
+    def get_metrics(self) -> bytes:
+        """Return no metrics."""
+        return b""
+
+    def get_content_type(self) -> str:
+        """Return the Prometheus text content type."""
+        return "text/plain; version=0.0.4; charset=utf-8"
+
+    def start_auto_update(self) -> None:
+        """Do nothing."""
+
+    def stop_auto_update(self) -> None:
+        """Do nothing."""
+
+    def update(self) -> None:
+        """Do nothing."""

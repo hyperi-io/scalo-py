@@ -12,7 +12,7 @@ import time
 
 import pytest
 
-from scalo.metrics import MetricsManager, create_metrics
+from scalo.metrics import MetricsManager, NoOpMetric, NullMetricsManager, create_metrics
 from scalo.metrics.groups import (
     AppMetrics,
     BackpressureMetrics,
@@ -57,6 +57,55 @@ class TestMetricNamespace:
         output = m.metrics_text
         assert "myapp_records_received_total" in output
         assert "myapp_custom_total" in output
+
+
+class TestGroupPrefix:
+    """A group's prefix= goes after the manager's namespace, so two groups share one manager."""
+
+    @pytest.mark.parametrize(
+        ("namespace", "prefix", "name"),
+        [("dfe", "hunt", "dfe_hunt_info"), ("", "hunt", "hunt_info"), ("dfe", "", "dfe_info"), ("", "", "info")],
+    )
+    def test_prefix_joins_the_namespace(self, namespace, prefix, name):
+        m = create_metrics(
+            f"loader_{time.monotonic_ns()}", backend="prometheus", enable_auto_update=False, metric_prefix=namespace
+        )
+        AppMetrics(m, version="1.0.0", commit="abc", prefix=prefix)
+        assert f"\n{name}{{" in "\n" + m.metrics_text
+
+    def test_two_groups_of_one_kind_share_a_manager(self, mgr: MetricsManager):
+        hunt = SinkMetrics(mgr, prefix="hunt")
+        schema = SinkMetrics(mgr, prefix="schema")
+        hunt.record_error("clickhouse")
+        schema.record_error("clickhouse")
+        output = mgr.metrics_text
+        assert 'hunt_sink_errors_total{backend="clickhouse"} 1.0' in output
+        assert 'schema_sink_errors_total{backend="clickhouse"} 1.0' in output
+
+    @pytest.mark.parametrize("prefix", ["Hunt", "1hunt", "hunt_", "hunt-x", "_hunt", "hunt sink"])
+    def test_an_invalid_prefix_is_refused(self, mgr: MetricsManager, prefix):
+        with pytest.raises(ValueError, match="metric prefix"):
+            AppMetrics(mgr, version="1.0.0", commit="abc", prefix=prefix)
+
+
+class TestNullMetricsManager:
+    """Every instrument of a NullMetricsManager is a NoOpMetric, so a group registers on it unchanged."""
+
+    def test_groups_register_and_record_nothing(self):
+        null = NullMetricsManager("off")
+        app = AppMetrics(null, version="1.0.0", commit="abc", prefix="hunt")
+        app.record_received(5)
+        SinkMetrics(null).record_error("clickhouse")
+        assert null.enabled is False
+        assert b"_total" not in null.metrics
+
+    @pytest.mark.parametrize("make", ["counter", "gauge", "histogram"])
+    def test_each_instrument_is_a_no_op(self, make):
+        metric = getattr(NullMetricsManager(), make)("x", "d", ["a"])
+        assert isinstance(metric, NoOpMetric)
+        metric.labels(a="1").inc()
+        with metric.time():
+            pass
 
 
 class TestAppMetrics:

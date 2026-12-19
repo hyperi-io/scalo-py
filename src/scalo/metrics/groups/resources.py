@@ -90,9 +90,11 @@ class ResourceMetrics:
     Args:
         cgroup_root: Where the cgroup filesystem is mounted.
         mgr: MetricsManager to register with.
+        prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
     """
 
-    def __init__(self, *, cgroup_root: Path = CGROUP_ROOT, mgr: MetricsManager) -> None:
+    def __init__(self, *, cgroup_root: Path = CGROUP_ROOT, mgr: MetricsManager, prefix: str = "") -> None:
+        mgr = mgr.scoped(prefix)
         self._cgroup_root = cgroup_root
         self._cgroup_v2 = (cgroup_root / "cgroup.controllers").exists()
         self._start_time = time.time()
