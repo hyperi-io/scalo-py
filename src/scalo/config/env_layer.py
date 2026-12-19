@@ -99,9 +99,13 @@ class EnvLayer:
                 data[dotted.upper().replace(".", "__")] = environ[name]
         return data
 
+    def reads_empty(self, name: str) -> bool:
+        """Return True when ``name`` set to the empty string holds a value."""
+        return not self.empty_as_unset or name in self.empty_as_set
+
     def _skipped(self, name: str, value: str) -> bool:
         """Return True for an empty value this layer reads as unset."""
-        return value == "" and self.empty_as_unset and name not in self.empty_as_set
+        return value == "" and not self.reads_empty(name)
 
 
 @dataclass(frozen=True, slots=True)

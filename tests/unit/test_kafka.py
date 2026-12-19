@@ -623,18 +623,35 @@ class TestConfigFromEnv:
         assert config["sasl.username"] == "admin"
         assert config["sasl.password"] == "secret123"
 
-    def test_config_from_env_reads_ssl_config(self, monkeypatch):
-        """config_from_env should read SSL configuration."""
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            pytest.param(None, None, id="default-empty-is-unset"),
+            pytest.param({}, None, id="adopted-default-empty-is-unset"),
+            pytest.param(
+                {"env_empty_as_set": ["KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM"]}, "", id="named-empty-is-set"
+            ),
+            pytest.param({"env_empty_as_set": ["KAFKA_SASL_PASSWORD"]}, None, id="other-name-empty-is-unset"),
+            pytest.param(
+                {"env_empty_as_set": ["kafka_ssl_endpoint_identification_algorithm"]}, None, id="case-differs-is-unset"
+            ),
+            pytest.param({"env_empty_as_unset": False}, "", id="switch-off-empty-is-set"),
+        ],
+    )
+    def test_config_from_env_reads_an_empty_value_per_the_cascade(self, monkeypatch, options, expected):
+        """An empty flat Kafka var is unset unless the adopted config's env rule reads it as set."""
+        from scalo.config import adopt_config, get_config
         from scalo.kafka.config import config_from_env
 
-        monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9093")
+        if options is not None:
+            adopt_config(get_config(env_prefix="FLATEMPTY", load_dotenv=False, merge_existing=False, **options))
         monkeypatch.setenv("KAFKA_SECURITY_PROTOCOL", "SASL_SSL")
         monkeypatch.setenv("KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM", "")
 
         config = config_from_env()
 
         assert config["security.protocol"] == "SASL_SSL"
-        assert config["ssl.endpoint.identification.algorithm"] == ""
+        assert config.get("ssl.endpoint.identification.algorithm") == expected
 
     def test_config_from_env_ignores_missing_vars(self, monkeypatch):
         """config_from_env should ignore unset environment variables."""

@@ -654,6 +654,9 @@ def config_from_env(prefix: str = "KAFKA_") -> dict[str, Any]:
         KAFKA_SASL_PASSWORD -> sasl.password
         KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM -> ssl.endpoint.identification.algorithm
 
+    A variable set to the empty string is skipped unless the adopted config's
+    ``env_empty_as_set`` names it or its ``env_empty_as_unset`` is off.
+
     Args:
         prefix: Environment variable prefix (default: "KAFKA_")
 
@@ -672,12 +675,14 @@ def config_from_env(prefix: str = "KAFKA_") -> dict[str, Any]:
         "GROUP_ID": "group.id",
     }
 
+    from scalo.config.config import env_reads_empty
+
     config: dict[str, Any] = {}
 
     for env_suffix, librdkafka_key in env_to_librdkafka.items():
         env_var = f"{prefix}{env_suffix}"
         value = os.environ.get(env_var)
-        if value is not None:
+        if value is not None and (value or env_reads_empty(env_var)):
             config[librdkafka_key] = value
 
     return config

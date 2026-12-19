@@ -89,7 +89,7 @@ A double underscore after the prefix reads the same, so `MYAPP__DATABASE__HOST` 
 - `env_empty_as_unset=False` -- Sets the key to `""` for a var set to `""`. By default the var is skipped and the layers beneath decide the key, as in scalo-rs
 - `env_empty_as_set=["MYAPP_DATABASE__PASSWORD"]` -- Sets the key to `""` for the named vars alone, while every other empty var is skipped
 
-The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result.
+The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result. The flat Kafka lookup `config_from_env()` reads an empty var by the adopted config's two `env_empty_*` options.
 
 `load_typed(Model, **get_config_kwargs)` reads the same cascade into a pydantic model, as scalo-rs's `load_typed` does. The model's defaults sit beneath the cascade, and a value that doesn't fit the model raises `ValidationError`, so `extra="forbid"` catches a misspelt key. An all-caps key, as an env var writes it, matches the lowercase field.
 
