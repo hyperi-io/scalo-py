@@ -144,7 +144,7 @@ flowchart TB
     end
     subgraph s2["2 Drain and exit"]
         direction LR
-        drain["Close downstreams<br/>in parallel"] --> logs["Flush logs"] --> exit(["Exit, OTel<br/>flush"])
+        drain["Close downstreams"] --> logs["Flush logs"] --> exit(["Exit, OTel<br/>flush"])
     end
     s1 --> s2
 

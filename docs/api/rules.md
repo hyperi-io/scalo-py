@@ -21,7 +21,7 @@ flowchart LR
     t1["Target 1 rows,<br/>in order"]
     t2["Target 2 rows,<br/>in order"]
     clamp{"Value in the<br/>allowed set?"}
-    outcome(["Outcome"])
+    outcome(["Table<br/>outcome"])
     fallback(["Default,<br/>counted"])
 
     record --> t1

@@ -77,7 +77,7 @@ flowchart LR
     metrics["metrics"]
     secrets["secrets"]
     otel["opentelemetry"]
-    backends["Each secrets-*<br/>backend extra"]
+    backends["Backend extras"]
 
     mcp --> api
     http --> resil
