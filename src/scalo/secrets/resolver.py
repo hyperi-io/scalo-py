@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 _VAULT_SCHEMES = frozenset({"vault", "bao", "openbao"})
 
+CREDENTIAL_SCHEMES: tuple[str, ...] = ("vault", "bao", "openbao", "file", "aws", "env")
+"""The ``<scheme>:`` prefixes :func:`resolve` reads as a reference. Any other value is a literal."""
+
 _NO_OPENBAO = (
     "no OpenBao connection configured. Set VAULT_ADDR plus one of VAULT_TOKEN, a token in VAULT_TOKEN_FILE "
     "or ~/.vault-token, VAULT_ROLE_ID + VAULT_SECRET_ID or VAULT_K8S_ROLE, or declare a `secrets.openbao` "
@@ -309,4 +312,4 @@ def _shared_aws_provider(config: AWSConfig) -> SecretProvider:
     return provider
 
 
-__all__ = ["resolve", "resolve_optional", "resolve_optional_sync", "resolve_sync"]
+__all__ = ["CREDENTIAL_SCHEMES", "resolve", "resolve_optional", "resolve_optional_sync", "resolve_sync"]

@@ -115,18 +115,26 @@ class _Collector:
         self._server.stop(grace=None)
 
 
+def _stop_after_tracing(receiver: _Collector) -> None:
+    """Shut tracing down while the collector still answers, so no export thread outlives the test."""
+    receiver._release.set()
+    if otel_tracing._PROVIDER is not None:
+        otel_tracing.shutdown()
+    receiver.stop()
+
+
 @pytest.fixture
 def collector() -> Iterator[_Collector]:
     receiver = _Collector()
     yield receiver
-    receiver.stop()
+    _stop_after_tracing(receiver)
 
 
 @pytest.fixture
 def stalled_collector() -> Iterator[_Collector]:
     receiver = _Collector(stall=True)
     yield receiver
-    receiver.stop()
+    _stop_after_tracing(receiver)
 
 
 def _exit_flush_config(endpoint: str) -> OtelTracingConfig:

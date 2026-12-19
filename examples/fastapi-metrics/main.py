@@ -35,7 +35,7 @@ API_PORT = int(os.environ.get("API_PORT", "8000"))
 METRICS_NAMESPACE = os.environ.get("METRICS_NAMESPACE", "myapp")
 
 # Create metrics manager
-metrics = create_metrics(namespace=METRICS_NAMESPACE)
+metrics = create_metrics(backend="prometheus", metric_prefix=METRICS_NAMESPACE)
 
 # Define application metrics
 http_requests = metrics.counter(
@@ -169,7 +169,7 @@ async def health_ready():
 @app.get("/metrics", response_class=PlainTextResponse)
 async def metrics_endpoint():
     """Prometheus metrics endpoint."""
-    return metrics.export()
+    return metrics.metrics_text
 
 
 def main() -> None:

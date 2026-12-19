@@ -57,6 +57,7 @@ from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
 from scalo.api import Problem, problem_response
+from scalo.api.body_limits import ClientDisconnectedError, declared_length, read_body_capped, replay_body
 from scalo.logger import logger
 
 from .dispatch import EXCHANGE, AppClient, Exchange, call_tool, failure
@@ -122,46 +123,6 @@ def _bearer(scope: Scope) -> str | None:
             token = token.strip()
             return token if scheme.lower() == "bearer" and token else None
     return None
-
-
-class _ClientGoneError(Exception):
-    """The client disconnected before its request body was complete."""
-
-
-async def _read_body(receive: Receive, limit: int) -> bytes | None:
-    """The request body, or None once it runs past ``limit`` bytes.
-
-    Raises:
-        _ClientGoneError: The client disconnected before the last chunk.
-    """
-    chunks: list[bytes] = []
-    size = 0
-    while True:
-        message = await receive()
-        if message["type"] != "http.request":
-            raise _ClientGoneError
-        chunk = message.get("body", b"")
-        size += len(chunk)
-        if size > limit:
-            return None
-        chunks.append(chunk)
-        if not message.get("more_body", False):
-            break
-    return b"".join(chunks)
-
-
-def _replay(body: bytes, receive: Receive) -> Receive:
-    """A ``receive`` that hands over ``body`` whole, then defers to the client's."""
-    delivered = False
-
-    async def replay() -> Message:
-        nonlocal delivered
-        if delivered:
-            return await receive()
-        delivered = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return replay
 
 
 class McpServer:
@@ -453,8 +414,8 @@ class McpServer:
             return
         if scope["method"] == "POST":
             try:
-                body = await _read_body(receive, self._max_body_bytes)
-            except _ClientGoneError:
+                body = await read_body_capped(receive, self._max_body_bytes, declared_length(scope))
+            except ClientDisconnectedError:
                 return
             if body is None:
                 detail = f"The request body is over {self._max_body_bytes} bytes"
@@ -462,7 +423,7 @@ class McpServer:
                     scope, receive, send
                 )
                 return
-            receive = _replay(body, receive)
+            receive = replay_body(body, receive)
         await self._serve_challenging(manager, request, scope, receive, send)
 
     async def _serve_challenging(

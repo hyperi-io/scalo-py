@@ -306,14 +306,31 @@ class TestSnapshot:
         assert snap.error == 0.0
         assert snap.circuit_open is False
 
-    def test_snapshot_overall_matches_calculate(self):
-        """Snapshot.overall matches calculate() result."""
-        sp = ScalingPressure()
-        sp.set_component("memory", 0.4)
-        sp.set_component("latency", 0.6)
+    @pytest.mark.parametrize(
+        ("config", "components"),
+        [
+            pytest.param(ScalingPressureConfig(), {"memory": 0.4, "latency": 0.6}, id="weighted"),
+            pytest.param(
+                ScalingPressureConfig(
+                    memory_weight=0.0,
+                    queue_depth_weight=0.4,
+                    latency_weight=0.3,
+                    error_rate_weight=0.2,
+                    custom_weight=0.1005,
+                ),
+                {"memory": 0.7, "queue_depth": 1.0, "latency": 1.0, "error_rate": 1.0, "custom": 1.0},
+                id="weights-over-one-clamp-to-100",
+            ),
+        ],
+    )
+    def test_snapshot_overall_matches_calculate(self, config, components):
+        """Snapshot.overall matches calculate(), clamp included."""
+        sp = ScalingPressure(config)
+        for name, value in components.items():
+            sp.set_component(name, value)
         expected = sp.calculate()
-        snap = sp.snapshot()
-        assert abs(snap.overall - expected) < 1e-9
+        assert 0.0 <= expected <= 100.0
+        assert abs(sp.snapshot().overall - expected) < 1e-9
 
     def test_snapshot_immutable(self):
         """PressureSnapshot cannot be modified after creation."""

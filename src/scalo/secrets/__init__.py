@@ -53,7 +53,7 @@ Providers:
 
 from typing import TYPE_CHECKING, Any
 
-from scalo.secrets.resolver import resolve, resolve_optional, resolve_optional_sync, resolve_sync
+from scalo.secrets.resolver import CREDENTIAL_SCHEMES, resolve, resolve_optional, resolve_optional_sync, resolve_sync
 
 from . import providers
 
@@ -87,6 +87,15 @@ from .exceptions import (
 
 # Manager (always available)
 from .manager import SecretsManager
+from .mint import (
+    FORCED_DELETE_WAITS,
+    KEY_LENGTH,
+    MINT_ALPHABET,
+    PASSWORD_LENGTH,
+    mint_value,
+    wait_out_pending_deletion,
+    wait_out_pending_deletion_async,
+)
 
 # Providers that need no SDK. The others load on first access, see below.
 from .providers import FileProvider, SecretProvider, VersionedProvider
@@ -152,9 +161,14 @@ __all__ = [
     "AZURE_ASYNC_AVAILABLE",
     "AZURE_AVAILABLE",
     "BOTO3_AVAILABLE",
+    "CREDENTIAL_SCHEMES",
+    "FORCED_DELETE_WAITS",
     "GCP_AVAILABLE",
     # Availability flags
     "HTTPX_AVAILABLE",
+    "KEY_LENGTH",
+    "MINT_ALPHABET",
+    "PASSWORD_LENGTH",
     "AWSConfig",
     "AWSProvider",
     "AuthenticationError",
@@ -203,9 +217,12 @@ __all__ = [
     "VaultUnsupportedError",
     "VersionedProvider",
     "VersioningNotSupportedError",
+    "mint_value",
     # Credential specs
     "resolve",
     "resolve_optional",
     "resolve_optional_sync",
     "resolve_sync",
+    "wait_out_pending_deletion",
+    "wait_out_pending_deletion_async",
 ]

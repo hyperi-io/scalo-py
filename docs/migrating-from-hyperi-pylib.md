@@ -1,5 +1,7 @@
 # Migrating from `hyperi-pylib` to `scalo`
 
+<!-- doc-age: history -->
+
 `scalo` is the renamed, de-branded, Apache-2.0 continuation of the `hyperi-pylib` library. It is the **same codebase and the same version line**: `scalo` picks up where `hyperi-pylib` left off, and the 2.28.x series continues into 2.29.x with no version reset. The import package was renamed `hyperi_pylib` -> `scalo`, a handful of unused subsystems were dropped, and brand-specific naming was made configurable.
 
 This guide lists every change a consumer needs to make. Most are mechanical.
@@ -28,7 +30,7 @@ Extras keep their names: `scalo[kafka,metrics,opentelemetry,secrets,deployment]`
 ## 2. Licence change: BUSL-1.1 -> Apache-2.0
 
 `scalo` is licensed under **Apache-2.0** (was BUSL-1.1). Third-party
-attributions (gitleaks rules, python-stdnum) are recorded in `NOTICE`.
+attributions (the MPL-2.0 TLSRef server-side TLS guidelines data file) are recorded in `NOTICE`.
 There are no longer any commercial-use restrictions, AI-training
 restrictions, or `COMMERCIAL.md` / `AI-TRAINING-POLICY.md` files.
 
@@ -36,12 +38,10 @@ restrictions, or `COMMERCIAL.md` / `AI-TRAINING-POLICY.md` files.
 
 These were dropped, with the replacement where there is one.
 
-| Removed | Notes / replacement |
-|---|---|
-| `hyperi_pylib.database` (URL builders) | Build your DSN directly, or with your driver's helpers. |
-| `hyperi_pylib.cache` (`PostgresCache`) | No drop-in replacement: a shared Postgres cache is one more single point of failure. For config last-known-good, use `scalo.config.DirectoryConfigStore`. |
-| PostgreSQL config-cascade layer | The cascade is now 7 layers (was 8). Load DB config like any other setting via `settings`. |
-| `hyperi_pylib.harness` | Was test-only, and moved into the library's test suite. |
+- `hyperi_pylib.database` (URL builders) -- Build your DSN directly, or with your driver's helpers
+- `hyperi_pylib.cache` (`PostgresCache`) -- No drop-in replacement: a shared Postgres cache is one more single point of failure. For config last-known-good, use `scalo.config.DirectoryConfigStore`
+- PostgreSQL config-cascade layer -- The cascade is now 7 layers (was 8). Load DB config like any other setting via `settings`
+- `hyperi_pylib.harness` -- Was test-only, and moved into the library's test suite
 
 Dropping `cache` removed `psycopg`, `cashews`, and `msgpack` from scalo's dependencies.
 
@@ -51,8 +51,7 @@ Dropping `cache` removed `psycopg`, `cashews`, and `msgpack` from scalo's depend
 **removed entirely** (no deprecated fallback). `scalo` uses a single,
 configurable env-var prefix that is **bare ("") by default**:
 
-- With no prefix set, control/config vars are read bare: `DEBUG`,
-  `LOG_LEVEL`, `DATABASE_HOST`, ...
+- With no prefix set, control vars are read bare (`DEBUG`, `DOTENV_CASCADE`, ...) and no env var reaches the config cascade, as in scalo-rs. `LOG_LEVEL` is always read bare, and `<PREFIX>_LOGGER__LEVEL` is the prefixed override.
 - A consuming app sets its prefix once, and scalo's control knobs and your config-cascade keys are then read as `<PREFIX>_<KEY>`:
 
   ```python
@@ -91,11 +90,11 @@ The metric-group module moved:
 ```
 
 Metric **names are now bare by default** -- no library brand prefix
-(`dfe_`/`hyperi_`) is baked in. Differentiation between services is via
-labels the platform/scrape adds (`job`, `instance`, k8s `pod`/`namespace`),
-not a name prefix. There is a single, optional **metric namespace** that
+(`dfe_`/`hyperi_`) is baked in. Services are told apart by
+scrape labels (`job`, `instance`, k8s `pod`/`namespace`)
+rather than a name prefix. There is a single, optional **metric namespace** that
 mirrors the env-prefix rule: bare unless you set it, and when set it
-prefixes *all* metrics (built-in groups and your).
+prefixes *all* metrics (built-in groups and your own).
 
 **To keep your existing `dfe_`-prefixed metric names**, set the
 namespace to `dfe`:

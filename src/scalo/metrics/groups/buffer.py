@@ -36,13 +36,17 @@ class BufferMetrics:
         self,
         mgr: MetricsManager,
         flush_duration_buckets: tuple[float, ...] | None = None,
+        *,
+        prefix: str = "",
     ) -> None:
         """Register all buffer metrics.
 
         Args:
             mgr: MetricsManager instance
             flush_duration_buckets: Custom histogram buckets for flush duration
+            prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
         """
+        mgr = mgr.scoped(prefix)
         buckets = flush_duration_buckets or DEFAULT_FLUSH_DURATION_BUCKETS
 
         self._buffer_bytes: Any = mgr.gauge("buffer_bytes", "Current buffer size in bytes")

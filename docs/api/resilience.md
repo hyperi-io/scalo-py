@@ -1,9 +1,10 @@
 # Resilience
 
-Two primitives, both in the base package with no extra to install:
+Three primitives, all in the base package with no extra to install:
 
 - `CircuitBreaker` -- trip-and-reject a one-shot outbound call. It runs the three-state machine (CLOSED / OPEN / HALF_OPEN) and the defaults of the breaker in scalo-rs's tiered sink, `src/tiered_sink/circuit.rs`. The API differs, and so do the behaviours listed under "Cross-language parity" below.
 - `ReconnectingResilience` -- reconnect and retry a pooled connection through a transient outage, until it recovers or a budget runs out. It is for a dependency you hold a pool against (a ClickHouse client, or any other pooled backend) rather than a single request/response call. scalo-rs has no equivalent.
+- `Backoff` (`scalo.backoff`) -- the wait between retries, doubling to a ceiling with +/-20% jitter, as `scalo::backoff` in scalo-rs. See "Backoff" below.
 
 ```python
 from scalo.resilience import (
@@ -40,13 +41,11 @@ stateDiagram-v2
 
 The states are `CircuitState.CLOSED`, `OPEN` and `HALF_OPEN` in code.
 
-| State | Behaviour |
-|-------|-----------|
-| `CLOSED` | All calls permitted. Successes reset the failure counter, failures increment it. Hitting `failure_threshold` consecutive failures opens the circuit. |
-| `OPEN` | All calls rejected with `CircuitBreakerError`. After `reset_timeout` seconds elapses, the breaker auto-transitions to `HALF_OPEN` on the next state check. |
-| `HALF_OPEN` | A small number of probe calls (`half_open_max_calls`, default 1) are permitted. A success closes the breaker and a failure reopens it. Subsequent calls during the probe window are rejected. A probe slot with no outcome once `reset_timeout` has elapsed since the newest probe was admitted is lost, and the next caller probes again. |
+- `CLOSED` -- All calls permitted. Successes reset the failure counter, failures increment it. Hitting `failure_threshold` consecutive failures opens the circuit
+- `OPEN` -- All calls rejected with `CircuitBreakerError`. After `reset_timeout` seconds elapses, the breaker auto-transitions to `HALF_OPEN` on the next state check
+- `HALF_OPEN` -- A small number of probe calls (`half_open_max_calls`, default 1) are permitted. A success closes the breaker and a failure reopens it. Subsequent calls during the probe window are rejected. A probe slot with no outcome once `reset_timeout` has elapsed since the newest probe was admitted is lost, and the next caller probes again
 
-The OPEN -> HALF_OPEN transition is **lazy**: it happens the next time the state is read, not at the `reset_timeout` instant. Reading `cb.state` or calling `cb.is_call_permitted()` triggers the check.
+The OPEN -> HALF_OPEN transition is **lazy**: it happens the next time the state is read. Reading `cb.state` or calling `cb.is_call_permitted()` triggers the check.
 
 ```python
 from scalo.resilience import CircuitBreakerConfig
@@ -55,11 +54,13 @@ cfg = CircuitBreakerConfig(
     failure_threshold=5,    # consecutive failures before opening
     reset_timeout=30.0,     # seconds to wait in OPEN before probing
     half_open_max_calls=1,  # number of probe calls in HALF_OPEN
+    failure_window=None,    # seconds a failure counts toward failure_threshold
+    is_failure=None,        # which exceptions count as failures
 )
 ```
 
 Defaults match Rust: `failure_threshold=5`, `reset_timeout=30.0`,
-`half_open_max_calls=1`.
+`half_open_max_calls=1`. `failure_window` defaults to `None`, which counts every failure since the last success. A number counts a failure for that many seconds. `is_failure` takes the exception and returns whether the downstream failed, so a 404 it answered can count as a success. A cancel, or any other exception outside `Exception`, is always a failure.
 
 ## Using the breaker
 
@@ -82,7 +83,7 @@ The context manager records a success on clean exit and a failure on any excepti
 cb = CircuitBreaker("kafka-broker-1")
 
 async with cb:
-    await producer.send(topic, key, value)
+    await producer.send_and_wait(topic, value=value, key=key)
 ```
 
 The async path delegates to the sync `__enter__` / `__exit__`, because taking the internal lock does no I/O. The breaker is safe for concurrent use from many tasks or threads via a `threading.Lock`.
@@ -119,7 +120,9 @@ included, so a cancelled probe reopens the circuit, which probes again
 after `reset_timeout`, and the cancel is re-raised. CLOSED always returns `True`,
 with no slot accounting. In HALF_OPEN it reserves one of `half_open_max_calls`
 slots and returns `False` once they are all taken, and OPEN always returns
-`False`. Call `try_acquire_probe()` directly when you need the
+`False`.
+
+Call `try_acquire_probe()` directly when you need the
 True/False result without the context-manager cleanup. On `True` you
 must then call `record_success()` or `record_failure()` yourself. A slot
 never recorded is lost once `reset_timeout` has elapsed since the newest
@@ -171,16 +174,21 @@ The name appears in `CircuitBreakerError` messages. Pass the same string as the 
 
 The Rust breaker is `scalo::tiered_sink::CircuitBreaker`, in `src/tiered_sink/circuit.rs`.
 
+The two implementations, behaviour by behaviour:
+
 | Behaviour | scalo-py | scalo-rs |
-|-----------|----------|----------|
+| --- | --- | --- |
 | States | `closed`, `open`, `half_open` strings | `Closed`, `Open`, `HalfOpen` enum |
-| Default threshold | 5 consecutive failures | 5, the tiered sink's `circuit_failure_threshold` |
-| Default reset timeout | 30.0 seconds | 30 seconds, the tiered sink's `circuit_reset_timeout_ms` |
-| OPEN -> HALF_OPEN | On any state read | On `allow_request()` alone, and `state()` reports `HalfOpen` without moving |
+| Default threshold | 5 consecutive failures | 5 (`circuit_failure_threshold`) |
+| Default reset timeout | 30.0 seconds | 30 seconds (`circuit_reset_timeout_ms`) |
+| OPEN -> HALF_OPEN | on any state read | on `allow_request()` alone |
 | Probes in HALF_OPEN | `half_open_max_calls`, default 1 | 1 |
-| A probe that never reports | Lost once `reset_timeout` has elapsed since the newest probe was admitted, and the next caller probes. `probe()` and `with cb:` count any exception as a failure as well, a cancel included | Lost once `reset_timeout` has elapsed since it went out, and the next caller probes |
-| `reset()` | Force CLOSED, clear all counters | The same |
+| `reset()` | force CLOSED, clear all counters | the same |
 | Thread safety | `threading.Lock` | `std::sync::Mutex` |
+
+In scalo-rs the threshold and reset timeout are the tiered sink's, and `state()` reports `HalfOpen` without moving.
+
+A probe that never reports is lost once `reset_timeout` has elapsed. In scalo-py the clock runs from the newest probe admitted, the next caller probes, and `probe()` and `with cb:` count any exception as a failure, a cancel included. In scalo-rs the clock runs from when the probe went out, and the next caller probes.
 
 `CircuitBreakerError` is raised on entry when:
 
@@ -189,6 +197,18 @@ The Rust breaker is `scalo::tiered_sink::CircuitBreaker`, in `src/tiered_sink/ci
   in flight.
 
 The error message includes the breaker name. It is a plain `Exception` subclass, so catch it with `try/except CircuitBreakerError`.
+
+## Backoff
+
+```python
+from scalo.backoff import Backoff, parse_retry_after
+
+schedule = Backoff(0.1, 5.0)        # seconds: first wait, ceiling
+wait = schedule.delay(3)            # 0.32 to 0.48
+wait = schedule.next_delay(3, retry_after=parse_retry_after(response.headers["retry-after"]))
+```
+
+The caller keeps the failure count and resets it on success. A `retry_after` hint replaces the schedule, unjittered and capped at the ceiling. `Backoff.TRANSIENT` is 0.1 s doubling to 2 s. `delays()` yields the waits without end, so slice it to bound the retries. `hinted_delay(advertised, candidate, ceiling)` returns None once the retry budget is spent, whatever the hint. The HTTP client and the OTLP exporters wait on the same schedule.
 
 ## Reconnecting resilience
 
@@ -233,33 +253,39 @@ off exponentially (`wait_initial` -> `wait_max`, multiplied by
 `wait_multiplier` each attempt) and retries until `budget_seconds` runs
 out, then raises `unavailable_exc` (default `ServiceUnavailable`).
 
+Each wait is spread by +/-20%, as `scalo.backoff` spreads it, so a fleet that lost the dependency together doesn't retry in step.
+
 A caller that wants to wait out an outage forever, with nothing else to do until the dependency comes back, sets `budget_seconds=math.inf` and `waking_budget_seconds=math.inf`. `run()` then never raises `ServiceUnavailable`, though a non-transient error still re-raises.
+
+## Reconnecting resilience API
+
+The configuration, constructor, outage states and errors of `ReconnectingResilience`:
 
 ### `ResilienceConfig`
 
 Back-off and budget knobs, a dataclass the app fills from its config so an operator widens the budget for a slow cold start without a code change:
 
-| Field | Default | Meaning |
-|-------|---------|---------|
-| `enabled` | `True` | `False` runs `op()` once, un-retried -- a kill switch. |
-| `wait_initial` | `0.5` | First back-off, in seconds. |
-| `wait_max` | `10.0` | Back-off cap per attempt (the poll cadence once ramped). |
-| `wait_multiplier` | `2.0` | Exponential factor applied each retry. |
-| `budget_seconds` | `60.0` | Total time budget for a plain transient outage before raising. |
-| `waking_budget_seconds` | `300.0` | Extended budget once a warm-up hook reports `WAKING` (cold start). |
+The fields, with the default of each:
+
+- `enabled` -- default `True`. `False` runs `op()` once, un-retried -- a kill switch.
+- `wait_initial` -- default `0.5`. First back-off, in seconds.
+- `wait_max` -- default `10.0`. Back-off cap per attempt (the poll cadence once ramped)
+- `wait_multiplier` -- default `2.0`. Exponential factor applied each retry.
+- `budget_seconds` -- default `60.0`. Total time budget for a plain transient outage before raising.
+- `waking_budget_seconds` -- default `300.0`. Extended budget once a warm-up hook reports `WAKING` (cold start)
 
 ### `ReconnectingResilience(config, *, name, is_transient, is_reconnectable, reconnect, on_connect_failure=None, unavailable_exc=ServiceUnavailable, sleep=time.sleep, now=time.monotonic)`
 
-| Argument | Type | Meaning |
-|----------|------|---------|
-| `config` | `ResilienceConfig` | The back-off + budget knobs. |
-| `name` | `str` | The dependency's name, for log lines (`"ClickHouse"`, ...). |
-| `is_transient` | `Callable[[Exception], bool]` | `True` when an error is worth retrying at all (a connection outage OR a rate-limit). `False` for a query or logic error, which re-raises immediately un-retried. |
-| `is_reconnectable` | `Callable[[Exception], bool]` | `True` when an error is a CONNECTION outage (rebuild the pool between attempts). `False` for a transient-but-connected error (e.g. a rate-limit), where reconnecting would be wrong. |
-| `reconnect` | `Callable[[], None]` | Tears down the pooled client so the next attempt rebuilds a fresh one. Called when `is_reconnectable` was `True`, never otherwise. |
-| `on_connect_failure` | `Callable[[], bool] \| None` | Optional warm-up hook, called once when a CONNECTION outage begins. Returning `True` extends the budget to `waking_budget_seconds` and flips the state to `WAKING`. A hook that raises is caught and logged, and the outage is then treated as plain `TRANSIENT`. |
-| `unavailable_exc` | `type[ServiceUnavailable]` | The exception type raised when the budget is exhausted. Subclass it so a backend keeps the typed exception its surface catches. |
-| `sleep` / `now` | `Callable` | Injectable clock, so tests pass fakes that never sleep or race the clock. |
+The constructor arguments, with the type of each:
+
+- `config` -- `ResilienceConfig`. The back-off + budget knobs.
+- `name` -- `str`. The dependency's name, for log lines (`"ClickHouse"`, ...)
+- `is_transient` -- `Callable[[Exception], bool]`. `True` when an error is worth retrying at all (a connection outage OR a rate-limit). `False` for a query or logic error, which re-raises immediately un-retried.
+- `is_reconnectable` -- `Callable[[Exception], bool]`. `True` when an error is a CONNECTION outage (rebuild the pool between attempts). `False` for a transient-but-connected error (e.g. a rate-limit), where reconnecting would be wrong.
+- `reconnect` -- `Callable[[], None]`. Tears down the pooled client so the next attempt rebuilds a fresh one. Called when `is_reconnectable` was `True`, never otherwise.
+- `on_connect_failure` -- `Callable[[], bool] | None`. Optional warm-up hook, called once when a CONNECTION outage begins. Returning `True` extends the budget to `waking_budget_seconds` and flips the state to `WAKING`. A hook that raises is caught and logged, and the outage is then treated as plain `TRANSIENT`
+- `unavailable_exc` -- `type[ServiceUnavailable]`. The exception type raised when the budget is exhausted. Subclass it so a backend keeps the typed exception its surface catches.
+- `sleep` / `now` -- `Callable`. Injectable clock, so tests pass fakes that never sleep or race the clock.
 
 Methods and properties:
 
@@ -267,24 +293,28 @@ Methods and properties:
 - `state -> OutageState` -- the current outage state, for a health or readiness probe.
 - `healthy -> bool` -- `state == OutageState.HEALTHY`.
 
+## Outage states, errors and choice
+
+The states a `ReconnectingResilience` reports, the errors it raises and when to use it instead of a breaker:
+
 ### Outage states
 
 ```python
 from scalo.resilience import OutageState
 ```
 
-| State | Meaning |
-|-------|---------|
-| `HEALTHY` | The last operation succeeded. |
-| `TRANSIENT` | Backing off after a failure that was not a connection outage (or no warm-up hook fired). |
-| `WAKING` | Backing off after a connection outage with a warm-up hook that returned `True`: a known cold start, not a dead dependency. |
-| `DEAD` | The budget ran out. The next `run()` call that fails starts a fresh outage from `TRANSIENT`/`WAKING`. |
+The states of the health value:
+
+- `HEALTHY` -- The last operation succeeded
+- `TRANSIENT` -- Backing off after a failure that was not a connection outage (or no warm-up hook fired)
+- `WAKING` -- Backing off after a connection outage whose warm-up hook returned `True`, a known cold start rather than a dead dependency
+- `DEAD` -- The budget ran out. The next `run()` call that fails starts a fresh outage from `TRANSIENT`/`WAKING`
 
 ### Errors (ReconnectingResilience)
 
 `ServiceUnavailable(message, *, waking=False)` is raised by `run()` when
 the resilience budget is exhausted. A surface maps it to `503`
-(retryable), never a `500`/crash. `exc.waking` is `True` when the outage
+(retryable) rather than a `500` or a crash. `exc.waking` is `True` when the outage
 was a known warm-up, so the surface can say "warming up" instead of
 "down". Pass a subclass as `unavailable_exc` to raise a backend-specific
 type instead.
@@ -293,8 +323,8 @@ The message counts the calls `run()` made, the first one included, so a `budget_
 
 ### When to reach for which
 
-| You have | Reach for |
-|----------|-----------|
-| A one-shot outbound call (HTTP request, RPC) that should fail fast once a downstream is known-bad | `CircuitBreaker` |
-| A pooled connection (a DB client, a broker connection) that should reconnect and retry through a transient outage | `ReconnectingResilience` |
-| Both -- a pooled client behind a breaker that protects callers who are not retrying as well | Layer them: breaker around the pool's call sites, `ReconnectingResilience` inside the pool's reconnect logic |
+What to reach for, by what you have:
+
+- A one-shot outbound call (HTTP request, RPC) that should fail fast once a downstream is known-bad -- `CircuitBreaker`
+- A pooled connection (a DB client, a broker connection) that should reconnect and retry through a transient outage -- `ReconnectingResilience`
+- Both -- a pooled client behind a breaker that protects callers who are not retrying as well -- Layer them: breaker around the pool's call sites, `ReconnectingResilience` inside the pool's reconnect logic

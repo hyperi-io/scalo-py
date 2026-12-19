@@ -11,21 +11,25 @@ chart renders a `ScaledObject` from it.
 from scalo.deployment import KedaConfig, KedaContract
 ```
 
-Both subclass `BaseModel` with `extra="forbid"` and have the same numeric bounds, so a nonsense value fails at construction, not at deploy.
+Both subclass `BaseModel` with `extra="forbid"` and share the same numeric bounds. An invalid value fails at construction.
 
 ## `KedaConfig` -- runtime
 
+The fields, with the default and constraint of each:
+
 | Field | Default | Constraint |
-|---|---|---|
-| `enabled` | `True` | -- |
+| --- | --- | --- |
+| `enabled` | `True` | - |
 | `min_replicas` | `1` | `>= 0` (0 enables scale-to-zero) |
 | `max_replicas` | `10` | `>= 1` |
 | `polling_interval` | `15` (seconds) | `>= 1` |
 | `cooldown_period` | `300` (seconds) | `>= 0` |
-| `kafka_lag_threshold` | `1000` | `>= 0` (KEDA's `lagThreshold`, a target for the group's total lag summed over partitions) |
-| `activation_lag_threshold` | `0` | `>= 0` (lag to wake from zero replicas) |
-| `cpu_enabled` | `True` | -- |
+| `kafka_lag_threshold` | `1000` | `>= 0` |
+| `activation_lag_threshold` | `0` | `>= 0` |
+| `cpu_enabled` | `True` | - |
 | `cpu_threshold` | `80` (percent) | `1..100` |
+
+`kafka_lag_threshold` is KEDA's `lagThreshold`, a target for the group's total lag summed over partitions. `activation_lag_threshold` is the lag to wake from zero replicas.
 
 Under the env prefix `APP`, `APP_KEDA__KAFKA_LAG_THRESHOLD=5000` sets `keda.kafka_lag_threshold`: one `_` after the prefix, `__` between levels.
 
@@ -41,12 +45,12 @@ keda_contract = KedaContract.from_config(my_config.keda)
 
 `enabled=False` and `keda=None` both render no ScaledObject, so off has one meaning. A contract with no `enabled` key loads with it on.
 
-With `enabled` true, `DeploymentContract` rejects KEDA when the Kafka lag trigger and the CPU trigger are both off, because there is nothing to scale on. It rejects a CPU-only KEDA with `min_replicas` of 0, because KEDA's CPU scaler cannot wake a workload from zero.
+With `enabled` true, `DeploymentContract` rejects KEDA when the Kafka lag trigger and the CPU trigger are both off, because there is nothing to scale on. It rejects a CPU-only KEDA with `min_replicas` of 0, because KEDA's CPU scaler cannot wake a workload from zero. It also rejects KEDA on a singleton.
 
 `kafka_trigger` (`KafkaLagTrigger`) says where the Kafka lag trigger reads its connection details in the chart's values. Each path is dotted and `.Values`-relative:
 
 | Field | Default |
-|---|---|
+| --- | --- |
 | `enabled` | `True` |
 | `brokers_path` | `config.kafka.brokers` |
 | `group_path` | `config.kafka.group_id` |
@@ -68,12 +72,14 @@ The Deployment sets `replicas: <replicaCount>` when neither KEDA nor the HPA is 
 
 ## The triggers it derives
 
-| Trigger | Switched by | Threshold, then its values override |
-|---|---|---|
-| `cpu`, `metricType: Utilization` | `cpu_enabled`, then `keda.cpu.enabled` | `cpu_threshold` percent, then `keda.cpu.targetUtilization` |
-| `kafka` | `kafka_trigger.enabled`, then `keda.kafka.enabled` | `kafka_lag_threshold` and `activation_lag_threshold`, then `keda.kafka.lagThreshold` and `keda.kafka.activationLagThreshold` |
+The triggers, what switches each and its threshold:
 
-In each pair the `keda.*` value wins. The Kafka trigger's brokers, consumer group and topic come from the `kafka_trigger` paths: a broker list is joined with commas, and the first topic is taken whether the topics are a list or a comma-separated string.
+| Trigger | Switched by | Threshold |
+| --- | --- | --- |
+| `cpu`, `metricType: Utilization` | `cpu_enabled`, then `keda.cpu.enabled` | `cpu_threshold` percent |
+| `kafka` | `kafka_trigger.enabled`, then `keda.kafka.enabled` | `kafka_lag_threshold`, `activation_lag_threshold` |
+
+Each threshold is then overridden: `cpu_threshold` by `keda.cpu.targetUtilization`, and the two Kafka thresholds by `keda.kafka.lagThreshold` and `keda.kafka.activationLagThreshold`. In each pair the `keda.*` value wins. The Kafka trigger's brokers, consumer group and topic come from the `kafka_trigger` paths: a broker list is joined with commas, and the first topic is taken whether the topics are a list or a comma-separated string.
 
 `keda.triggers` replaces both, and `keda.extraTriggers` is appended after
 them. KEDA scales to the max of all triggers -- high lag OR high CPU

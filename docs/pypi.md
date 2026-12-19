@@ -1,21 +1,25 @@
 # scalo
 
-Python services from config file to container image. scalo generates the Dockerfile and deployment contract, and services get redacted logs, metrics, health probes, secrets and a service CLI built in. It comes wired together: subclass one class and your service reads its config, logs in the right format for where it runs, and serves its health probes.
+Pre-integrated config, telemetry, CNSA 2.0 post-quantum TLS and deployment artefacts for at-scale services. It handles the enterprise requirements around your app and still runs locally.
 
-It is built for APIs, orchestrators, CLI tools and integration glue. For the hot path there is a Rust sister library, [scalo-rs](https://github.com/hyperi-io/scalo-rs), with the same conventions and a different API.
+scalo pre-integrates what an enterprise app or service at scale needs into a single package: auto-configuration, best-practice logging, telemetry, CNSA 2.0 post-quantum TLS as standard and generated deployment artefacts, all integrated and opinionated. Focus on what your app needs to do, then attach scalo for the enterprise requirements you'll be asked to meet. It still falls back to local for simple use cases and testing.
 
-## What it gives you
+scalo-py is the control plane half. For the hot path there is a Rust sister library, [scalo-rs](https://github.com/hyperi-io/scalo-rs), with the same conventions and a different API.
 
-- A seven-layer config cascade, from CLI flags and env vars down to YAML and defaults, that reads the same in a laptop shell and a Kubernetes pod.
-- Structured logs, JSON in a container and readable text at a terminal. Credentials, tokens and keys are masked, and so are cards, IBANs, emails and phone numbers. TRACE records skip the scrubber by default.
-- `ServiceApp`: subclass it and get `run`, `version`, `config-check` and `generate-artefacts`, with config and logging started for you, and metrics as well once `scalo[metrics]` is installed.
-- `/livez` and `/readyz` on an observability port kept apart from your application's port.
-- With the `metrics` extra, Prometheus and OpenTelemetry metrics, process and container gauges included, scraped from `/metrics` on the same port. Without a metrics manager that path answers 404.
-- Secrets from OpenBao or Vault, AWS, GCP, Azure, and Kubernetes, one extra per backend.
-- A deployment contract: return one from `deployment_contract()` and `generate-artefacts` writes your runtime Dockerfile and the contract the scalo-service Helm chart renders from.
-- Kafka, [CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) expressions and an HTTP client with jittered retry, each behind a separate extra.
+## What scalo does
 
-## Example
+Config, logging, TLS and the service CLI are in the core package, and the rest are extras you install.
+
+- Reads config in seven layers, secrets from files, OpenBao, Vault, AWS, GCP, Azure or Kubernetes.
+- Writes logs that mask the secrets and PII it recognises, and serves Prometheus and OTLP metrics.
+- Applies CNSA 2.0 post-quantum TLS as standard to every client and listener it builds.
+- Gives a service `run`, `config-check` and `generate-artefacts` commands, their flags layered over the config cascade.
+- Generates the Dockerfile and Helm chart input from a deployment contract you declare.
+- Asks KEDA for more pods before memory runs out, and holds off while a circuit breaker is open.
+- Builds a whole CLI from an OpenAPI spec alone.
+- Installs and wires in only the extras you pick.
+
+A service is one subclass:
 
 ```console
 uv add scalo
@@ -41,21 +45,23 @@ if __name__ == "__main__":
 
 `GREETER_TARGET=team python greeter.py run` logs `hello` with `target=team`, and `python greeter.py config-check` validates the config without starting anything.
 
-## Extras
+Each extra adds one capability:
 
 | Extra | Adds |
 |---|---|
-| `api` | FastAPI conventions: operation ids, ETag and If-Match, problem+json errors, pagination |
+| `api` | FastAPI conventions, listed below the table |
 | `cli` | A whole CLI generated from an OpenAPI spec |
-| `mcp` | MCP tools generated from a `scalo.api` app's spec, served on the same app |
+| `mcp` | MCP tools generated from a `scalo.api` app's spec |
 | `http` | An httpx client with jittered retry |
 | `metrics` | Prometheus and OTLP export, process and container gauges |
 | `opentelemetry` | The four OpenTelemetry packages of `metrics` |
 | `expression` | CEL expressions |
 | `kafka` | Produce, consume and schema inference |
-| `deployment` | The deployment contract and its Dockerfile and manifest generators |
-| `secrets-vault`, `secrets-aws`, `secrets-gcp`, `secrets-azure`, `secrets-kubernetes` | One secrets backend each |
+| `deployment` | The deployment contract and its generators |
+| `secrets-<backend>` | One secrets backend |
 | `secrets` | Every secrets backend |
+
+The `api` conventions are operation ids, ETag and If-Match, problem+json errors and pagination. The `mcp` tools are served on the same app. The `deployment` generators write the Dockerfile and manifest. The `<backend>` in `secrets-<backend>` is `vault`, `aws`, `gcp`, `azure` or `kubernetes`.
 
 Pick the secrets backend you use rather than `secrets`, since the AWS, GCP and Azure backends each bring a cloud SDK.
 

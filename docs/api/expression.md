@@ -1,6 +1,6 @@
 # Expression
 
-[CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) (Common Expression Language) evaluation on grippo, a core dependency. grippo runs an expression as its own checks where they cover it, and on cel-rust 0.16.1, the crate scalo-rs compiles against, everywhere else. So Python and Rust services parse and evaluate an expression the same way, and grippo's wheels mean no Rust toolchain on any platform. The `expression` extra is empty and kept so `scalo[expression]` pins resolve.
+[CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) (Common Expression Language) evaluation on grippo, a core dependency. grippo runs an expression as its own checks where they cover it, and on cel-rust, the crate scalo-rs compiles against (`src/scalo/expression/__init__.py` names its version), everywhere else. So Python and Rust services parse and evaluate an expression the same way, and grippo ships wheels for Linux, arm64 macOS and Windows only, so those platforms need no Rust toolchain. The `expression` extra is empty and kept so `scalo[expression]` pins resolve.
 
 ```python
 from scalo.expression import evaluate, validate
@@ -20,16 +20,18 @@ assert result is True
 
 ## API
 
+Each function, what it returns and what it is for:
+
 | Function | Returns | Use for |
-|----------|---------|---------|
+| --- | --- | --- |
 | `validate(expr, profile=None)` | `list[str]` (empty if valid) | UI pre-submit, config validation |
 | `diagnose(expr, profile=None)` | `list[Diagnostic]` (empty if valid) | an editor that underlines the call or token at fault |
 | `evaluate(expr, ctx)` | the typed result | one-shot evaluation |
-| `evaluate_condition(expr, ctx)` | `bool` | scoring conditions, alert triggers (missing fields -> `False`) |
+| `evaluate_condition(expr, ctx)` | `bool` | scoring conditions, alert triggers |
 | `compile_expression(expr, profile=None)` | `Program` | hot-path reuse: compile once, execute many |
-| `transpile_to_clickhouse(expr, profile=None, *, json_columns=(), columns=None, json_fallback=None)` | `str` (SQL) | push CEL filters down into ClickHouse queries |
+| `transpile_to_clickhouse(expr, ...)` | `str` (SQL) | push CEL filters down into ClickHouse queries |
 
-`profile=None` enforces the profile the config cascade sets, and `evaluate` and `evaluate_condition` always do. `compile_expression`, `evaluate` and `transpile_to_clickhouse` raise `ExpressionError` on profile violations or syntax errors, with an `errors: list[str]` attribute carrying every diagnostic. [rules.md](rules.md) builds ordered first-match rule sets on top.
+`profile=None` enforces the profile the config cascade sets, and `evaluate` and `evaluate_condition` always do. `compile_expression`, `evaluate` and `transpile_to_clickhouse` raise `ExpressionError` on profile violations or syntax errors, with an `errors: list[str]` attribute carrying every diagnostic. Ordered first-match rule sets build on top of this module, see [rules](rules.md).
 
 ## Validating and locating a problem
 
@@ -104,15 +106,17 @@ for record in stream:
 
 The context reaches CEL as JSON, each value in the form scalo-rs and dfe-engine share:
 
-| Python value | CEL sees | Read it back with |
-|---|---|---|
-| `datetime` | RFC 3339 string in UTC, `2026-01-02T03:04:05Z`. A naive one is taken as UTC | `timestamp(v)` |
-| `date` | `2026-01-02` | |
+| Python value | CEL sees | Read back with |
+| --- | --- | --- |
+| `datetime` | RFC 3339 string in UTC, `2026-01-02T03:04:05Z` | `timestamp(v)` |
+| `date` | `2026-01-02` | - |
 | `timedelta` | seconds, `3600.5s` | `duration(v)` |
-| `Decimal`, `UUID`, IP address or network | its string | |
-| `set`, `frozenset`, `tuple` | a list | |
-| `bytes`, any other object | refused with `TypeError` | |
+| `Decimal`, `UUID`, IP address or network | its string | - |
+| `set`, `frozenset`, `tuple` | a list | - |
+| `bytes`, any other object | refused with `TypeError` | - |
 | NaN or an infinity | refused with `ValueError`, as JSON has no number for it | pass it as a string |
+
+A naive `datetime` is taken as UTC.
 
 `bool()` evaluates as the CEL spec defines it: a bool passes through, and a string converts from `1`, `t`, `true`, `TRUE` or `True` and their `0`, `f`, `false`, `FALSE`, `False` counterparts. Any other value is an evaluation error. The ClickHouse transpiler emits `toBool`, which agrees on those ten spellings and also accepts others, `yes` and mixed case among them.
 
@@ -144,7 +148,7 @@ A function in neither list is refused, so a misspelt name fails validation rathe
 Restricted categories, each refused until its flag is set (`DISALLOWED_FUNCTIONS` is all three):
 
 | Category | Functions | Flag | Why |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | `RESTRICTED_REGEX` | `matches` | `allow_regex` | regex cost per record is unbounded |
 | `RESTRICTED_ITERATION` | `map`, `filter`, `exists`, `exists_one`, `existsOne`, `all` | `allow_iteration` | cost grows with the collection |
 | `RESTRICTED_TIME` | `timestamp`, `duration` | `allow_time` | keeps a result independent of when the pipeline ran it |
@@ -167,7 +171,7 @@ sql_where = transpile_to_clickhouse('severity == "critical" && amount > 10000')
 # Returns the ClickHouse WHERE-clause fragment
 ```
 
-Use this when you have a CEL rule the operator defined, and you want to push the filter down into a ClickHouse `WHERE` clause instead of fetching every row and filtering in Python. Raises `TranspileError` for constructs that don't map to SQL. `matches()` transpiles to `match()` only under a profile that allows regex.
+`transpile_to_clickhouse` takes `(expr, profile=None, *, json_columns=(), columns=None, json_fallback=None)`. Use this when you have a CEL rule the operator defined, and you want to push the filter down into a ClickHouse `WHERE` clause instead of fetching every row and filtering in Python. It reads CEL with `grippo.expr.parse`, and raises `TranspileError` for constructs that don't map to SQL, such as an index, a map or a bytes literal. `matches()` transpiles to `match()` only under a profile that allows regex.
 
 Division pushes down only where the expression fixes its type, because CEL divides ints as integers and doubles as doubles. An int literal, `int()`, `size()` or `%` on either side makes it ClickHouse's `intDiv`, which truncates toward zero as CEL does, and a double literal or `double()` makes it `/`. `total / count`, with no typed operand, raises `TranspileError`: evaluate it in process, or write `total / double(count)`.
 
@@ -200,13 +204,13 @@ A name with a column reads the column. `json_fallback` without `columns` raises 
 
 CEL types map to Python types directly: `bool`, `int`, `float`, `str`, `list`, `dict`, `None`. CEL never mixes int and double: `evaluate('1 + 1.0')` raises `ValueError: type_mismatch`, so write `1.0 + 1.0` or convert with `double()`. Int division truncates toward zero (`-7 / 2` is `-3`), and `%` takes the dividend's sign.
 
-| Exception | When |
-|-----------|------|
-| `ExpressionError(errors=[...])` | Profile violation or parse error. `errors` is the list returned by `validate`. |
-| `ValueError` | Evaluation failed, the message naming cel's error: `missing_root` or `missing_field` for an absent name or key, `type_mismatch` for `"a" > 1` or `1 + 1.0`, `out_of_range` for `x / 0` or an index past the end, `overflow`, `conversion`, `undeclared`, `function`, `duplicate_key`, `malformed` or `other`. Also a NaN or an infinity in the context. |
-| `TypeError` | A context value with no JSON form, such as `bytes`. |
-| `grippo.PanicError` | grippo panicked, which is a bug in grippo. |
-| `TranspileError` | `transpile_to_clickhouse` couldn't lower this construct. |
+Each exception and when it is raised:
+
+- `ExpressionError(errors=[...])` -- Profile violation or parse error. `errors` is the list returned by `validate`
+- `ValueError` -- Evaluation failed, the message naming cel's error: `missing_root` or `missing_field` for an absent name or key, `type_mismatch` for `"a" > 1` or `1 + 1.0`, `out_of_range` for `x / 0` or an index past the end, `overflow`, `conversion`, `undeclared`, `function`, `duplicate_key`, `malformed` or `other`. Also a NaN or an infinity in the context
+- `TypeError` -- A context value with no JSON form, such as `bytes`
+- `grippo.PanicError` -- grippo panicked, which is a bug in grippo
+- `TranspileError` -- `transpile_to_clickhouse` couldn't lower this construct
 
 `EVALUATION_ERRORS` in `scalo.expression.cel` is the last three before `TranspileError`, for an `except` that treats any of them as no answer.
 
@@ -224,4 +228,4 @@ use scalo::expression::evaluate;
 evaluate("amount > threshold", &ctx)?  // also true
 ```
 
-Both run cel-rust 0.16.1, so they agree on NaN ordering (`false`), `size()` code points and `has(_table)` on a bare name (true when the record has the field). Time functions, two-variable comprehensions and type names evaluate on both.
+Both run the same cel-rust, so they agree on NaN ordering (`false`), `size()` code points and `has(_table)` on a bare name (true when the record has the field). Time functions, two-variable comprehensions and type names evaluate on both.

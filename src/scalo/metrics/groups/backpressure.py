@@ -26,12 +26,14 @@ class BackpressureMetrics:
         {p}_backpressure_duration_seconds_total counter
     """
 
-    def __init__(self, mgr: MetricsManager) -> None:
+    def __init__(self, mgr: MetricsManager, *, prefix: str = "") -> None:
         """Register backpressure metrics.
 
         Args:
             mgr: MetricsManager instance
+            prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
         """
+        mgr = mgr.scoped(prefix)
         self._events: Any = mgr.counter("backpressure_events_total", "Backpressure activation events")
         self._duration: Any = mgr.counter("backpressure_duration_seconds_total", "Cumulative backpressure pause time")
 

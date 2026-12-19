@@ -18,6 +18,7 @@ from common.fake_secrets import github_classic_pat, opaque_secret
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
 from loguru import logger
 
+import scalo.logger as scalo_logger
 from scalo.logger.logger import (
     _add_emoji_to_record,
     _get_log_format,
@@ -313,8 +314,9 @@ def test_github_actions_plain_output_without_a_command_is_not_wrapped(monkeypatc
 # ---------------------------------------------------------------------------
 
 
-def test_log_color_true_colours_text_on_a_pipe(monkeypatch):
-    monkeypatch.setenv("LOG_COLOR", "true")
+@pytest.mark.parametrize("value", ["true", "on", "YES", " 1 "])
+def test_log_color_true_colours_text_on_a_pipe(monkeypatch, value):
+    monkeypatch.setenv("LOG_COLOR", value)
     stream = _setup(monkeypatch, tty=False, log_format="text")
     _probe()
 
@@ -474,6 +476,17 @@ def test_a_user_sink_still_sees_extra_as_a_dict(monkeypatch):
 )
 def test_field_values_are_quoted_only_when_they_would_not_parse_back(value, rendered):
     assert _render_field_value(value) == rendered
+
+
+@pytest.mark.parametrize("name", ["info", "warning", "error", "success", "debug", "log"])
+def test_the_convenience_functions_record_their_callers_location(monkeypatch, name):
+    stream = _setup(monkeypatch, tty=False, log_format="json", level="DEBUG")
+    getattr(scalo_logger, name)("where am I")
+    flush()
+
+    line = _only_json(stream)
+    assert line["filename"] == __file__
+    assert line["target"] == __name__
 
 
 def test_fields_render_as_space_led_pairs_and_empty_renders_nothing():

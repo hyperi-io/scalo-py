@@ -1,8 +1,14 @@
 # Rules
 
-`scalo.rules` (needs the `expression` extra) sets target fields on a record from an ordered rule set. For each target in the order the set lists them, the first row in declared order that matches the record and resolves a value sets it. A row tests the record with a native test or a [CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) Fast condition, and takes its value as a literal, a copy of a field, or a field mapped through a bounded lookup table.
+`scalo.rules` sets target fields on a record from an ordered rule set. For each target in the order the set lists them, the first row in declared order that matches the record and resolves a value sets it. A row tests the record with a native test or a [CEL](https://github.com/cel-expr/cel-spec/blob/master/doc/langdef.md) Fast condition, and takes its value as a literal, a copy of a field, or a field mapped through a bounded lookup table.
 
-The format, the findings and the outcomes are scalo-rs's `scalo::rules`, checked against the same corpus (`tests/fixtures/rules_corpus.json`, copied from scalo-rs). Every corpus case gives the same findings and outcomes in both, and both read CEL literals and comments the same way when they scan a `when` condition for restricted calls (scalo-rs 2.14.19 and later). A number reads as serde_json prints it, in both. An integer in the i64 or u64 range is written as is. Any other number is an f64 in its shortest digits, fixed from `0.00001` to below `1e16` (`1.50` reads `1.5`, `1e2` reads `100.0`), and in exponent form outside that (`1e-7`, `1.8446744073709552e+19`). `equals` compares a number field with its value read the same way, so `"1.50"` matches `1.5`, and compares a string field with the value as written. One difference is known. Python's `json` reads `-0` as the integer `0`, so a record holding `-0` reads `0` here and `-0.0` in scalo-rs.
+The format, the findings and the outcomes are scalo-rs's `scalo::rules`, checked against the same corpus (`tests/fixtures/rules_corpus.json`, copied from scalo-rs). Every corpus case gives the same findings and outcomes in both, and both read CEL literals and comments the same way when they scan a `when` condition for restricted calls ([scalo-rs 2.14.19 and later](https://github.com/hyperi-io/scalo-rs/releases/tag/v2.14.19)). <!-- doclint-disable-line DOC-AGE-2 -->
+
+A number reads as serde_json prints it, in both. An integer in the i64 or u64 range is written as is. Any other number is an f64 in its shortest digits, fixed from `0.00001` to below `1e16` (`1.50` reads `1.5`, `1e2` reads `100.0`), and in exponent form outside that (`1e-7`, `1.8446744073709552e+19`).
+
+`equals` compares a number field with its value read the same way, so `"1.50"` matches `1.5`, and compares a string field with the value as written.
+
+One difference is known. Python's `json` reads `-0` as the integer `0`, so a record holding `-0` reads `0` here and `-0.0` in scalo-rs.
 
 Each target takes the value of its first matching row, in the order the set lists the targets, and a per-call clamp can then replace a value outside its allowed set.
 
@@ -29,7 +35,7 @@ flowchart LR
     class clamp decision
 ```
 
-*Figure 1. L4 Detail -- Rule set evaluation. The no arrow is a value the clamp replaces.* Up: [scalo docs](../README.md).
+*Figure 1. L4 Detail -- Rule set evaluation.* Up: [scalo docs](../README.md).
 
 The default replaces the value and becomes the outcome. A call with no clamp takes the targets' values as they are.
 
@@ -56,23 +62,23 @@ rules:
     set: { _org_id: { value: win-ops } }
 ```
 
-| Key | Holds |
-| --- | --- |
-| `name` | The `rule_set` metric label: 1 to 128 letters, digits and `._:/@-`, starting with a letter or digit |
-| `targets` | The fields the set assigns, in evaluation order, at most `MAX_TARGETS` (8) |
-| `lookups.<table>` | A map of text to text. At most `max_lookup_entries` entries (100,000 by default), no empty key or value |
-| `rules[].id` | Stable, unique id: the `rule` metric label and how an editor names the row. Same characters as `name` |
-| `rules[].match` | A native test. With neither `match` nor `when` the row always matches |
-| `rules[].when` | A CEL Fast condition, in place of `match` |
-| `rules[].set` | Exactly one entry: the target field and its action |
+Each key and what it holds:
 
-The config is the parsed YAML or JSON mapping. A key the format does not have, or a value of the wrong type, is an error at its location, so a misspelt key never drops a test silently. Field paths are dotted (`tags.event.category`) and reach into objects, not arrays.
+- `name` -- The `rule_set` metric label: 1 to 128 letters, digits and `._:/@-`, starting with a letter or digit
+- `targets` -- The fields the set assigns, in evaluation order, at most `MAX_TARGETS` (8)
+- `lookups.<table>` -- A map of text to text. At most `max_lookup_entries` entries (100,000 by default), no empty key or value
+- `rules[].id` -- Stable, unique id: the `rule` metric label and how an editor names the row. Same characters as `name`
+- `rules[].match` -- A native test. With neither `match` nor `when` the row always matches
+- `rules[].when` -- A CEL Fast condition, in place of `match`
+- `rules[].set` -- Exactly one entry: the target field and its action
+
+The config is the parsed YAML or JSON mapping. A key the format does not have, or a value of the wrong type, is an error at its location, so a misspelt key never drops a test silently. Field paths are dotted (`tags.event.category`) and traverse nested objects only.
 
 ### Native tests
 
 Every test but `exists` reads the field's text: a string as written, a boolean as its JSON text, a number as serde_json prints it (`1.5`, `100.0`, `1e-7`). A missing field, null, an object or an array fails every test, and so passes a negated one.
 
-| `op` | Operands | Holds when the text |
+| `op` | Operands | Field text |
 | --- | --- | --- |
 | `equals` | `value` | is `value` |
 | `starts_with` | `value` | starts with `value` |
@@ -80,8 +86,10 @@ Every test but `exists` reads the field's text: a string as written, a boolean a
 | `contains` | `value` | contains `value` |
 | `prefix_and_suffix` | `prefix`, `suffix` | starts with `prefix` and ends with `suffix` |
 | `length` | `min`, `max`, either open | is `min` to `max` characters long |
-| `exists` | none | is present and not empty, or the field is an object or array |
-| `regex` | `value` | matches the pattern. Refused unless the profile sets `allow_regex` |
+| `exists` | - | is present and not empty, or the field is an object or array |
+| `regex` | `value` | matches the pattern |
+
+`regex` is refused unless the profile sets `allow_regex`.
 
 `negate: true` inverts any test. `all: [...]` holds when every part does, takes `negate` as well, and nests at most 16 deep. A test given an operand it does not take is refused.
 
@@ -95,7 +103,9 @@ As in scalo-rs, grippo lowers a `when` to checks it runs on the record's JSON wh
 
 ### Actions
 
-| Action | Value | When it finds nothing |
+The action, with its value and when it finds nothing:
+
+| Action | Value | If nothing found |
 | --- | --- | --- |
 | `{ value: text }` | the literal | never, so a literal row shadows the rows its test covers |
 | `{ from: field }` | the field's text | no match, the next row runs |
@@ -106,6 +116,8 @@ Empty text reads as no value everywhere: `from` an empty field does not match, a
 ### Targets in order
 
 A row for a later target that reads an earlier target's field reads the value this pass set, when a row set one, else the record's. An earlier target reads the record's value of a later one. So with `targets: [_source, _org_id]` an org row can test the source the same pass chose.
+
+A producer that builds a rule set in code uses `RuleSetSpec`, `RuleSpec`, `MatchSpec` and `ActionSpec` from `scalo.rules`, the types the YAML above parses into.
 
 ## Compile and check
 
@@ -120,13 +132,11 @@ findings = RuleSet.check(config)                    # never raises
 
 One pass reports every finding, so an editor shows them all at once. `compile` raises `RulesError`, and its `diagnostics` lists them. A `RuleDiagnostic` has:
 
-| Field | Holds |
-| --- | --- |
-| `severity` | `Severity.ERROR` stops the set compiling, `Severity.WARNING` does not |
-| `location` | The config location, e.g. `rules[2].match.value`, `targets[0]`, `lookups.aliases` |
-| `rule` | The id of the row it concerns |
-| `message` | What is wrong |
-| `span` | For `when`, the byte range in the condition: the function name the profile refused, or the form grippo refused. None for text cel's lexer can't read |
+- `severity` -- `Severity.ERROR` stops the set compiling, `Severity.WARNING` does not
+- `location` -- The config location, e.g. `rules[2].match.value`, `targets[0]`, `lookups.aliases`
+- `rule` -- The id of the row it concerns
+- `message` -- What is wrong
+- `span` -- For `when`, the byte range in the condition: the function name the profile refused, or the form grippo refused. None for text cel's lexer can't read
 
 `dataclasses.asdict(finding)` gives a JSON-ready dict. The span is UTF-8 bytes, and `finding.span.utf16_offsets(condition)` gives the offsets a JavaScript editor indexes by ([expression.md](expression.md#validating-and-locating-a-problem)). Warnings are reported once the set has no errors: a row an earlier row of the same target always fires before, because the earlier row sets a literal and is unconditional, has the same test, or is a plain `exists` on the field the later row needs. `rules.warnings` keeps the warnings of a compiled set.
 
@@ -143,11 +153,12 @@ for field, assignment in outcome:
 
 A record is a parsed JSON object, a `dict` or any `Mapping`.
 
-| Outcome | Holds |
-| --- | --- |
-| `get(target)` / `value(target)` | The `Assignment` (`value`, `rule`), `None` when no row set it and the clamp left the record's value |
-| iteration | Each assigned field with its assignment, in target order |
-| `clamp` | A `ClampResult` with `outcome` `KEPT`, `REPLACED` (with `was` and `rule`) or `DEFAULTED`, `None` without a clamp |
+Each outcome and what it holds:
+
+- `get(target)` -- The `Assignment` (`value`, `rule`), or `None` when no row set it and the clamp left the record's value
+- `value(target)` -- The assigned `str`, or `None` when no row set it and the clamp left the record's value
+- iteration -- Each assigned field with its assignment, in target order
+- `clamp` -- A `ClampResult` with `outcome` `KEPT`, `REPLACED` (with `was` and `rule`) or `DEFAULTED`, `None` without a clamp
 
 ### The clamp
 
@@ -157,12 +168,12 @@ A record is a parsed JSON object, a `dict` or any `Mapping`.
 
 Every row counts the records it set its target on, and the clamp counts what it replaced, per row and for values the record carried.
 
-| Read | From |
-| --- | --- |
-| `rules.usage()` | Per row, in evaluation order: `rule`, `target`, `hits`, `clamped`, since the set compiled |
-| `rules.record_clamped()` | Replaced values no row set |
-| `rules_hits_total{rule_set, rule}` | With `CompileOptions(metrics=manager)`, cumulative across reloads |
-| `rules_clamped_total{rule_set, rule}` | Same. `rule="(record)"` (`RECORD_LABEL`) for a value the record carried |
+Each way to read the counts, and what it returns:
+
+- `rules.usage()` -- Per row, in evaluation order: `rule`, `target`, `hits`, `clamped`, since the set compiled
+- `rules.record_clamped()` -- Replaced values no row set
+- `rules_hits_total{rule_set, rule}` -- With `CompileOptions(metrics=manager)`, cumulative across reloads
+- `rules_clamped_total{rule_set, rule}` -- Same. `rule="(record)"` (`RECORD_LABEL`) for a value the record carried
 
 `rules.evaluate` takes a lock per record to count. `with rules.batch() as batch:` counts each `batch.evaluate` locally and adds the totals once, at `batch.flush()` or when the block ends. A set is safe to share between threads.
 

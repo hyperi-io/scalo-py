@@ -274,6 +274,66 @@ class TestWrite:
         store.stop()
 
 
+class TestWholeTables:
+    """put_table, delete_table and refresh, the whole-document writes."""
+
+    def test_put_table_replaces_the_document(self, store, config_dir):
+        changes = []
+        store.on_change("dfe-loader", lambda _table, data: changes.append(data))
+        document = {"batch_size": 5, "nested": {"a": [1, 2]}}
+        store.put_table("dfe-loader", document)
+        document["nested"]["a"].append(3)
+
+        assert store.get("dfe-loader") == {"batch_size": 5, "nested": {"a": [1, 2]}}
+        assert yaml.safe_load((config_dir / "dfe-loader.yaml").read_text()) == store.get("dfe-loader")
+        assert changes == [{"batch_size": 5, "nested": {"a": [1, 2]}}]
+
+    def test_put_table_creates_a_nested_table(self, store, config_dir):
+        store.put_table("loaders/edge", {"k": "v"})
+        assert store.get("loaders/edge") == {"k": "v"}
+        assert (config_dir / "loaders" / "edge.yaml").is_file()
+
+    @pytest.mark.parametrize(("data", "error"), [([1], TypeError), (None, TypeError), ("k: v", TypeError)])
+    def test_put_table_refuses_a_non_mapping(self, store, data, error):
+        with pytest.raises(error, match="needs a mapping"):
+            store.put_table("dfe-loader", data)
+        assert store.get("dfe-loader", "batch_size") == 1000
+
+    def test_delete_table_removes_the_file_and_tells_watchers(self, store, config_dir):
+        changes = []
+        store.on_change("dfe-engine", lambda _table, data: changes.append(data))
+        assert store.delete_table("dfe-engine") is True
+        assert not (config_dir / "dfe-engine.yaml").exists()
+        assert store.get("dfe-engine") is None
+        assert changes == [{}]
+        assert store.delete_table("dfe-engine") is False
+        assert store.delete_table("no-such-dir/table") is False
+
+    @pytest.mark.parametrize("write", [lambda s: s.put_table("t", {}), lambda s: s.delete_table("dfe-engine")])
+    def test_a_read_only_store_refuses_whole_table_writes(self, config_dir, write):
+        store = DirectoryConfigStore(config_dir, writable=False, refresh_interval=0)
+        with pytest.raises(PermissionError, match="read-only"):
+            write(store)
+        assert (config_dir / "dfe-engine.yaml").exists()
+
+    @pytest.mark.parametrize("write", [lambda s: s.put_table("../x", {}), lambda s: s.delete_table("../dfe-engine")])
+    def test_a_table_name_outside_the_directory_is_refused(self, store, write):
+        with pytest.raises(ValueError, match=r"\.\."):
+            write(store)
+
+    def test_refresh_drops_a_table_deleted_on_disk_and_reads_a_new_one(self, store, config_dir):
+        changes = []
+        store.on_change("dfe-engine", lambda _table, data: changes.append(data))
+        (config_dir / "dfe-engine.yaml").unlink()
+        (config_dir / "added.yaml").write_text("k: 1\n")
+        store.refresh()
+
+        assert store.get("dfe-engine") is None
+        assert store.get("added") == {"k": 1}
+        assert changes == [{}]
+        assert store.directory == config_dir.resolve()
+
+
 class TestCorruptYAML:
     """Test handling of corrupt/invalid YAML files."""
 
@@ -628,6 +688,25 @@ class TestGitDetection:
         commit = repo[repo.head()]
         assert isinstance(commit, Commit)
         assert commit.message == b"config: set app.k"
+
+    def test_whole_table_writes_are_committed(self, tmp_path):
+        from dulwich.objects import Commit, Tree
+        from dulwich.repo import Repo
+
+        repo = Repo.init(str(tmp_path))
+        with DirectoryConfigStore(tmp_path, refresh_interval=0) as store:
+            store.put_table("app", {"k": 1}, author="Ops <ops@example.com>")
+            put = repo[repo.head()]
+            assert isinstance(put, Commit)
+            assert (put.message, put.author) == (b"config: put app", b"Ops <ops@example.com>")
+            assert store.delete_table("app") is True
+
+        deleted = repo[repo.head()]
+        assert isinstance(deleted, Commit)
+        assert deleted.message == b"config: delete table app"
+        tree = repo[deleted.tree]
+        assert isinstance(tree, Tree)
+        assert b"app.yaml" not in tree
 
 
 # ── Subdirectory Support ────────────────────────────────────────────

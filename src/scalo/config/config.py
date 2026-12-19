@@ -9,7 +9,7 @@ Configuration Cascade (7 Layers, highest wins)
 ALL configuration automatically follows this priority (highest to lowest):
 
     1. CLI args/switches  -> --host=X --port=Y (runtime, apps/CLIs only)
-    2. ENV variables      -> MYAPP_DATABASE_HOST=prod.db.com (deployment)
+    2. ENV variables      -> MYAPP_DATABASE__HOST=prod.db.com (deployment)
     3. .env file          -> Local secrets (gitignored, never commit)
     4. settings.{env}.yaml -> Environment-specific (settings.production.yaml)
     5. settings.yaml      -> Project base config (team defaults)
@@ -33,8 +33,8 @@ ALL configuration automatically follows this priority (highest to lowest):
     Priority    Source                      Value               When Used
     --------    ------                      -----               ---------
     1. CLI      --host prod.db.com          "prod.db.com"       CLI override
-    2. ENV      MYAPP_DATABASE_HOST=test    "test.db"           CI/staging
-    3. .env     MYAPP_DATABASE_HOST=local   "local.db"          Dev secrets
+    2. ENV      MYAPP_DATABASE__HOST=test   "test.db"           CI/staging
+    3. .env     MYAPP_DATABASE__HOST=local  "local.db"          Dev secrets
     4. {env}    settings.production.yaml    "prod-rw.db.com"    Prod deploy
     5. base     settings.yaml               "postgres.svc"      Team default
     6. defaults defaults.yaml               "localhost"         Safe default
@@ -114,7 +114,7 @@ import re
 import sys
 import tempfile
 import warnings
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -122,9 +122,10 @@ from typing import Any, Literal
 from dotenv import load_dotenv as dotenv_load
 from dynaconf import Dynaconf
 
+from scalo._bools import TRUE_WORDS
 from scalo._env_compat import control_flag, control_var, env_prefix
 from scalo._loguru import logger as _loguru_logger
-from scalo.config.env_layer import EnvLayer
+from scalo.config.env_layer import EnvLayer, warn_no_prefix
 from scalo.config.env_layer import loader_module as env_loader_module
 from scalo.config.file_layer import FileLayer
 from scalo.config.file_layer import loader_module as file_loader_module
@@ -484,9 +485,7 @@ def get_default_mounts(environment: str, app_name: str, auto_detect: bool = True
 
 
 # Configurable environment-variable prefix for the whole cascade.
-# Bare by default (e.g. LOG_LEVEL, DATABASE_URL). A consuming app supplies its
-# own prefix via ServiceApp(env_prefix=...) / set_env_prefix("MYAPP") / the bare
-# ENV_PREFIX env var, after which every key reads as <PREFIX>_<KEY>.
+# Empty by default, so knobs read bare and the cascade reads no env var.
 ENV_PREFIX = env_prefix()
 
 
@@ -799,7 +798,7 @@ def config_files(config: Any = None) -> list[str]:
     return layer.existing() if isinstance(layer, FileLayer) else []
 
 
-# Bare env vars by default (no prefix); <PREFIX>_<KEY> when an app sets one.
+# No env var reaches it until ENV_PREFIX names a prefix, then <PREFIX>_<KEY> does.
 settings = _cascade(ENV_PREFIX, FileLayer(tuple(settings_files), local_siblings=True), EnvLayer(ENV_PREFIX))
 
 
@@ -906,7 +905,8 @@ def get_config(
     managed: ManagedSource | None = None,
     env_map: Mapping[str, str] | None = None,
     env_raw: bool = False,
-    env_empty_as_unset: bool = False,
+    env_empty_as_unset: bool = True,
+    env_empty_as_set: Collection[str] = (),
 ):
     """Get configuration with optional additional file sources.
 
@@ -958,8 +958,10 @@ def get_config(
         additional_files: Additional config file paths to merge (list of str)
                          Files loaded in order, later files have higher priority
                          Paths can be absolute or relative to config_dir
-        env_prefix: Environment variable prefix (default: bare, or the app-supplied prefix)
-                   Example: "TENANT1" -> TENANT1_DATABASE_HOST
+        env_prefix: Environment variable prefix (default: ENV_PREFIX at import).
+                   Example: "TENANT1" -> TENANT1_DATABASE__HOST. With none,
+                   only env_map names are read, and with no env_map either
+                   it logs one warning, as scalo-rs does.
         load_dotenv: Load ./.env from the working directory into os.environ
                     (default: True). Importing scalo loads none, so this or
                     ServiceApp.cli() is where layer 3 is read.
@@ -986,7 +988,11 @@ def get_config(
                  model to convert. By default a value parses as TOML, so
                  ``2.2`` reads as a float.
         env_empty_as_unset: Skip an env var set to the empty string, so the
-                 layers beneath it decide the key.
+                 layers beneath it decide the key (default: True, as
+                 scalo-rs reads it). False sets the key to "".
+        env_empty_as_set: Env var names, prefixed or ``env_map`` ones, whose
+                 empty value sets the key to "" while ``env_empty_as_unset``
+                 skips every other empty var.
 
     Returns:
         Dynaconf settings object with cascade built-in
@@ -1006,7 +1012,7 @@ def get_config(
             additional_files=["tenants/acme.yaml"],
             env_prefix="ACME"
         )
-        db = tenant_config.database.host  # ACME_DATABASE_HOST > acme.yaml > ...
+        db = tenant_config.database.host  # ACME_DATABASE__HOST > acme.yaml > ...
 
         # Plugin system
         plugin_config = get_config(
@@ -1047,7 +1053,9 @@ def get_config(
                 _debug_log(f"[WARN] Config file not found: {path}")
 
     files = FileLayer(tuple(config_files), local_siblings=merge_existing)
-    env = EnvLayer(prefix or "", dict(env_map or {}), env_raw, env_empty_as_unset)
+    env = EnvLayer(prefix or "", dict(env_map or {}), env_raw, env_empty_as_unset, frozenset(env_empty_as_set))
+    if not env.prefix and not env.env_map:
+        warn_no_prefix()
     return _cascade(prefix, files, env, managed, merge_enabled=True)
 
 
@@ -1223,7 +1231,7 @@ def get_logging_config():
     - LOG_STACKTRACE_LEVEL: Minimum level for stack traces (ERROR, CRITICAL)
 
     Environment Variable Prefix:
-    - Default: bare "" (no prefix; e.g. LOGGING__LEVEL)
+    - Default: none, so no LOGGING__* env var reaches the cascade
     - Set one via ENV_PREFIX (e.g. ENV_PREFIX=MYAPP -> MYAPP_LOGGING__LEVEL)
 
     Priority order (CLI -> ENV -> .env -> config -> default -> hardcoded):
@@ -1259,11 +1267,11 @@ def get_logging_config():
     no_color = os.getenv("NO_COLOR")
     configured_color = logging_config.get("color")
     if log_color is not None:
-        use_color = log_color.lower() in ("true", "1", "yes")
+        use_color = log_color.strip().lower() in TRUE_WORDS
     elif no_color is not None:
         use_color = False
     elif isinstance(configured_color, str):
-        use_color = configured_color.lower() in ("true", "1", "yes")
+        use_color = configured_color.strip().lower() in TRUE_WORDS
     elif configured_color is not None:
         use_color = bool(configured_color)
     else:
@@ -1278,7 +1286,7 @@ def get_logging_config():
     # LOG_CALLER: Include source location
     log_caller = os.getenv("LOG_CALLER")
     if log_caller is not None:
-        include_caller = log_caller.lower() in ("true", "1", "yes")
+        include_caller = log_caller.strip().lower() in TRUE_WORDS
     else:
         include_caller = logging_config.get("caller", True)
 

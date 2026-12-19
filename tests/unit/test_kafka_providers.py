@@ -56,6 +56,24 @@ class TestValidate:
         with pytest.raises(KafkaProviderError, match="requires a sasl.mechanism"):
             validate(security_protocol="SASL_SSL", sasl_mechanism="")
 
+    @pytest.mark.parametrize(
+        ("proto", "mech", "match"),
+        [
+            ("SASL_PLAINTEXT", "OAUTHBEARER", "OAUTHBEARER requires"),
+            ("SSL", "OAUTHBEARER", "OAUTHBEARER requires"),
+            ("PLAINTEXT", "SCRAM-SHA-512", "needs a SASL security_protocol, got PLAINTEXT"),
+            ("SSL", "SCRAM-SHA-256", "needs a SASL security_protocol, got SSL"),
+            ("", "GSSAPI", "needs a SASL security_protocol, got none"),
+        ],
+    )
+    def test_mechanism_off_its_protocol_refused(self, proto, mech, match):
+        with pytest.raises(KafkaProviderError, match=match):
+            validate(security_protocol=proto, sasl_mechanism=mech)
+
+    @pytest.mark.parametrize(("proto", "mech"), [("SASL_PLAINTEXT", "SCRAM-SHA-512"), ("SSL", ""), ("PLAINTEXT", "")])
+    def test_matching_pairs_pass(self, proto, mech):
+        validate(security_protocol=proto, sasl_mechanism=mech)
+
     def test_every_derived_pair_passes_validation(self):
         for provider in CANONICAL_TABLE:
             proto, mech = derive(provider)

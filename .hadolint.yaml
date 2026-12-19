@@ -7,8 +7,8 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
 ignored:
-  # The runtime stage is linted apart from the builder stage that defines its alias, see docs/deployment/artefacts.md.
+  # The runtime stage is linted apart from the builder stage that defines its alias, see docs/deployment/artefacts-image.md.
   - DL3022
 
-  # apt packages are deliberately unpinned, see docs/deployment/artefacts.md.
+  # apt packages are deliberately unpinned, see docs/deployment/artefacts-image.md.
   - DL3008

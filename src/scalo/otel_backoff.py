@@ -31,7 +31,6 @@ endpoints, protocol normalisation, and signal-path handling -- so metrics and
 tracing share one answer rather than each carrying a copy.
 """
 
-import random
 import sys
 import threading
 import time
@@ -42,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 # span exporter, so importing back through the package would run during its own
 # initialisation. It is the same singleton object either way.
 from scalo._loguru import logger
+from scalo.backoff import JITTER_PCT, Backoff
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from opentelemetry.sdk.metrics.export import MetricExportResult, MetricsData
@@ -69,12 +69,6 @@ DEFAULT_ENDPOINTS = {
 
 # Ceiling on the wait between attempts.
 MAX_BACKOFF_SECONDS = 900.0
-
-# Jitter applied either side of the computed wait, as a percentage.
-JITTER_PCT = 20
-
-# Consecutive failures after which the wait stops doubling.
-MAX_DOUBLINGS = 16
 
 # Floor on the base wait, so a misconfigured interval cannot spin.
 MIN_BASE_SECONDS = 0.1
@@ -224,23 +218,7 @@ class BackoffGate:
 
     def _wait_for(self, failures: int) -> float:
         """Exponential wait for the given failure count, with jitter."""
-        doublings = min(max(failures - 1, 0), MAX_DOUBLINGS)
-        scaled = min(self._base * (2**doublings), MAX_BACKOFF_SECONDS)
-        # Clamped again after jitter: jitter widens either side, so applying it
-        # to a value already at the ceiling would push past it.
-        return min(_jitter(scaled), MAX_BACKOFF_SECONDS)
-
-
-def _jitter(base: float) -> float:
-    """Spread a wait by +/-:data:`JITTER_PCT` so a fleet does not retry in lockstep.
-
-    ``random`` rather than ``secrets``: this schedules a retry, it does not
-    protect anything.
-    """
-    span = base * JITTER_PCT / 100
-    if span <= 0:
-        return base
-    return max(base + random.uniform(-span, span), 0.0)
+        return Backoff(min(self._base, MAX_BACKOFF_SECONDS), MAX_BACKOFF_SECONDS).delay(failures)
 
 
 class GatedMetricExporter:

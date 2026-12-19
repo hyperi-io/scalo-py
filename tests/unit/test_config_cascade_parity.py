@@ -552,7 +552,13 @@ class TestCascadeMerge:
         """The import-time ``settings`` deep-merges mappings and replaces lists, from ./defaults.yaml up."""
         _cascade_files(tmp_path)
         probe = "import json\nfrom scalo.config import settings\nprint(json.dumps([settings.lst, settings.db]))\n"
-        env = {"HOME": str(tmp_path), "PATH": os.defpath, "LST": "[9]", "AUTO_DETECT": "false"}
+        env = {
+            "HOME": str(tmp_path),
+            "PATH": os.defpath,
+            "ENV_PREFIX": "CASC",
+            "CASC_LST": "[9]",
+            "AUTO_DETECT": "false",
+        }
 
         result = subprocess.run(
             [sys.executable, "-c", probe],

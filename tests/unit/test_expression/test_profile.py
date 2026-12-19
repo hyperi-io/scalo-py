@@ -321,18 +321,18 @@ class TestProfileConfig:
             ProfileConfig.from_mapping(raw)
 
     def test_the_cascade_section_sets_the_default_profile(self, monkeypatch: pytest.MonkeyPatch):
-        from scalo.config import settings
+        from scalo.config import adopt_config, get_config, settings
         from scalo.expression import profile
 
-        monkeypatch.setenv("EXPRESSION__ALLOW_REGEX", "true")
-        settings.reload()
+        live = settings._wrapped
+        monkeypatch.setenv("XP_EXPRESSION__ALLOW_REGEX", "true")
+        adopt_config(get_config(env_prefix="XP", load_dotenv=False, merge_existing=False))
         profile._LATCH.profile = None
         try:
             assert profile.cascade_profile().allow_regex is True
             assert validate('name.matches("^w")') == []
         finally:
-            monkeypatch.delenv("EXPRESSION__ALLOW_REGEX")
-            settings.reload()
+            settings._wrapped = live
             profile._LATCH.profile = None
         assert profile.cascade_profile().allow_regex is False
 
@@ -343,15 +343,16 @@ class TestProfileConfig:
             "from scalo.config import settings\n"
             "from scalo.expression.profile import cascade_profile\n"
             "early = cascade_profile().allow_regex\n"
-            "os.environ['EXPRESSION__ALLOW_REGEX'] = 'true'\n"
+            "os.environ['XP_EXPRESSION__ALLOW_REGEX'] = 'true'\n"
             "settings.reload()\n"
             "supplied = cascade_profile().allow_regex\n"
-            "del os.environ['EXPRESSION__ALLOW_REGEX']\n"
+            "del os.environ['XP_EXPRESSION__ALLOW_REGEX']\n"
             "settings.reload()\n"
             "kept = cascade_profile().allow_regex\n"
             "print(early, supplied, kept)\n"
         )
-        env = {key: value for key, value in os.environ.items() if not key.startswith("EXPRESSION")}
+        env = {key: value for key, value in os.environ.items() if not key.startswith("XP_EXPRESSION")}
+        env["ENV_PREFIX"] = "XP"
         result = subprocess.run(
             [sys.executable, "-c", program],
             cwd=tmp_path,

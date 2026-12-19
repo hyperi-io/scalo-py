@@ -16,8 +16,10 @@ the CA store both read.
 
 ## `NativeDepsContract`
 
+The fields, with the type and default of each:
+
 | Field | Type | Default |
-|---|---|---|
+| --- | --- | --- |
 | `apt_repos` | `list[AptRepoContract]` | `[]` |
 | `apt_packages` | `list[str]` | `[]` |
 | `distro` | `BaseDistro \| None` | `None`, left out when unset |
@@ -25,7 +27,7 @@ the CA store both read.
 | `contradicted_base_image` | `str \| None` | `None`, left out when unset |
 | `distro_codename` | `str` | `trixie` |
 
-`distro`, `unresolved_base_image` and `contradicted_base_image` have what scalo-rs records: the release the package names were resolved for (`resolute`, `trixie`, `bookworm`, `noble`, `jammy` or `focal`), the base image whose release could not be derived, and the base image that names a different release from the one config stated. Both factories set `distro` from `distro_codename` when scalo knows that release. A contract that names `distro` but not `distro_codename` takes `distro_codename` from it.
+Three fields mirror scalo-rs's audit record. `distro` holds the release the package names were resolved for (`resolute`, `trixie`, `bookworm`, `noble`, `jammy` or `focal`). `unresolved_base_image` records an image whose release could not be derived, and `contradicted_base_image` one that names a different release from the one config stated. Both factories set `distro` from `distro_codename` when scalo knows that release. A contract that names `distro` but not `distro_codename` takes `distro_codename` from it.
 
 - `is_empty()` -- shortcut the Dockerfile generator uses to emit a
   smaller APT block when there's nothing extra.
@@ -52,14 +54,16 @@ name that does not exist in the target suite (see
 A custom APT repository, for a package no distro suite has.
 
 | Field | Required | Notes |
-|---|---|---|
+| --- | --- | --- |
 | `key_url` | yes | GPG key URL -- fetched via `curl -fsSL` |
-| `key_fingerprint` | no | Expected OpenPGP fingerprint of the key, uppercase hex with no spaces. The build fails when the downloaded key does not match. Empty skips the check |
-| `keyring` | yes | Local path. Its basename, without the extension, names the sources-list file |
+| `key_fingerprint` | no | Expected OpenPGP fingerprint of the key |
+| `keyring` | yes | Local path |
 | `url` | yes | Base URL after `deb` |
-| `codename` | no | E.g. `noble`. The repository's suite, the contract's `distro_codename` when empty |
+| `codename` | no | The repository's suite |
 | `packages` | no | Packages installed from this specific repo |
-| `install_env` | no | Environment for the `apt-get install` of this repo's packages only, never an image `ENV`. Left out of the contract JSON when empty |
+| `install_env` | no | Environment for this repo's `apt-get install` |
+
+`key_fingerprint` is uppercase hex with no spaces. The build fails when the downloaded key does not match, and an empty value skips the check. The basename of `keyring`, without the extension, names the sources-list file. `codename`, for example `noble`, falls back to the contract's `distro_codename` when empty. `install_env` applies to the `apt-get install` of this repo's packages only, never an image `ENV`, and is left out of the contract JSON when empty.
 
 A package that refuses to install until a licence is accepted takes `install_env: {"ACCEPT_EULA": "Y"}`, and its repo gets its own install line, `&& ACCEPT_EULA='Y' apt-get install -y --no-install-recommends <packages>`. Keys are sorted and values single-quoted, as scalo-rs writes them.
 
@@ -73,9 +77,17 @@ For distro-versioned package names (`libgit2-1.9` vs `libgit2-1.7`) use
 For a service with a Rust core re-bound to Python, `for_scalo_features(features, base_image)` takes scalo-rs Cargo feature names and maps them to runtime APT packages. The scalo-rs release build links librdkafka, OpenSSL, zlib and zstd statically, so only `directory-config-git` installs a package.
 
 | Cargo feature | APT packages |
-|---|---|
-| `directory-config-git` | `libgit2-1.9` on resolute and trixie, `libgit2-1.5` on bookworm, `libgit2-1.7` on noble, `libgit2-1.1` on jammy, `libgit2-28` on focal |
-| any other | none |
+| --- | --- |
+| `directory-config-git` | `libgit2-*`, by release |
+| any other | - |
+
+`directory-config-git` installs:
+
+- `libgit2-1.9` on resolute and trixie
+- `libgit2-1.5` on bookworm
+- `libgit2-1.7` on noble
+- `libgit2-1.1` on jammy
+- `libgit2-28` on focal
 
 The libgit2 name comes from `distro_codename` via `libgit2_runtime_package()`, which raises `ValueError` for a release outside `BaseDistro`. A soname-versioned package has no alias to fall back on, so the name must match the release.
 
@@ -89,13 +101,13 @@ Application images use a glibc base -- Debian slim. `validate_base_image()` retu
 
 `confluent-kafka`, scalo's C-linked dependency, publishes manylinux wheels and no musllinux ones. On Alpine, `uv` would build it from source, a much slower build that yields a slower runtime. The builder's `UV_NO_BUILD=1` on the dependency phase turns that into a build failure.
 
-The Alpine images in this repo are test scaffolding, not application images: a label-only mock in `tests/e2e/test_contract_artefacts.py` and the `python:3.12-alpine` input `tests/unit/deployment/test_container_standard.py` feeds the guard.
+The Alpine references in this repo are test scaffolding only. `tests/e2e/test_contract_artefacts.py` builds a label-only mock, and `tests/unit/deployment/test_container_standard.py` feeds `python:<version>-alpine` to the guard.
 
 ## Dockerfile APT block behaviour
 
 When the contract is empty (`is_empty()` is true), the Dockerfile
 emits a single short `RUN apt-get install` line with just the base
-packages (plus dev tools if `image_profile=DEVELOPMENT`).
+packages (plus dev tools when `image_profile=ImageProfile.DEVELOPMENT`).
 
 When non-empty, the block:
 
@@ -105,5 +117,5 @@ When non-empty, the block:
 4. Installs each repo with `install_env` in its own command, the variables as its prefix.
 5. Cleans `/var/lib/apt/lists/*`.
 
-The development profile additionally installs `bash strace tcpdump
+The development profile also installs `bash strace tcpdump
 procps dnsutils net-tools less jq` in the base packages step.

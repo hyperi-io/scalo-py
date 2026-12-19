@@ -189,30 +189,28 @@ class ScalingPressure:
             Pressure score from 0.0 to 100.0
         """
         with self._lock:
-            # Gate 1: circuit open -> 0 (scaling won't help)
-            if self._circuit_open:
-                result = 0.0
-                self._update_gauge(result)
-                return result
-
-            # Gate 2: memory above threshold -> 100 (scale before OOM)
-            if self._memory >= self._config.memory_gate_threshold:
-                result = 100.0
-                self._update_gauge(result)
-                return result
-
-            # Weighted sum; final clamp guards against FP drift
-            cfg = self._config
-            weighted = (
-                self._memory * cfg.memory_weight
-                + self._queue * cfg.queue_depth_weight
-                + self._latency * cfg.latency_weight
-                + self._error * cfg.error_rate_weight
-                + self._custom * cfg.custom_weight
-            )
-            result = _clamp(weighted * 100.0, low=0.0, high=100.0)
+            result = self._score_locked()
             self._update_gauge(result)
             return result
+
+    def _score_locked(self) -> float:
+        """Return the gated, clamped score. The caller holds ``self._lock``."""
+        # Gate 1: circuit open -> 0 (scaling won't help)
+        if self._circuit_open:
+            return 0.0
+        # Gate 2: memory above threshold -> 100 (scale before OOM)
+        if self._memory >= self._config.memory_gate_threshold:
+            return 100.0
+        # Weights may sum to 1.001, so the clamp keeps the score in range.
+        cfg = self._config
+        weighted = (
+            self._memory * cfg.memory_weight
+            + self._queue * cfg.queue_depth_weight
+            + self._latency * cfg.latency_weight
+            + self._error * cfg.error_rate_weight
+            + self._custom * cfg.custom_weight
+        )
+        return _clamp(weighted * 100.0, low=0.0, high=100.0)
 
     def snapshot(self) -> PressureSnapshot:
         """Take a frozen point-in-time snapshot of pressure state.
@@ -221,24 +219,8 @@ class ScalingPressure:
             Immutable PressureSnapshot dataclass
         """
         with self._lock:
-            # Calculate overall within the lock to get consistent state
-            if self._circuit_open:
-                overall = 0.0
-            elif self._memory >= self._config.memory_gate_threshold:
-                overall = 100.0
-            else:
-                cfg = self._config
-                weighted = (
-                    self._memory * cfg.memory_weight
-                    + self._queue * cfg.queue_depth_weight
-                    + self._latency * cfg.latency_weight
-                    + self._error * cfg.error_rate_weight
-                    + self._custom * cfg.custom_weight
-                )
-                overall = weighted * 100.0
-
             return PressureSnapshot(
-                overall=overall,
+                overall=self._score_locked(),
                 memory=self._memory,
                 queue=self._queue,
                 latency=self._latency,

@@ -17,7 +17,7 @@ data = response.json()
 - Default 30 s timeout silences Bandit B113 and stops hung connections from holding a worker forever.
 - Stamina retries transport errors and a 408, 429, 500, 502, 503 or 504, honouring `Retry-After`, with the same set and schedule as scalo-rs's client. Any other status surfaces at once.
 - A retry is logged and counted by stamina's default hooks, which name the error by class and status only, never the request URL.
-- `stamina.set_testing(True)` disables backoff in tests so suites stay fast and deterministic.
+- `stamina.set_testing(True, attempts=4)` disables backoff in tests and keeps retries. Plain `set_testing(True)` caps every call at 1 attempt.
 
 ## Sync vs async
 
@@ -45,16 +45,16 @@ Both expose the same surface: `get`, `post`, `put`, `patch`, `delete`,
 
 The policy is scalo-rs's, so a Python and a Rust service treat a struggling dependency the same way.
 
-| Setting | Default |
-|---------|---------|
-| Attempts | 4: the first, then `retries=3` |
-| Wait | `Retry-After` when the response sends one, capped at `max_retry_interval`. Else 100 ms doubling each retry, 20% jitter either side, capped at 30 s (`min_retry_interval`, `max_retry_interval`) |
-| Retry on | `httpx.TransportError` other than `httpx.LocalProtocolError` and `httpx.UnsupportedProtocol`, and 408, 429, 500, 502, 503, 504 |
-| Never retry on | any other status, `httpx.LocalProtocolError`, `httpx.UnsupportedProtocol` |
-| Methods retried | GET, HEAD, PUT, DELETE and OPTIONS. Any other method only with an idempotency key, or `retry_non_idempotent=True` on the client |
-| Timeouts | 30 s a request (`timeout`), 10 s to connect (`connect_timeout`) |
+The policy, setting by setting:
 
-Both protocol errors mean httpx refused to send the request, so they are raised at once. `httpx.LocalProtocolError` comes from a header value holding a line break, and `httpx.UnsupportedProtocol` from a URL with no `http://` or `https://` scheme. The `LocalProtocolError` message quotes the refused header value, which can be a credential. scalo's logger masks that value whatever its auth scheme (see [Layer 2](../core-pillars/scrubbing.md#layer-2-field-name-regex)), and any other log path needs to log the class rather than the text.
+- Attempts -- 4: the first, then `retries=3`
+- Wait -- `Retry-After` when the response sends one, capped at `max_retry_interval`. Else 100 ms doubling each retry, 20% jitter either side, capped at 30 s (`min_retry_interval`, `max_retry_interval`)
+- Retry on -- `httpx.TransportError` other than `httpx.LocalProtocolError` and `httpx.UnsupportedProtocol`, and 408, 429, 500, 502, 503, 504
+- Never retry on -- any other status, `httpx.LocalProtocolError`, `httpx.UnsupportedProtocol`
+- Methods retried -- GET, HEAD, PUT, DELETE and OPTIONS. Any other method only with an idempotency key, or `retry_non_idempotent=True` on the client
+- Timeouts -- 30 s a request (`timeout`), 10 s to connect (`connect_timeout`)
+
+Both protocol errors mean httpx refused to send the request, so they are raised at once. `httpx.LocalProtocolError` comes from a header value holding a line break, and `httpx.UnsupportedProtocol` from a URL with no `http://` or `https://` scheme. The `LocalProtocolError` message quotes the refused header value, which can be a credential. scalo's logger masks that value whatever its auth scheme (see [Layer 2](../core-pillars/scrubbing-layers.md#layer-2-field-name-regex)), and any other log path needs to log the class rather than the text.
 
 One difference from scalo-rs stays: when the retries run out on a failing status, scalo-py raises `httpx.HTTPStatusError`, and scalo-rs hands back the last response.
 
@@ -68,7 +68,7 @@ client = HttpClient(timeout=60.0, retries=5, base_url="https://slow.api")
 
 `response.raise_for_status()` runs before each retry decision: a status outside the retry set, and a 3xx when redirects are not followed, escape immediately.
 
-POST, PATCH and any other method outside the list are sent once by default, because a request that timed out or came back 5xx may have been applied, and a resend would apply it twice. A request opts in with `idempotency_key=` (or its `Idempotency-Key` header), which a deduplicating service such as Stripe or AWS honours. A client whose endpoint dedupes, or whose POST only reads, opts in for every request:
+POST, PATCH and any other method outside the list are sent once by default. A request that timed out or came back 5xx may have been applied, and a resend would apply it twice. A request opts in with `idempotency_key=` (or its `Idempotency-Key` header), which a deduplicating service such as Stripe or AWS honours. A client whose endpoint dedupes, or whose POST only reads, opts in for every request:
 
 ```python
 client = HttpClient(base_url="https://query.internal", retry_non_idempotent=True)
@@ -84,13 +84,13 @@ Extra kwargs on the constructor flow into `httpx.Client(...)`:
 client = HttpClient(
     base_url="https://api.example.com",
     headers={"User-Agent": "my-service/1.0"},
-    verify="/etc/ssl/ca-bundle.pem",
+    cafile="/etc/ssl/ca-bundle.pem",
     follow_redirects=True,
     auth=("user", "pass"),
 )
 ```
 
-Extra kwargs on each call flow into `client.request(...)`:
+Extra kwargs on each call flow into `httpx.Client.request(...)` (or `httpx.AsyncClient.request(...)`):
 
 ```python
 client.post("/data", json={"k": "v"}, headers={"X-Trace-Id": trace_id})
@@ -99,7 +99,9 @@ client.get("/search", params={"q": "term", "limit": 10})
 
 ## TLS
 
-Both clients build their TLS context with `scalo.crypto.ssl_context` and a TLS profile, `cnsa2` unless `crypto_profile=` names `cnsa2-strict` or `public-web`: TLS 1.3 on AES-256-GCM, ML-KEM-1024 or P-384, a P-384 or ML-DSA-87 chain, and the peer's certificate and hostname verified. `CryptoProfile.PUBLIC_WEB` reaches any public site, adding TLS 1.2, AES-128-GCM, X25519, P-256 and RSA or ECDSA chains after `cnsa2`. Any other peer outside `cnsa2` needs `tls_exception=TlsException(...)`, or `http_client.tls.exception` for `from_cascade()`, which reads `http_client.tls.profile` too. `cafile=` or `capath=` trusts that CA in place of the system store, and `crypto_profile=None` falls back to plain httpx defaults. A `verify=` context, like the CA bundle in the example above, replaces the scalo context outright, and `verify=False` raises `ValueError`. [crypto.md](crypto.md) has the profiles.
+Both clients build their TLS context with `scalo.crypto.ssl_context` and a TLS profile. The default is `CryptoProfile.CNSA2`, and `crypto_profile=` takes `CryptoProfile.CNSA2_STRICT` or `CryptoProfile.PUBLIC_WEB` (the string names go in `http_client.tls.profile` for `from_cascade()`). `cnsa2` is TLS 1.3 on AES-256-GCM with ML-KEM-1024 or P-384 and a P-384 or ML-DSA-87 chain, and the peer's certificate and hostname are verified. `PUBLIC_WEB` reaches any public site, adding TLS 1.2, AES-128-GCM, X25519, P-256 and RSA or ECDSA chains after `cnsa2`.
+
+Any other peer outside `cnsa2` needs `tls_exception=TlsException(...)`, or `http_client.tls.exception` for `from_cascade()`, which reads `http_client.tls.profile` too. `cafile=` or `capath=` trusts that CA in place of the system store, and `crypto_profile=None` falls back to plain httpx defaults. A `verify=` `ssl.SSLContext` replaces the scalo context outright and drops the TLS profile. `verify=False` raises `ValueError`. The profiles, hybrid groups included, are in [crypto.md](crypto.md).
 
 `origins=["https://api.example.com"]`, or `http_client.origins`, lists the scheme, host and port the client reaches. A request or redirect to any other origin raises `scalo.http.OriginError`, an `httpx.RequestError`, before it connects, and is never retried. A `tls_exception` needs `origins`, so the widened handshake reaches only those hosts, and the client raises `ValueError` without them. None means any origin. A `base_url` is not taken as one, as scalo-rs's client has none.
 
@@ -122,6 +124,14 @@ finally:
     await client.aclose()  # async
 ```
 
+## Caller-chosen URLs
+
+A URL taken from a request, such as a webhook or a feed, decides where the service connects. `scalo.outbound.confine_outbound_url(url, field, allowed_hosts=...)` takes http and https only. It refuses a host that names or resolves to a loopback, link-local, unspecified, multicast or reserved address, the cloud metadata endpoint included, and passes a private one. It raises `BlockedUrlError`, whose `code` is `bad_url_scheme`, `bad_url`, `host_blocked` or `host_not_allowed`, and `install_problem_handlers` answers it with a 422. It resolves the name, so run it off the event loop. DNS can still change between the check and the connect, so pair it with `origins=` on the client.
+
+## The Kubernetes API from a pod
+
+`scalo.http.kubernetes.in_cluster_client()` returns an `httpx.Client` for the Kubernetes API, or None off a cluster or with no service account token mounted. It reads the token on every request, because the kubelet rotates it, and checks the API server against the service account's `ca.crt` on the cnsa2 profile, widened by `tls_exception=`. `api_server_url()` and `read_service_account_token()` are the pieces the Kubernetes secrets provider uses too.
+
 ## Observability
 
 scalo-py adds no retry hooks. stamina enables its defaults whatever the app does: a `stamina.retry_scheduled` warning on the `stamina` logger (through structlog instead when structlog is installed), and a Prometheus retry counter when `prometheus_client` is importable. Call `stamina.instrumentation.set_on_retry_hooks` to change them.
@@ -138,7 +148,7 @@ wire the HTTP middleware from
 import stamina
 
 def test_my_service():
-    stamina.set_testing(True)  # No backoff between retries
+    stamina.set_testing(True, attempts=4)  # No backoff. Omit attempts= to cap at 1 attempt
     ...
 ```
 
@@ -162,11 +172,12 @@ Errors that escape after retries are exhausted:
 
 - `httpx.TransportError` -- DNS, TCP, TLS, read/write errors
 - `httpx.HTTPStatusError` -- a retryable status after every attempt, a retryable status to a method that was not opted in, any other 4xx or 5xx, and a 3xx when redirects are not followed, immediately
-- `httpx.TimeoutException` -- exceeded `timeout` on every attempt
+- `httpx.TimeoutException` -- exceeded `timeout` or `connect_timeout` (immediately for a method not opted in to retries, else after the retries)
+- `scalo.http.OriginError` -- a request or redirect outside `origins`, immediately
 - `httpx.LocalProtocolError`, `httpx.UnsupportedProtocol` -- a request httpx refused to send, immediately
 
 Wrap with `try/except` at the call site. The clients never swallow exceptions.
 
-- A circuit breaker around a downstream: compose with [`resilience.md`](resilience.md)'s `CircuitBreaker`, outside the retry loop. The HTTP client itself is retry-only.
-- Streaming responses: drop down to raw `httpx`. `HttpClient._client` is the underlying instance if you need it, but prefer a sibling helper that exposes the parts you need.
-- HTTP/2 server push and WebSockets: out of scope. Use `httpx` or `websockets` directly.
+- For a circuit breaker around a downstream, compose with [`resilience.md`](resilience.md)'s `CircuitBreaker`, outside the retry loop. The HTTP client itself is retry-only.
+- For streaming responses, drop down to raw `httpx`. `HttpClient._client` is the underlying instance if you need it, but prefer a sibling helper that exposes the parts you need.
+- HTTP/2 server push and WebSockets are out of scope. Use `httpx` or `websockets` directly.

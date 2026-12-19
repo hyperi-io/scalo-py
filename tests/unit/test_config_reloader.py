@@ -204,14 +204,14 @@ class TestReloadCounters:
 
 @pytest.fixture
 def probe_setting(monkeypatch: pytest.MonkeyPatch):
-    """A bare env var the cascade reads, reset in the live settings afterwards."""
-    from scalo.config import settings
+    """An env var the adopted settings read as ``RELOAD_PROBE``, with the live settings restored afterwards."""
+    from scalo.config import adopt_config, get_config, settings
 
-    monkeypatch.setenv("RELOAD_PROBE", "good")
-    settings.reload()
+    live = settings._wrapped
+    monkeypatch.setenv("RL_RELOAD_PROBE", "good")
+    adopt_config(get_config(env_prefix="RL", load_dotenv=False, merge_existing=False))
     yield monkeypatch
-    monkeypatch.delenv("RELOAD_PROBE", raising=False)
-    settings.reload()
+    settings._wrapped = live
 
 
 class TestFailedValidationKeepsLastGood:
@@ -225,12 +225,12 @@ class TestFailedValidationKeepsLastGood:
         assert settings.get("RELOAD_PROBE") == "good"
         reloader = ConfigReloader(validate_fn=lambda s: s.get("RELOAD_PROBE") != "bad")
 
-        probe_setting.setenv("RELOAD_PROBE", "bad")
+        probe_setting.setenv("RL_RELOAD_PROBE", "bad")
         assert reloader.reload_now() is False
         assert settings.get("RELOAD_PROBE") == "good"
         assert _reload_records(reload_log) == [("WARNING", "Config reload validation failed")]
 
-        probe_setting.setenv("RELOAD_PROBE", "better")
+        probe_setting.setenv("RL_RELOAD_PROBE", "better")
         assert reloader.reload_now() is True
         assert settings.get("RELOAD_PROBE") == "better"
 
@@ -241,7 +241,7 @@ class TestFailedValidationKeepsLastGood:
             seen.append(candidate.get("RELOAD_PROBE"))
             return True
 
-        probe_setting.setenv("RELOAD_PROBE", "next")
+        probe_setting.setenv("RL_RELOAD_PROBE", "next")
         assert ConfigReloader(validate_fn=record).reload_now() is True
         assert seen == ["next"]
 
@@ -253,7 +253,7 @@ class TestFailedValidationKeepsLastGood:
         def explode(_s: object) -> bool:
             raise ValueError("validation exploded")
 
-        probe_setting.setenv("RELOAD_PROBE", "bad")
+        probe_setting.setenv("RL_RELOAD_PROBE", "bad")
         assert ConfigReloader(validate_fn=explode).reload_now() is False
         assert settings.get("RELOAD_PROBE") == "good"
         assert _reload_records(reload_log) == [("ERROR", "Config reload failed")]

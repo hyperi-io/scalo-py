@@ -27,12 +27,14 @@ class SecretsMetrics:
         {p}_secrets_fetch_total counter
     """
 
-    def __init__(self, mgr: MetricsManager) -> None:
+    def __init__(self, mgr: MetricsManager, *, prefix: str = "") -> None:
         """Register the secrets counters.
 
         Args:
             mgr: MetricsManager instance
+            prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
         """
+        mgr = mgr.scoped(prefix)
         self._hits: Any = mgr.counter("secrets_cache_hits_total", "Secret reads served from the cache")
         self._misses: Any = mgr.counter("secrets_cache_misses_total", "Secret reads the cache could not serve")
         self._fetches: Any = mgr.counter("secrets_fetch_total", "Secrets fetched from a backend")

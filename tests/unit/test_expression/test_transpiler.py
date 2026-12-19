@@ -101,7 +101,8 @@ class TestLogical:
         assert transpile_to_clickhouse("!enabled") == "NOT enabled"
 
     def test_double_not(self):
-        assert transpile_to_clickhouse("!!enabled") == "NOT NOT enabled"
+        # cel's parser folds `!!x` to `x`.
+        assert transpile_to_clickhouse("!!enabled") == "enabled"
 
     def test_and_or_precedence(self):
         # && binds tighter than ||, so a || (b && c)
@@ -274,8 +275,20 @@ class TestLiterals:
         # CEL allows null on either side
         assert transpile_to_clickhouse("null == x") == "x IS NULL"
 
-    def test_negative_number(self):
-        assert transpile_to_clickhouse("score > -10") == "score > -10"
+    @pytest.mark.parametrize(
+        ("expr", "sql"),
+        [
+            ("score > -10", "score > -10"),
+            # `--` opens a comment in ClickHouse SQL.
+            ("-(-1) == x", "-(-1) = x"),
+            ("-(-x) == 1", "-(-x) = 1"),
+            ("x > 1 || -(-(-1)) == y", "x > 1 OR -(-(-1)) = y"),
+            ("x == 1u", "x = 1"),
+            ("x > 1e3", "x > 1000.0"),
+        ],
+    )
+    def test_number(self, expr, sql):
+        assert transpile_to_clickhouse(expr) == sql
 
 
 # ── Identifiers ───────────────────────────────────────────────
@@ -371,6 +384,21 @@ class TestErrors:
     def test_disallowed_function(self):
         with pytest.raises(ExpressionError):
             transpile_to_clickhouse("[1,2,3].map(x, x * 2)")
+
+    @pytest.mark.parametrize(
+        ("expr", "match"),
+        [
+            ('a[0] == "x"', "Unsupported CEL form: index"),
+            ('{"k": 1} == x', "Unsupported CEL form: map"),
+            ('x == b"raw"', "bytes literals"),
+            ('a.`b.c` == "x"', "Invalid identifier: 'b.c'"),
+            ('a.`b-c` == "x"', "Invalid identifier: 'b-c'"),
+            ("x.size() == 1", "Unsupported method"),
+        ],
+    )
+    def test_a_form_with_no_sql_counterpart_is_refused(self, expr, match):
+        with pytest.raises(TranspileError, match=match):
+            transpile_to_clickhouse(expr)
 
 
 # ── SQL injection safety ─────────────────────────────────────

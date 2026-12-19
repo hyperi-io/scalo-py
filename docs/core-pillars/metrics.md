@@ -32,10 +32,10 @@ latency = m.histogram(
 latency.labels(method="GET").observe(0.123)
 ```
 
-Stick to Prometheus conventions. The OTel backend renames the names in its `PROMETHEUS_TO_OTEL` table (such as `http_requests_total` to `http.server.request.count`) and their labels to OTel semantic conventions, and leaves every other name as written. `auto_convert_names: false` turns that off.
+Stick to Prometheus conventions. The OTel backend renames metrics in its `PROMETHEUS_TO_OTEL` table (such as `http_requests_total` to `http.server.request.count`), converts any label in `LABEL_MAP` to OTel semantic conventions, and leaves other names as written. `auto_convert_names: false` turns that off.
 
 | Type | Convention |
-|------|------------|
+| --- | --- |
 | Counter | `..._total` suffix |
 | Duration | `..._seconds` suffix |
 | Size | `..._bytes` suffix |
@@ -57,7 +57,7 @@ hard-codes no brand.
 `ServiceApp` honours the same cascade and the same default.
 
 | Backend | When chosen | What it does |
-|---------|-------------|--------------|
+| --- | --- | --- |
 | `opentelemetry` | Default, on the `[metrics]` extra | Prometheus scrape AND OTLP push |
 | `prometheus` | Explicit, or OTel SDK missing | Prometheus scrape, no OTLP push |
 
@@ -80,23 +80,33 @@ per the OTel spec.
 
 Disable the scrape endpoint separately with `prometheus_scrape: false`.
 
-Laptops and CI runners have no collector, and neither does a service during a collector outage. The exporters are wrapped in a backoff gate (`scalo.otel_backoff`): the first failure logs one warning and starts a wait that doubles to a 15-minute ceiling with 20% jitter, so a fleet that lost its collector together does not come back in lockstep. One success resets it and logs what the outage cost. Suppressed exports report success to the SDK -- OTLP metrics are cumulative, so the next export that lands has the full value.
+Laptops and CI runners have no collector, and neither does a service during a collector outage. `scalo.otel_backoff` wraps both exporters in a backoff gate. The first failure logs one warning and starts a wait that doubles up to 15 minutes. A 20% jitter spreads retries, so a fleet that lost its collector together does not come back in lockstep. One success resets it and logs what the outage cost. Suppressed exports report success to the SDK -- OTLP metrics are cumulative, so the next export that lands has the full value.
 
-The flush on exit is bounded at 2 seconds per reader and 2 seconds for the provider, well inside a Kubernetes termination grace period, so an unreachable collector cannot hold a pod open until SIGKILL.
+The exit flush caps at 2 seconds for the meter provider and 2 seconds for spans. That stays inside a Kubernetes termination grace period, so an unreachable collector cannot hold a pod open until SIGKILL.
 
 ## Built-in metric groups
 
 Composable metric structs that mirror scalo-rs's `groups`. Wire the groups your app needs. Each registers a fixed set of metrics with standard names and labels, the same in both languages.
 
-| Group | Registers | For |
-|-------|-----------|-----|
-| `AppMetrics` | `info`, `start_time_seconds`, `records_{received,processed,error}_total`, `bytes_{received,written}_total`, `memory_{used,limit}_bytes`, `config_reloads_total` | Every app |
-| `ConsumerMetrics` | `consumer_lag`, `consumer_partitions_assigned`, `consumer_rebalance_total`, `consumer_poll_duration_seconds`, `offsets_committed_total` | Kafka consumer apps |
-| `BufferMetrics` | `buffer_bytes`, `buffer_records`, `buffer_flush_total`, `buffer_flush_duration_seconds`, `buffer_flush_trigger_total` | Apps that batch before a sink |
-| `SinkMetrics` | `sink_duration_seconds`, `sink_errors_total`, `bytes_sent_total`, `concurrent_inserts` | Apps writing to downstream |
-| `BackpressureMetrics` | `backpressure_events_total`, `backpressure_duration_seconds_total` | Pipelines that pause |
-| `CircuitBreakerMetrics` | `circuit_breaker_state` (gauge: 0=closed, 1=open, 2=half_open), `circuit_breaker_transitions_total` | Apps with circuit-protected downstreams |
-| `SecretsMetrics` | `secrets_cache_hits_total`, `secrets_cache_misses_total`, `secrets_fetch_total` | Apps reading secrets |
+| Group | For |
+| --- | --- |
+| `AppMetrics` | Every app |
+| `ConsumerMetrics` | Kafka consumer apps |
+| `BufferMetrics` | Apps that batch before a sink |
+| `SinkMetrics` | Apps writing to downstream |
+| `BackpressureMetrics` | Pipelines that pause |
+| `CircuitBreakerMetrics` | Apps with circuit-protected downstreams |
+| `SecretsMetrics` | Apps reading secrets |
+
+What each group registers:
+
+- `AppMetrics` registers `info`, `start_time_seconds`, `records_{received,processed,error}_total`, `bytes_{received,written}_total`, `memory_{used,limit}_bytes`, `config_reloads_total`
+- `ConsumerMetrics` registers `consumer_lag`, `consumer_partitions_assigned`, `consumer_rebalance_total`, `consumer_poll_duration_seconds`, `offsets_committed_total`
+- `BufferMetrics` registers `buffer_bytes`, `buffer_records`, `buffer_flush_total`, `buffer_flush_duration_seconds`, `buffer_flush_trigger_total`
+- `SinkMetrics` registers `sink_duration_seconds`, `sink_errors_total`, `bytes_sent_total`, `concurrent_inserts`
+- `BackpressureMetrics` registers `backpressure_events_total`, `backpressure_duration_seconds_total`
+- `CircuitBreakerMetrics` registers `circuit_breaker_state` (gauge: 0=closed, 1=open, 2=half_open), `circuit_breaker_transitions_total`
+- `SecretsMetrics` registers `secrets_cache_hits_total`, `secrets_cache_misses_total`, `secrets_fetch_total`
 
 `consumer_lag` is labelled `group_id`, `topic` and `partition`, and `consumer_partitions_assigned` and `consumer_rebalance_total` are labelled `group_id`. A `KafkaConsumer` or `AsyncKafkaConsumer` given `metrics=` fills all three itself, as scalo-rs's Kafka transport does, once `subscribe` has partitions for it:
 
@@ -134,9 +144,9 @@ sink.record_duration(backend="clickhouse", duration_seconds=0.05)
 ```
 
 Every group prefixes its metrics with the manager's **metric prefix**
--- not its `app_name`. That prefix resolves from `set_metric_prefix()`
-/ `METRIC_PREFIX` / `metrics.namespace` and is **bare by default**, so
-out of the box these names are unprefixed and two apps DO collide on
+-- not its `app_name`. That prefix resolves from `set_metric_prefix()`,
+`METRIC_PREFIX` or `metrics.namespace`. It defaults to empty, so
+unprefixed names collide across apps on
 name alone. That is deliberate: differentiation is meant to come from
 scrape labels (`job`, `instance`, `pod`, `namespace`), the same as
 scalo-rs.
@@ -149,9 +159,13 @@ create_metrics("ingest-loader", metric_prefix="ingest_loader")
 
 `app_name` names the meter and is the OTel resource's `service.name` unless `OTEL_SERVICE_NAME` is set. The `AppMetrics` `info` gauge carries `version` and `commit` only, as scalo-rs's does, so tell apps apart by their scrape labels (`job`, `pod`).
 
+A group's `prefix=` goes after the namespace, so two groups of one kind share a manager: `AppMetrics(mgr, version=v, commit=c, prefix="hunt")` on a `dfe` manager exports `dfe_hunt_info`. Without it the names stay as above. `mgr.scoped("hunt")` gives the same view for an app's own metrics.
+
+When metrics are off, build on `NullMetricsManager()`. Its instruments are `NoOpMetric`, so groups and the app's own metric classes register on it unchanged and record nothing.
+
 ## Names and label text
 
-Prometheus exposes a name with every character outside `[a-zA-Z0-9_:]` as `_`, so `queue.depth` and `queue_depth` would be one series. A counter also writes `_total` and `_created`, and a histogram `_bucket`, `_count` and `_sum`, so a gauge named `queue_depth_total` meets the counter `queue.depth`. The Prometheus backend raises `ValueError` for a new metric that writes any series name another metric writes, the built-in process, container and HTTP groups included. A label value with a lone surrogate is written with a `\udcXX` escape in its place, so two such values stay two series, and a warning is logged, where it made every scrape fail.
+Prometheus exposes a name with every character outside `[a-zA-Z0-9_:]` as `_`, so `queue.depth` and `queue_depth` would be one series. A counter also writes `_total` and `_created`, and a histogram `_bucket`, `_count` and `_sum`, so a gauge named `queue_depth_total` meets the counter `queue.depth`. The Prometheus backend raises `ValueError` for a new metric that writes any series name another metric writes, the built-in process, container and HTTP groups included. A label value holding a lone surrogate is escaped as `\udcXX` and logs a warning. Two distinct surrogates stay separate series instead of failing every scrape.
 
 ## Cardinality cap
 
@@ -207,7 +221,7 @@ semconv key, sourced from scalo's env detection
 tier without per-app wiring. `service.instance.id` is the first of
 `OTEL_RESOURCE_ATTRIBUTES`, `POD_NAME` and the hostname. `service.name` is
 `OTEL_SERVICE_NAME`, else the app's name as written, dashes kept.
-`service.version` is `opentelemetry.service_version`, else
+`service.version` is `metrics.otel.service_version`, else
 `SERVICE_VERSION`, and absent when neither is set. A `ServiceApp` fills
 `service_version` from its version info. Anything in
 `resource_attributes` is applied last and wins.
@@ -273,7 +287,7 @@ The two backends register different sets.
 In a container it adds `container_memory_limit_bytes`, `container_memory_usage_bytes`,
 `container_memory_available_bytes`, `container_memory_pressure_percent`,
 `container_oom_kills_total`, `container_cpu_quota` and
-`container_cpu_throttled_seconds_total`, read from the cgroup files the runtime detector walks.
+`container_cpu_throttled_seconds_total`, read from the cgroups v2 files under `/sys/fs/cgroup/`.
 
 **OpenTelemetry backend.** `ResourceMetrics` (`scalo.metrics.groups`), which `ServiceApp`
 registers automatically. It reads each value fresh at every collection and pushes it over OTLP
@@ -285,5 +299,5 @@ as a gauge, under the bare names scalo-rs uses:
   2^64 - 1, as scalo-rs reports it), `container_cpu_limit_cores`
 
 Registering them unregisters prometheus_client's default process collector, so `/metrics`
-on this backend serves each `process_*` name once. `process_cpu_seconds_total` is a gauge
-there, not prometheus_client's counter.
+on this backend serves each `process_*` name once. There, `process_cpu_seconds_total` is a gauge
+rather than prometheus_client's counter.

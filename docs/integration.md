@@ -39,7 +39,7 @@ batch_size = settings.get("processor.batch_size", 100)
 
 Importing reads no `.env`. The `.env` layer loads when the app calls `get_config()` or runs under `ServiceApp.cli()`, so an app that reads `settings` directly calls `get_config()` once at startup.
 
-An env key nests with a double underscore: `KAFKA__BROKERS=...` maps to `settings.kafka.brokers`, and `KAFKA_BROKERS` would set a top-level `kafka_brokers`. Cross-cutting envs (`LOG_LEVEL`, `DOTENV_CASCADE`, `CONTAINER_BASE_PATH`) override defaults without needing a settings file.
+With an `env_prefix` set (for example `APP`), env keys reach the cascade as `<PREFIX>_...` and nest with a double underscore: `APP_KAFKA__BROKERS=...` maps to `settings.kafka.brokers`, and `APP_KAFKA_BROKERS` sets a top-level `kafka_brokers`. With no prefix no env var reaches the cascade. Bare `LOG_LEVEL` and `CONTAINER_BASE_PATH`, and `<PREFIX>_DOTENV_CASCADE` (bare `DOTENV_CASCADE` with no prefix), override defaults without a settings file.
 
 See [core-pillars/config.md](core-pillars/config.md) for the full
 cascade and sensitive masking.
@@ -59,12 +59,13 @@ except Exception:
     logger.exception("processing failed", retries=3)   # logs the traceback too
 ```
 
-`setup()` autodetects the format: JSON when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, else human-readable text in CI or on a TTY, and JSON otherwise, as in a container (see [Format selection](core-pillars/logging.md#format-selection)). Secrets, credential field names and PII values are scrubbed from every message and field at every level but TRACE. Timestamps are RFC 3339.
+`setup()` autodetects the format: JSON when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, else human-readable text in CI or on a TTY, and JSON otherwise, as in a container (see [Format selection](core-pillars/logging.md#format-selection)). Secrets, credential field names and PII values are scrubbed from every message and field at every level by default, TRACE included. Timestamps are RFC 3339.
 
-See [core-pillars/logging.md](core-pillars/logging.md) for scrub, rate
-limiting, CI mode, and the emoji-to-text conversion.
+See [core-pillars/logging.md](core-pillars/logging.md) for scrubbing and
+[core-pillars/logging-output.md](core-pillars/logging-output.md) for rate
+limiting, CI mode and the emoji-to-text conversion.
 
-Metrics:
+Create the metrics once at startup:
 
 ```python
 from scalo.metrics import create_metrics
@@ -76,11 +77,11 @@ requests.labels(method="POST", status="200").inc()
 
 The default backend is OpenTelemetry, which pushes over OTLP and serves a Prometheus body for `/metrics`. Nothing caps label cardinality unless you wire `CardinalityTracker` in.
 
-For Kafka consumers and processing services, `scalo.metrics.groups` has the standard groups -- `AppMetrics`, `ConsumerMetrics`, `BufferMetrics`, `SinkMetrics`, `BackpressureMetrics`, `CircuitBreakerMetrics` -- each registering fixed metric names and labels when you construct it.
+For Kafka consumers and processing services, `scalo.metrics.groups` has the standard groups -- `AppMetrics`, `ConsumerMetrics`, `BufferMetrics`, `SinkMetrics`, `BackpressureMetrics`, `CircuitBreakerMetrics`, `ResourceMetrics`, `SecretsMetrics` -- each registering fixed metric names and labels when you construct it.
 
 See [core-pillars/metrics.md](core-pillars/metrics.md).
 
-Health probes:
+Add the health probes to the FastAPI app:
 
 ```python
 from fastapi import FastAPI
@@ -117,7 +118,7 @@ data_file = paths.data_dir / "state.db"       # /app/data in a container, ~/.my-
 cache_file = paths.cache_dir / "warmup.json"  # /app/cache in a container, ~/.my-service/cache locally
 ```
 
-Same code in K8s, Docker, and bare metal. Each call walks 7 indicators (`/var/run/secrets`, env vars, `/.dockerenv`, cgroups v1/v2, mountinfo, PID 1) and creates the directories.
+Same code in K8s, Docker, and bare metal. Each call walks 7 indicators (`/var/run/secrets/kubernetes.io/serviceaccount`, `KUBERNETES_SERVICE_HOST`, `/.dockerenv`, cgroups v1/v2, mountinfo, container env vars, PID 1) and creates the writable directories, skipping `config_dir` in a container.
 
 See [runtime/runtime-context.md](runtime/runtime-context.md).
 
@@ -126,15 +127,15 @@ See [runtime/runtime-context.md](runtime/runtime-context.md).
 ```python
 from scalo.secrets import SecretsManager
 
-sm = SecretsManager.from_config(settings.get("secrets"))
+sm = SecretsManager.from_config(settings.get("secrets", {}))
 api_key = await sm.get_string("third-party/api-key")
 ```
 
-One interface over every backend. `from_config` builds a provider for each backend key in the dict (`openbao` or `vault`, `aws`, `gcp`, `azure`, `kubernetes`) plus `file`, and each named source picks its provider. Each backend needs its extra (`secrets-vault`, `secrets-aws`, etc.).
+One interface over every backend. `from_config` builds a provider for each backend key in the dict (`openbao`, the deprecated `vault`, `aws`, `gcp`, `azure`, `kubernetes`) plus `file`, and each named source picks its provider. Each backend needs its extra (`secrets-vault`, `secrets-aws`, etc.).
 
 See [api/secrets.md](api/secrets.md).
 
-Kafka, if you need it:
+A service that uses Kafka adds the clients:
 
 ```python
 from scalo.kafka import KafkaProducer, KafkaConsumer
@@ -180,6 +181,7 @@ contract = DeploymentContract(
     image_registry="registry.example.com/team",
 )
 
+# pin: example image ref
 # Contract Identity v1 labels stamp the image:
 identity = ContractIdentity.detect(image_ref="registry.example.com/team/my-service:v1.0.0")
 
@@ -205,9 +207,9 @@ On a hyperi-ci project, `hyperi-ci check` runs quality and tests before a push, 
 
 - [ ] `pyproject.toml` lists `scalo` with the right extras
 - [ ] `settings.yaml` in the repo for static config, env vars for per-environment override
-- [ ] Logger imported at the top of `main`
+- [ ] `scalo.logger.setup()` called at startup, or the app runs under `ServiceApp`
 - [ ] `create_metrics(<app_name>)` called once, served on `/metrics`
 - [ ] `HealthManager` created, `set_ready()` called after dependencies connect, downstream checks registered
-- [ ] If Kafka: producer flushed in shutdown, consumer commits on `SIGTERM`
+- [ ] Kafka producer flushed in shutdown and consumer commits on `SIGTERM`, when the service uses Kafka
 - [ ] `DeploymentContract` returned from `deployment_contract()`, so `generate-artefacts` writes its files
 - [ ] e2e test template copied into `tests/e2e/` and adapted for the service's actual entrypoint

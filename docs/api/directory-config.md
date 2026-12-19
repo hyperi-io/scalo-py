@@ -82,15 +82,19 @@ store.set(
 
 store.delete("loaders/ingest-loader", "database.password",
              author="Ops <ops@example.com>")
+
+# Whole tables
+store.put_table("loaders/edge-loader", {"database": {"host": "edge-db"}})
+store.delete_table("loaders/edge-loader")   # False when there was no table
 ```
 
-Writes hold an exclusive advisory lock (`fcntl.LOCK_EX`) on the table's directory from the read to the write, write the YAML to a temporary sibling and rename it over the table, refresh the cache slot, commit to git if the directory is a repo, and fire change callbacks. Subdirectories are created automatically on first write to a new table. A write to a table whose file is not a YAML mapping raises `ValueError`, and one whose file cannot be read raises the `OSError`, leaving the file as it was rather than replacing it with the one new key.
+Writes hold an exclusive advisory lock (`fcntl.LOCK_EX`) on the table's directory from the read to the write. They write the YAML to a temporary sibling, rename it over the table, refresh the cache slot, commit to git if the directory is a repo, and fire change callbacks. Subdirectories are created automatically on first write to a new table. A write to a table whose file is not a YAML mapping raises `ValueError`, and one whose file cannot be read raises the `OSError`. Either leaves the file as it was.
 
-Read-only stores raise `PermissionError` on writes. Writability is auto-detected from filesystem permissions, and `writable=True` or `writable=False` overrides it. `delete()` raises `KeyError` for a missing table or key.
+Read-only stores raise `PermissionError` on writes. Writability is auto-detected from filesystem permissions, and `writable=True` or `writable=False` overrides it. `delete()` raises `KeyError` for a missing table or key. `put_table()` raises `TypeError` for a document that is not a mapping.
 
 ## Git awareness
 
-If the directory is a git repo's root (it holds `.git`), writes auto-commit through `dulwich`. A repo above the directory is never used, as in scalo-rs. Commit messages default to `config: set <table>.<key>` and `config: delete <table>.<key>`, and `message=...` overrides one per call. The `author` argument follows the standard `"Name <email>"` format.
+If the directory is a git repo's root (it holds `.git`), writes auto-commit through `dulwich`. A repo above the directory is never used, as in scalo-rs. Commit messages default to `config: set <table>.<key>`, `config: delete <table>.<key>`, `config: put <table>` and `config: delete table <table>`, and `message=...` overrides one per call. The `author` argument follows the standard `"Name <email>"` format.
 
 ```python
 store = DirectoryConfigStore(
@@ -107,9 +111,10 @@ store.switch_branch("experiments/new-rules", create=True)
 `switch_branch` refreshes the cache after switching, because files on the new branch may differ. `git_push` pushes the current branch to `origin` after every commit. A push that fails is logged at ERROR and the change stays in the local repo.
 
 | Property | Meaning |
-|----------|---------|
-| `store.is_git` | Whether the directory is a git repo's root. |
-| `store.current_branch` | Current branch name (None for detached HEAD or non-repo). |
+| --- | --- |
+| `store.is_git` | Whether the directory is a git repo's root |
+| `store.current_branch` | Current branch name (None for detached HEAD or non-repo) |
+| `store.directory` | The resolved directory the tables are read from |
 
 ## Hot-reload via background polling
 
@@ -118,7 +123,7 @@ store = DirectoryConfigStore("/config/app", refresh_interval=30)
 store.start()
 ```
 
-A daemon thread polls every `refresh_interval` seconds. When a file's mtime changes, the store reparses it and fires registered callbacks. Set `refresh_interval=0` to disable polling, in tests or when you would rather call the private `store._refresh_all()` from a SIGHUP handler.
+A daemon thread polls every `refresh_interval` seconds. When a file's SHA-256 digest changes, the store reparses it and fires registered callbacks. A table whose file is gone leaves the cache, and its callbacks get an empty dict. Set `refresh_interval=0` to disable polling, and call `store.refresh()` when you want a re-read, from a SIGHUP handler or after writing files yourself.
 
 Polling works over NFS, FUSE and ConfigMap subPath mounts, where filesystem events such as `inotify` are unreliable.
 
@@ -134,7 +139,7 @@ store.on_change("loaders/ingest-loader", on_loader_change)
 
 Callbacks fire from the polling thread when the new YAML parses successfully **and** the contents differ from what was cached. Callback exceptions are caught and logged at ERROR, so one bad callback doesn't break refresh for everyone else.
 
-They fire on `set()` and `delete()`, from the calling thread, so a service can update its config and react in the same callback.
+They fire on `set()`, `delete()`, `put_table()` and `delete_table()`, from the calling thread, so a service can update its config and react in the same callback.
 
 ## Lifecycle
 
@@ -162,10 +167,12 @@ finally:
 
 ## Constructor reference
 
+The constructor arguments, with the default and meaning of each:
+
 | Arg | Default | Meaning |
-|-----|---------|---------|
-| `directory` | required | Path to the YAML directory. |
-| `refresh_interval` | `30` | Polling interval in seconds. `0` disables polling. |
-| `writable` | auto | `None` = auto-detect from filesystem permissions. |
-| `git_branch` | `None` | Checkout on init. Raises if directory isn't a git repo. |
-| `git_push` | `False` | Push to `origin` after each commit. |
+| --- | --- | --- |
+| `directory` | required | Path to the YAML directory |
+| `refresh_interval` | `30` | Polling interval in seconds. `0` disables polling |
+| `writable` | `None` | Auto-detect from permissions. `True` or `False` overrides |
+| `git_branch` | `None` | Checkout on init. Raises if directory isn't a git repo |
+| `git_push` | `False` | Push to `origin` after each commit |

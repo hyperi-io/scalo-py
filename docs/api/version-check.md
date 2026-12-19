@@ -1,6 +1,6 @@
 # Version check
 
-Non-blocking startup probe that asks a configured releases endpoint whether a newer version of your service is available, and logs the result. It runs on a daemon thread, fire-and-forget: it never blocks startup, never raises and never affects the exit code. It ships in the base package and needs `httpx` to make the call, otherwise it is skipped with a DEBUG line.
+Non-blocking startup probe that asks a configured releases endpoint whether a newer version of your service is available, and logs the result. It runs fire-and-forget on a daemon thread and swallows every error, so startup is never delayed or failed and the exit code is unchanged. It ships in the base package and needs `httpx` to make the call, otherwise it is skipped with a DEBUG line.
 
 The check is OPT-OUT: wiring it into an app is the opt-in, so `enabled` defaults true, and it stays inert until an `api_url` is supplied, so nothing is sent unless the app (or config) names an endpoint. An explicit `version_check.enabled: false` (or `no`, `off`, `0`) is the opt-out and always wins. A value that is none of those warns and keeps the default. Don't want a check at all? Don't call it.
 
@@ -52,18 +52,18 @@ def check_on_startup(
 ) -> threading.Thread | None:
 ```
 
-| Arg | Meaning |
-|-----|---------|
-| `product` | Stable identifier (e.g. `"orders-api"`). |
-| `version` | Current version string (e.g. `"1.2.0"`). |
-| `deployment` | Optional local context (`"k8s"`, `"docker"`, `"systemd"`). Never sent -- see Payload. |
-| `config` | Optional `VersionCheckConfig` override. |
+Each argument and its meaning:
+
+- `product` -- Stable identifier (e.g. `"orders-api"`)
+- `version` -- Current version string (e.g. `"1.2.0"`)
+- `deployment` -- Optional local context (`"k8s"`, `"docker"`, `"systemd"`). Never sent -- see Payload
+- `config` -- Optional `VersionCheckConfig` override
 
 Returns the spawned `threading.Thread` if a check was kicked off, or `None` when the check was skipped (disabled, no `api_url`, product missing, version missing). Production code can ignore the return value, and tests use it to `.join()` deterministically instead of `time.sleep`.
 
 ## Configuration
 
-All settings live under the `version_check` key, read from the module-level `settings`, so a discovered YAML file or an env key can set them. Under a `ServiceApp` that object is the app's loaded config, so its env keys take the app's `env_prefix` and a `--config` file reaches it. Outside one they take the `ENV_PREFIX` prefix, or none:
+All settings live under the `version_check` key, read from the module-level `settings`, so a discovered YAML file or an env key can set them. Under a `ServiceApp` that object is the app's loaded config, so its env keys take the app's `env_prefix` and a `--config` file reaches it. Outside one they take `ENV_PREFIX`, and with no prefix no env var reaches the cascade:
 
 ```yaml
 version_check:
@@ -74,13 +74,17 @@ version_check:
   instance_id: ""          # explicit override of the derived id
 ```
 
+Each setting, its library default and its purpose:
+
 | Setting | Library default | Purpose |
-|---------|-----------------|---------|
-| `enabled` | `True` | The kill switch. An explicit `false` wins over any app default. |
-| `api_url` | `None` | Endpoint. No baked-in default: the app supplies one, and without it the check is inert. |
-| `timeout` | `5.0` | HTTP timeout in seconds, kept short so the daemon thread exits quickly. |
-| `send_instance_id` | `True` | `false` strips the instance id from the payload. |
-| `instance_id` | `""` | Explicit id, sent verbatim -- overrides the derived one. |
+| --- | --- | --- |
+| `enabled` | `True` | The kill switch |
+| `api_url` | `None` | Endpoint |
+| `timeout` | `5.0` | HTTP timeout in seconds |
+| `send_instance_id` | `True` | `false` strips the instance id from the payload |
+| `instance_id` | `""` | Explicit id, sent verbatim -- overrides the derived one |
+
+An explicit `false` for `enabled` wins over any app default. `api_url` has no baked-in default: the app supplies one, and without it the check is inert. `timeout` is kept short so the daemon thread exits quickly.
 
 An app supplies its defaults -- typically just the endpoint -- via `from_cascade_or`. The cascade overlays them, so unset keys fall to the app and set keys win:
 
@@ -163,11 +167,10 @@ The derived forms are one-way UUIDv5 values: nothing about the host can be recov
 
 ## Disabling it, and failures
 
-Set `version_check.enabled: false` in a settings file the cascade discovers, or set the env form of the key. With no `ENV_PREFIX` exported it is bare, whatever the app's `ServiceApp.env_prefix`:
+Set `version_check.enabled: false` in a settings file the cascade discovers, or set the prefixed env key, using `ServiceApp.env_prefix` (or `ENV_PREFIX` outside a `ServiceApp`). With no prefix no env var reaches the cascade:
 
 ```bash
-export VERSION_CHECK__ENABLED=false
-# with ENV_PREFIX=MY_SVC exported: MY_SVC_VERSION_CHECK__ENABLED=false
+export MY_SVC_VERSION_CHECK__ENABLED=false
 ```
 
 The explicit `false` wins even when the app ships the check on by default. Air-gapped sites typically block the endpoint at the egress layer, and without the config opt-out that costs one WARN line and one connect timeout per restart, nothing more.

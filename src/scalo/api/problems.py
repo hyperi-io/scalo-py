@@ -20,7 +20,7 @@ A request that fails validation answers 422 with one entry per field in
 """
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from http import HTTPStatus
 from typing import Any
 
@@ -30,8 +30,11 @@ from fastapi.openapi.constants import REF_TEMPLATE
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
 
 from scalo.logger import logger
+from scalo.metrics.http_server import route_template
+from scalo.outbound import BlockedUrlError
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 
@@ -205,33 +208,54 @@ def field_errors(errors: Iterable[Mapping[str, Any]]) -> list[FieldError]:
     return found
 
 
-def install_problem_handlers(app: FastAPI, *, catch_unhandled: bool = True) -> None:
+type Envelope = Callable[[Problem, Mapping[str, str]], Response]
+"""Renders a problem, with its response headers, in another error format, such as SCIM's."""
+
+
+def install_problem_handlers(
+    app: FastAPI, *, catch_unhandled: bool = True, envelopes: Mapping[str, Envelope] | None = None
+) -> None:
     """Answer every error the app raises with ``application/problem+json``.
 
     Covers :class:`ProblemError`, every ``HTTPException`` (a dict detail's
     ``code`` and ``message`` become ``code`` and ``detail``, its other keys
-    extension members), and request validation (422 with field errors).
+    extension members), request validation (422 with field errors), and
+    :class:`~scalo.outbound.BlockedUrlError` (422 with its ``code``).
 
     Args:
         app: The application.
         catch_unhandled: Also answer an unhandled exception with a 500 problem,
             logged with its route template and never echoing its message.
+        envelopes: Path prefix to a renderer, for routes whose clients expect another
+            error format. The longest prefix that starts the request path wins.
     """
+    prefixes = sorted((envelopes or {}).items(), key=lambda item: len(item[0]), reverse=True)
 
-    async def problem_error(_request: Request, exc: Exception) -> JSONResponse:
+    def respond(request: Request, problem: Problem, headers: Mapping[str, str] | None = None) -> Response:
+        path = request.url.path
+        for prefix, render in prefixes:
+            if path.startswith(prefix):
+                return render(problem, dict(headers or {}))
+        return problem_response(problem, headers)
+
+    async def problem_error(request: Request, exc: Exception) -> Response:
         if not isinstance(exc, ProblemError):
             raise exc
-        return problem_response(exc.problem, exc.headers)
+        return respond(request, exc.problem, exc.headers)
 
-    async def http_error(_request: Request, exc: Exception) -> JSONResponse:
+    async def blocked_url(request: Request, exc: Exception) -> Response:
+        code = exc.code if isinstance(exc, BlockedUrlError) else None
+        return respond(request, Problem(title=_phrase(422), status=422, detail=str(exc), code=code))
+
+    async def http_error(request: Request, exc: Exception) -> Response:
         if not isinstance(exc, StarletteHTTPException):
             raise exc
-        return problem_response(_from_http_exception(exc), exc.headers)
+        return respond(request, _from_http_exception(exc), exc.headers)
 
-    async def validation_error(_request: Request, exc: Exception) -> JSONResponse:
+    async def validation_error(request: Request, exc: Exception) -> Response:
         if not isinstance(exc, RequestValidationError):
             raise exc
-        errors = field_errors(exc.errors())
+        errors = field_errors(_distinct(exc.errors()))
         problem = Problem(
             title=_phrase(422),
             status=422,
@@ -239,20 +263,33 @@ def install_problem_handlers(app: FastAPI, *, catch_unhandled: bool = True) -> N
             code="validation_error",
             errors=errors,
         )
-        return problem_response(problem)
+        return respond(request, problem)
 
     app.add_exception_handler(ProblemError, problem_error)
+    app.add_exception_handler(BlockedUrlError, blocked_url)
     app.add_exception_handler(StarletteHTTPException, http_error)
     app.add_exception_handler(RequestValidationError, validation_error)
 
     if catch_unhandled:
 
-        async def unhandled(request: Request, exc: Exception) -> JSONResponse:
-            route = getattr(request.scope.get("route"), "path_format", None) or "__unmatched__"
+        async def unhandled(request: Request, exc: Exception) -> Response:
+            route = route_template(request.scope)
             logger.opt(exception=exc).error("Unhandled exception", method=request.method, route=route)
-            return problem_response(Problem(title=_phrase(500), status=500, detail=_UNHANDLED_DETAIL))
+            return respond(request, Problem(title=_phrase(500), status=500, detail=_UNHANDLED_DETAIL))
 
         app.add_exception_handler(Exception, unhandled)
+
+
+def _distinct(errors: Sequence[Any]) -> list[Any]:
+    """Return ``errors`` once each: a body declared by a route and its dependencies reports each error per declaration."""
+    seen: set[tuple[Any, ...]] = set()
+    kept = []
+    for error in errors:
+        key = (tuple(error.get("loc", ())), error.get("type"), error.get("msg"))
+        if key not in seen:
+            seen.add(key)
+            kept.append(error)
+    return kept
 
 
 def _problem_content() -> dict[str, Any]:

@@ -144,3 +144,46 @@ def test_probe_closed_circuit_just_records_success():
 
     # Success in CLOSED state resets the counter
     assert cb._consecutive_failures == 0
+
+
+class _NotFoundError(Exception):
+    """The downstream answered: what it was asked for is not there."""
+
+
+def _not_found_is_an_answer(exc: Exception) -> bool:
+    return not isinstance(exc, _NotFoundError)
+
+
+@pytest.mark.parametrize(
+    ("raised", "state"),
+    [
+        pytest.param(_NotFoundError(), CircuitState.CLOSED, id="classified-success-closes"),
+        pytest.param(ConnectionError(), CircuitState.OPEN, id="classified-failure-reopens"),
+        pytest.param(asyncio.CancelledError(), CircuitState.OPEN, id="cancel-always-fails"),
+        pytest.param(KeyboardInterrupt(), CircuitState.OPEN, id="interrupt-always-fails"),
+    ],
+)
+@pytest.mark.parametrize("use", ["probe", "with"])
+def test_is_failure_decides_what_a_half_open_call_records(raised, state, use):
+    cb = CircuitBreaker(
+        "classified", CircuitBreakerConfig(failure_threshold=1, reset_timeout=0.05, is_failure=_not_found_is_an_answer)
+    )
+    cb.record_failure()
+    time.sleep(0.06)
+    with pytest.raises(type(raised)):
+        if use == "probe":
+            with cb.probe() as acquired:
+                assert acquired
+                raise raised
+        else:
+            with cb:
+                raise raised
+    assert cb.state == state
+
+
+def test_a_classified_success_does_not_count_toward_the_threshold():
+    cb = CircuitBreaker("classified", CircuitBreakerConfig(failure_threshold=2, is_failure=_not_found_is_an_answer))
+    for _ in range(5):
+        with pytest.raises(_NotFoundError), cb:
+            raise _NotFoundError
+    assert cb.state == CircuitState.CLOSED

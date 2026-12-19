@@ -149,15 +149,17 @@ def test_a_full_queue_drops_debug_and_info_first_and_never_audit(add_writer):
     for number in range(4):
         logger.warning("warn {}", number)
     logger.bind(audit=True).info("audit kept")
+    logger.bind(audit=False).info("audit false kept")
     stream.release.set()
     logger.remove()
 
     written = stream.getvalue().splitlines()
-    assert written[: 1 + 8] == ["in flight", *(f"info {number}" for number in range(8))]
-    assert [line for line in written if line.startswith("warn")] == ["warn 0", "warn 1"]
+    assert written[: 1 + 7] == ["in flight", *(f"info {number}" for number in range(7))]
+    assert [line for line in written if line.startswith("warn")] == ["warn 0", "warn 1", "warn 2"]
     assert "audit kept" in written
-    assert dropped.counts == {(("level", "INFO"),): 2, (("level", "WARNING"),): 2}
-    assert written[-1] == 'dropped {"INFO": 2, "WARNING": 2}'
+    assert "audit false kept" in written
+    assert dropped.counts == {(("level", "INFO"),): 3, (("level", "WARN"),): 1}
+    assert written[-1] == 'dropped {"INFO": 3, "WARN": 1}'
 
 
 def test_a_failed_write_is_counted(add_writer):
@@ -267,6 +269,24 @@ def test_one_large_info_line_cannot_take_the_warning_headroom(add_writer):
     written = stream.getvalue().splitlines()
     assert "i" * 850 not in written
     assert "w" * 300 in written
+
+
+def test_only_an_empty_queue_takes_a_line_past_the_byte_bound(add_writer):
+    stream = _Stream(held=True)
+    add_writer(stream, WriterConfig(queue_max_bytes=100))
+    logger.info("in flight")
+    assert stream.writing.wait(5)
+
+    logger.info("i" * 300)
+    logger.warning("a" * 300)
+    logger.warning("b" * 300)
+    stream.release.set()
+    logger.remove()
+
+    written = stream.getvalue().splitlines()
+    assert "a" * 300 in written
+    assert "i" * 300 not in written
+    assert "b" * 300 not in written
 
 
 def _child_logs() -> None:

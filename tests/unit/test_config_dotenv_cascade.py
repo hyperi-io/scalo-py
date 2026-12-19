@@ -92,12 +92,12 @@ class TestImportLoadsNoDotenv:
 
         from scalo.config import get_config
 
-        config = get_config(load_dotenv=True, merge_existing=False)
+        config = get_config(load_dotenv=True, merge_existing=False, env_prefix="SCALO")
 
         # Bound first so a failure prints the value, not all of os.environ.
         loaded = os.environ.get("SCALO_GET_CONFIG_PROBE")
         assert loaded == "planted"
-        assert config.get("SCALO_GET_CONFIG_PROBE") == "planted"
+        assert config.get("GET_CONFIG_PROBE") == "planted"
 
     def test_get_config_honours_dotenv_cascade_flag(self, tmp_path, monkeypatch):
         fake_home = tmp_path / "home"
@@ -123,13 +123,13 @@ class TestImportLoadsNoDotenv:
             "from scalo.config import get_config, settings\n"
             "settings.get('ANY_KEY')\n"
             "get_config()\n"
-            "print(settings.get('SCALO_SETTINGS_PROBE'))\n"
+            "print(settings.get('SETTINGS_PROBE'))\n"
         )
 
         result = subprocess.run(
             [sys.executable, "-c", probe],
             cwd=tmp_path,
-            env=_fresh_interpreter_env(fake_home, {}),
+            env=_fresh_interpreter_env(fake_home, {"ENV_PREFIX": "SCALO"}),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -148,11 +148,11 @@ class TestConfigCascadeExampleLoadsDotenv:
     def test_dotenv_value_reaches_the_summary(self, tmp_path):
         work_dir = tmp_path / "config-cascade"
         shutil.copytree(_CONFIG_CASCADE_EXAMPLE, work_dir, ignore=shutil.ignore_patterns("tests", ".env"))
-        (work_dir / ".env").write_text("DATABASE__HOST=from-dotenv\n", encoding="utf-8")
+        (work_dir / ".env").write_text("MYAPP_DATABASE__HOST=from-dotenv\n", encoding="utf-8")
         fake_home = tmp_path / "home"
         fake_home.mkdir()
         env = _fresh_interpreter_env(fake_home, {})
-        env.pop("DATABASE__HOST", None)
+        env.pop("MYAPP_DATABASE__HOST", None)
 
         result = subprocess.run(
             [sys.executable, "main.py"],
@@ -412,11 +412,11 @@ class TestDotenvCascade:
 
         from scalo.config import get_config
 
-        config = get_config(merge_existing=False)
+        config = get_config(merge_existing=False, env_prefix="CWD")
 
         cwd_only = os.environ.get("CWD_ONLY")
         assert cwd_only == "from-dotenv"
-        assert config.get("CWD_SHARED") == "from-env"
+        assert config.get("SHARED") == "from-env"
 
     def test_load_dotenv_false_reads_nothing(self, tmp_path, monkeypatch):
         """load_dotenv=False skips ./.env."""

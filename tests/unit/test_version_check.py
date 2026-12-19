@@ -195,6 +195,20 @@ class TestPayloadShape:
         uuid_mod.UUID(payload["instance_id"])
         assert payload["instance_id"] == self._capture_payload()["instance_id"]
 
+    def test_tls_exception_field_wins_over_the_cascade(self):
+        from scalo.config import settings
+        from scalo.crypto import TlsException
+
+        # A malformed cascade value raises if it is read, so the POST only goes out when the field wins.
+        settings.set("version_check.tls.exception", "tls12")
+        try:
+            payload = self._capture_payload(
+                tls_exception=TlsException("releases", "public CA", signatures="public_pki")
+            )
+        finally:
+            settings.unset("VERSION_CHECK")
+        assert payload["current_version"] == "1.0.0"
+
     def test_send_instance_id_false_strips_the_id(self):
         payload = self._capture_payload(send_instance_id=False)
         assert set(payload) == {"product", "current_version", "os", "arch"}

@@ -32,6 +32,7 @@ from scalo.api import (
     View,
     decode_page_token,
     encode_page_token,
+    filter_by_search,
     install_problem_handlers,
     list_query,
     paginate,
@@ -210,7 +211,7 @@ def client() -> TestClient:
 
     @app.get("/searched")
     def list_searched(query: SearchedList) -> Page[Item]:
-        return paginate([item for item in items if query.search is None or query.search in item.name], query)
+        return paginate(filter_by_search(items, query), query)
 
     @app.get("/plain")
     def list_plain(query: ListParams, search: str | None = None) -> dict:
@@ -328,3 +329,30 @@ def test_sort_by_order(order_by, want):
     ]
 
     assert [row["name"] for row in sort_by_order(rows, order_by)] == want
+
+
+class TestFilterBySearch:
+    """filter_by_search matches the term against the list's declared search fields, ignoring case."""
+
+    ROWS = [
+        {"name": "Alpha", "owner": {"login": "kay"}, "size": 3},
+        {"name": "beta", "owner": {"login": "KAZ"}, "size": None},
+        {"name": "gamma", "owner": None, "size": 12},
+    ]
+
+    @pytest.mark.parametrize(
+        ("search", "fields", "names"),
+        [
+            pytest.param(None, ("name",), ["Alpha", "beta", "gamma"], id="no-term-keeps-all"),
+            pytest.param("", ("name",), ["Alpha", "beta", "gamma"], id="empty-term-keeps-all"),
+            pytest.param("ALP", ("name",), ["Alpha"], id="ignores-case"),
+            pytest.param("ka", ("owner.login",), ["Alpha", "beta"], id="dotted-field"),
+            pytest.param("12", ("size",), ["gamma"], id="non-text-value"),
+            pytest.param("a", ("name", "owner.login"), ["Alpha", "beta", "gamma"], id="any-field"),
+            pytest.param("kay", ("name",), [], id="undeclared-field-ignored"),
+            pytest.param("x", (), [], id="no-fields-matches-none"),
+        ],
+    )
+    def test_the_term_against_the_declared_fields(self, search, fields, names):
+        query = ListQuery(page_size=10, search=search, search_fields=fields)
+        assert [row["name"] for row in filter_by_search(self.ROWS, query)] == names

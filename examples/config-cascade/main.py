@@ -16,7 +16,7 @@ Run with: uv run python main.py
 import os
 from pathlib import Path
 
-from scalo.config import get_config, settings
+from scalo.config import adopt_config, get_config, settings
 from scalo.logger import info
 
 
@@ -65,14 +65,14 @@ def demonstrate_env_override() -> None:
     resolved = settings.get("database.host", "localhost")
     print(f"Resolved database.host: {resolved}")
 
-    # A double underscore nests the key: DATABASE__HOST is database.host.
-    env_value = os.environ.get("DATABASE__HOST")
+    # A double underscore nests the key: MYAPP_DATABASE__HOST is database.host.
+    env_value = os.environ.get("MYAPP_DATABASE__HOST")
     if env_value:
-        print(f"DATABASE__HOST env var: {env_value}")
+        print(f"MYAPP_DATABASE__HOST env var: {env_value}")
         print("(Environment variable takes precedence over config file)")
     else:
-        print("No DATABASE__HOST env var set")
-        print("Set it with: DATABASE__HOST=prod-db uv run python main.py")
+        print("No MYAPP_DATABASE__HOST env var set")
+        print("Set it with: MYAPP_DATABASE__HOST=prod-db uv run python main.py")
 
 
 def demonstrate_config_files() -> None:
@@ -104,8 +104,8 @@ def get_all_config() -> dict:
 
 def main() -> None:
     """Run the configuration demonstration."""
-    # Importing scalo reads no .env, so load that layer before reading settings.
-    get_config()
+    # Importing scalo reads no .env and no MYAPP_ env vars, so load both before reading settings.
+    adopt_config(get_config(env_prefix="MYAPP"))
     info("Config cascade example starting")
 
     print("=== scalo Configuration Cascade Demo ===\n")

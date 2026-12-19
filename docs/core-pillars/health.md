@@ -21,26 +21,30 @@ health.set_ready()
 
 ## Two probes, and startup on the first
 
+What each probe checks and answers:
+
 | Probe | Path | 200 when | 503 when | Purpose |
-|-------|------|----------|----------|---------|
+| --- | --- | --- | --- | --- |
 | Liveness | `/livez` | All registered liveness checks pass (or none registered) | A check returns false, raises or times out | K8s restarts the pod |
 | Readiness | `/readyz` | `set_ready()` called AND all readiness checks pass | Either gate fails | K8s removes pod from Service |
-| Startup | none -- probe `/livez` | -- | -- | K8s defers liveness until it passes |
+| Startup | none -- probe `/livez` | - | - | K8s defers liveness until it passes |
 
-A check is a sync function, an `async def`, or any callable that returns a coroutine (`lambda: client.ping_async()`, an object with an async `__call__`). The coroutine is awaited within the check's timeout, so its result counts, not the coroutine object. Each check gets a separate timeout, `per_check_timeout` on `register_ready_check` / `register_live_check`, else the manager's `default_check_timeout` of 2 seconds. The probe endpoints run every check concurrently, so one slow downstream doesn't fail the others.
+A check is a sync function, an `async def`, or any callable that returns a coroutine (`lambda: client.ping_async()`, an object with an async `__call__`). The coroutine is awaited within the check's timeout, and its return value decides pass or fail. Each check gets a separate timeout, `per_check_timeout` on `register_ready_check` / `register_live_check`, else the manager's `default_check_timeout` of 2 seconds. The probe endpoints run every check concurrently, so one slow downstream doesn't fail the others.
 
 Liveness defaults to "alive" when no checks are registered -- the process is running, that's enough. Readiness defaults to NOT ready until you explicitly call `set_ready()`. This matters for K8s rolling updates: the pod stays out of the load balancer until your init code finishes connecting to downstreams.
 
-The response body is the status alone, byte for byte what scalo-rs sends: compact JSON ending in one newline, pinned by `tests/fixtures/probe_bodies_parity.json`.
+The response body is the status alone, byte for byte what scalo-rs sends: compact JSON ending in one newline, pinned for `alive`, `ready`, `starting` and `not_ready` by `tests/fixtures/probe_bodies_parity.json`.
 
 ```json
 {"status":"ready"}
 ```
 
 | Probe | Statuses |
-|-------|----------|
+| --- | --- |
 | `/livez` | `alive` (200), `not_alive` (503) |
-| `/readyz` | `ready` (200), `starting` (503) before `set_started()` or `set_ready()`, `not_ready` (503) after |
+| `/readyz` | `ready` (200), `starting` or `not_ready` (503) |
+
+`/readyz` answers `starting` while neither `set_started()` nor `set_ready()` has run, and `not_ready` once either has but readiness does not hold.
 
 Which check failed is not in the body, because the port is unauthenticated and scalo-rs sends none. Checks that raise are treated as failing -- the manager catches every exception so one broken check never takes the probe with it.
 
@@ -51,7 +55,7 @@ WARNING Health check of readiness check postgres failed: OperationalError: conne
 INFO    Health check of readiness check postgres passes again
 ```
 
-The reason is what the check raised, `timed out after 2s`, or `returned False` for a falsy result. To say why, raise with the reason (`raise RuntimeError("schema not migrated")`). Credentials in the reason are masked before it is logged. The logger is `scalo.health.manager`.
+The reason is what the check raised, `timed out after <timeout>s`, or `returned <repr>` for a falsy result (such as `returned False` or `returned None`). To say why, raise with the reason (`raise RuntimeError("schema not migrated")`). Credentials in the reason are masked before it is logged. The logger is `scalo.health.manager`.
 
 ## Paths and the K8s probe spec
 
@@ -61,7 +65,7 @@ There is **no startup path**. Aim `startupProbe` at the liveness path -- Kuberne
 
 `/livez` answers 200 once the listener binds, which `ServiceApp` does before `run_service`, unless a liveness check fails. So the budget covers the start up to the bind, and the liveness period governs a slow `run_service`. To hold the startup probe until initialisation finishes, register a liveness check that returns false until then before `cli()` runs, for example through `self.health()` in the subclass's `__init__`.
 
-Probe the **observability port**, not the traffic port: exposing the application must not expose the operator surface. The scalo-service chart renders these probes from the contract's `health` block, with the startup budget from `startup_budget_seconds` (default 150):
+Probe the **observability port**. Exposing the application's traffic port must never expose the operator surface. The scalo-service chart renders these probes from the contract's `health` block, with the startup budget from `startup_budget_seconds` (default 150):
 
 ```yaml
 livenessProbe:
@@ -137,13 +141,15 @@ stateDiagram-v2
     state "Not ready" as NotReady
     [*] --> Starting
     Starting --> NotReady: set_started
+    Starting --> Ready: set_ready, checks pass
+    Starting --> NotReady: set_ready, check fails
     NotReady --> Ready: set_ready, checks pass
-    Ready --> NotReady: check fails
+    Ready --> NotReady: check fails or set_ready(False)
 ```
 
 *Figure 1. L4 Detail -- Readiness.* Up: [scalo docs](../README.md).
 
-`set_ready(False)` takes the manager back to not ready as well, the way a check failing does.
+`set_ready(False)` takes a started manager back to not ready, the way a check failing does. A manager that never ran `set_started()` goes back to starting.
 
 Liveness is independent of this -- the manager tracks it as a separate set of checks that K8s polls regardless of readiness state.
 
@@ -161,4 +167,4 @@ async def liveness_handler():
     return JSONResponse(resp, status_code=status)
 ```
 
-The async responses (`liveness_response_async()`, `readiness_response_async()`) and checks (`is_live_async()`, `is_ready_async()`) enforce each check's timeout. The sync ones (`liveness_response()`, `readiness_response()`, `startup_response()`, `is_live()`, `is_ready()`, `is_started()`) call each check in turn. A sync check gets no timeout, so a hung one blocks the caller, and an async check called on the sync path runs on a fresh event loop within its timeout.
+The async responses (`liveness_response_async()`, `readiness_response_async()`) and checks (`is_live_async()`, `is_ready_async()`) enforce each check's timeout. The sync check methods (`liveness_response()`, `readiness_response()`, `is_live()`, `is_ready()`) run checks in turn and stop at the first failure. `startup_response()` and `is_started()` only read the started flag. A sync check gets no timeout, so a hung one blocks the caller, and an async check called on the sync path runs on a fresh event loop within its timeout.

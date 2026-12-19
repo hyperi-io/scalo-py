@@ -46,7 +46,7 @@ import hashlib
 import os
 import tempfile
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable
@@ -223,6 +223,18 @@ class DirectoryConfigStore:
                     tables.add(self._path_to_table(self._directory, path))
         return sorted(tables)
 
+    @property
+    def directory(self) -> Path:
+        """The resolved directory the tables are read from."""
+        return self._directory
+
+    def refresh(self) -> None:
+        """Re-read every table now, without waiting for the next poll.
+
+        A table changed on disk notifies its watchers, and a table whose file is gone leaves the cache.
+        """
+        self._refresh_all()
+
     # -- Write ----------------------------------------------------------
 
     def set(
@@ -261,18 +273,7 @@ class DirectoryConfigStore:
             self._set_nested(data, key, copy.deepcopy(value))
             digest = self._write_yaml_locked(file_path, data)
 
-        with self._lock:
-            self._cache[table] = (data, digest)
-
-        # Git commit
-        if self._is_git:
-            commit_msg = message or f"config: set {table}.{key}"
-            self._git_commit(file_path, commit_msg, author)
-            if self._git_push:
-                self._git_push_remote()
-
-        # Notify watchers
-        self._notify_watchers(table, data)
+        self._after_write(table, file_path, (data, digest), message or f"config: set {table}.{key}", author)
 
     def delete(
         self,
@@ -310,18 +311,99 @@ class DirectoryConfigStore:
             self._delete_nested(data, key)
             digest = self._write_yaml_locked(file_path, data)
 
-        with self._lock:
-            self._cache[table] = (data, digest)
+        self._after_write(table, file_path, (data, digest), message or f"config: delete {table}.{key}", author)
 
-        # Git commit
+    def put_table(
+        self,
+        table: str,
+        data: Mapping[str, Any],
+        *,
+        message: str | None = None,
+        author: str | None = None,
+    ) -> None:
+        """Replace a table's whole document, creating the table if it is new.
+
+        Args:
+            table: Table name.
+            data: The table's new document.
+            message: Git commit message.
+            author: Git author string.
+
+        Raises:
+            PermissionError: If store is not writable.
+            TypeError: ``data`` is not a mapping.
+        """
+        if not self._writable:
+            raise PermissionError("DirectoryConfigStore is read-only")
+        if not isinstance(data, Mapping):
+            raise TypeError(f"put_table needs a mapping, got {type(data).__name__}")
+
+        table = self._validate_table_name(table)
+        file_path = self._table_path(table)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        document = copy.deepcopy(dict(data))
+        with self._write_lock(file_path):
+            digest = self._write_yaml_locked(file_path, document)
+
+        self._after_write(table, file_path, (document, digest), message or f"config: put {table}", author)
+
+    def delete_table(
+        self,
+        table: str,
+        *,
+        message: str | None = None,
+        author: str | None = None,
+    ) -> bool:
+        """Delete a table's file. Its watchers get an empty mapping.
+
+        Args:
+            table: Table name.
+            message: Git commit message.
+            author: Git author string.
+
+        Returns:
+            True when the table existed, False when there was nothing to delete.
+
+        Raises:
+            PermissionError: If store is not writable.
+        """
+        if not self._writable:
+            raise PermissionError("DirectoryConfigStore is read-only")
+
+        table = self._validate_table_name(table)
+        file_path = self._table_path(table)
+        if not file_path.parent.is_dir():
+            return False
+        with self._write_lock(file_path):
+            try:
+                file_path.unlink()
+            except FileNotFoundError:
+                return False
+            dir_fd = os.open(str(file_path.parent), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+
+        self._after_write(table, file_path, None, message or f"config: delete table {table}", author)
+        return True
+
+    def _after_write(
+        self, table: str, file_path: Path, entry: tuple[dict, bytes] | None, message: str, author: str | None
+    ) -> None:
+        """Cache the written table (None drops it), commit it where the store is a git repo, and notify watchers."""
+        with self._lock:
+            if entry is None:
+                self._cache.pop(table, None)
+            else:
+                self._cache[table] = entry
+
         if self._is_git:
-            commit_msg = message or f"config: delete {table}.{key}"
-            self._git_commit(file_path, commit_msg, author)
+            self._git_commit(file_path, message, author)
             if self._git_push:
                 self._git_push_remote()
 
-        # Notify watchers
-        self._notify_watchers(table, data)
+        self._notify_watchers(table, {} if entry is None else entry[0])
 
     # -- Git ------------------------------------------------------------
 
@@ -434,6 +516,15 @@ class DirectoryConfigStore:
         yaml_files = []
         for pattern in ("**/*.yaml", "**/*.yml"):
             yaml_files.extend(p for p in self._directory.glob(pattern) if p.is_file())
+
+        on_disk = {self._path_to_table(self._directory, path) for path in yaml_files}
+        with self._lock:
+            # A table written since the glob has its file now, so it stays.
+            gone = [t for t in self._cache if t not in on_disk and not self._table_path(t).exists()]
+            for table in gone:
+                del self._cache[table]
+        for table in gone:
+            self._notify_watchers(table, {})
 
         for path in yaml_files:
             table = self._path_to_table(self._directory, path)

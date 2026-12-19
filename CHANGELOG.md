@@ -3,6 +3,63 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.38](https://github.com/hyperi-io/scalo-py/compare/v2.32.37...v2.32.38) (2026-12-19)
+
+### Bug Fixes
+
+* **api:** add a task runner, merge_patch and secret minting ([c416ed3](https://github.com/hyperi-io/scalo-py/commit/c416ed32d21ca586151ffc45212c1eca499e54af)), closes [#300](https://github.com/hyperi-io/scalo-py/issues/300) [#301](https://github.com/hyperi-io/scalo-py/issues/301)
+
+## [2.32.37](https://github.com/hyperi-io/scalo-py/compare/v2.32.36...v2.32.37) (2026-12-19)
+
+### Bug Fixes
+
+* **api:** add HTTP helpers from dfe-engine ([58c0ce3](https://github.com/hyperi-io/scalo-py/commit/58c0ce3caac55a2ec5bdf344ea4fadda4a239a24)), closes [#297](https://github.com/hyperi-io/scalo-py/issues/297) [#298](https://github.com/hyperi-io/scalo-py/issues/298)
+
+## [2.32.36](https://github.com/hyperi-io/scalo-py/compare/v2.32.35...v2.32.36) (2026-12-19)
+
+### Bug Fixes
+
+* add typed config, empty env values and a breaker classifier ([632c575](https://github.com/hyperi-io/scalo-py/commit/632c5754b4ca2a6804234de8be3752305161f388))
+
+## [2.32.35](https://github.com/hyperi-io/scalo-py/compare/v2.32.34...v2.32.35) (2026-12-19)
+
+### Bug Fixes
+
+* add whole-table store writes, Backoff and a null metrics manager ([34e5849](https://github.com/hyperi-io/scalo-py/commit/34e5849fc03044b62ebcaca0f7c1fc276d0a6787))
+
+## [2.32.34](https://github.com/hyperi-io/scalo-py/compare/v2.32.33...v2.32.34) (2026-12-19)
+
+### Bug Fixes
+
+* bound YAML alias replay and fix dfe-engine gaps ([ae1430b](https://github.com/hyperi-io/scalo-py/commit/ae1430be2fda6ed0dd205a42476dca706dff23c0))
+
+## [2.32.33](https://github.com/hyperi-io/scalo-py/compare/v2.32.32...v2.32.33) (2026-12-18)
+
+### Bug Fixes
+
+* **deployment:** copy readme and licence files into the builder stage ([7d23e5e](https://github.com/hyperi-io/scalo-py/commit/7d23e5ec4bf3523516adf27a16d18dc4a94560b0))
+
+## [2.32.32](https://github.com/hyperi-io/scalo-py/compare/v2.32.31...v2.32.32) (2026-12-18)
+
+### Bug Fixes
+
+* clamp the pressure snapshot and accept a missing secrets config ([b7cb44d](https://github.com/hyperi-io/scalo-py/commit/b7cb44de8418a81c70e83d15b2a84da474eb58f6))
+* **config:** hold the no-prefix warning until logging is set up ([af6d9c1](https://github.com/hyperi-io/scalo-py/commit/af6d9c1c940bdbf1243f58ee0b03812cc0faf11a))
+* **deployment:** point AppProjectContract's docstring at artefacts.md ([6c099e5](https://github.com/hyperi-io/scalo-py/commit/6c099e5c4d402c9da76247dc72abd6bde46f2460))
+
+## [2.32.31](https://github.com/hyperi-io/scalo-py/compare/v2.32.30...v2.32.31) (2026-12-18)
+
+### Bug Fixes
+
+* **logger:** record the caller's location in scalo.logger.info ([5c9a48d](https://github.com/hyperi-io/scalo-py/commit/5c9a48dfa363589bfa8bb0ecf4b40cafa30b2e00))
+
+## [2.32.30](https://github.com/hyperi-io/scalo-py/compare/v2.32.29...v2.32.30) (2026-12-18)
+
+### Bug Fixes
+
+* **config:** match scalo-rs on env vars and log queue drops ([ecd9d67](https://github.com/hyperi-io/scalo-py/commit/ecd9d67e88f7dc76f0749bee1a4979f773f56276))
+* move CEL transpiling and rules field reads onto grippo ([ad3aac3](https://github.com/hyperi-io/scalo-py/commit/ad3aac363f97531d2a10713c09dd53bfbd2cc3a3))
+
 ## [2.32.29](https://github.com/hyperi-io/scalo-py/compare/v2.32.28...v2.32.29) (2026-12-17)
 
 ### Bug Fixes
