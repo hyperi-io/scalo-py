@@ -50,12 +50,16 @@ An exception widens `cnsa2` or `public-web` for one connection or listener. It a
 | `groups` | key-exchange groups | `x25519`, `secp256r1` |
 | `signatures` | signature schemes, or the preset `public_pki` | `public_pki`, `rsa_pss_rsae_sha256` |
 
-`name` is letters, digits, `.`, `_` and `-`, at most 63, and not `none`, `cnsa2`, `cnsa2-strict` or `public-web` in any case.
+`name` is letters, digits, `.`, `_` and `-`, at most 63, and not `none`, `cnsa2`, `cnsa2-strict`, `public-web` or `public-rest` in any case. An exception spelt out under `public-rest` loads only when its name, reason and axes match the built-in's.
 
 A name matches the IANA name, the OpenSSL name or the code point (`0x1301`, or an int), with case ignored and `-` matching `_`. An axis takes one name, a comma-separated list or a list. The names accepted are the ones this build's `ssl` module and OpenSSL take, mapped to IANA names by code point through IANA's registries in `src/scalo/crypto/data/`.
 
 - `versions: tls12` adds TLS 1.2 and `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` and `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, unless `ciphers` names a TLS 1.2 suite of its own.
 - `signatures: public_pki` adds ECDSA on P-256 and P-521, RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384 or SHA-512, in scalo-rs's order: what a public CA chain is signed with. It leaves out the `rsa_pss_pss_*` schemes scalo-rs's verifier lacks.
+
+### Built-in exceptions
+
+`public-rest` is written as its name alone, `exception: public-rest`, with no `name` or `reason`. It adds `groups: x25519` and `signatures: public_pki` to `cnsa2`, for a client calling a public REST API that takes X25519 on a public CA chain. The name matches with its case, so `public_rest`, `Public-Rest`, an empty string or a list raises `TlsExceptionError`. It raises on `public-web` too, which already has `x25519`, and on `cnsa2-strict`. On Kafka it appends `x25519` to `ssl.curves.list` and the 8 `public_pki` schemes to `ssl.sigalgs.list`. `TlsException.built_in("public-rest")` builds it in code, and `to_config()` writes it back as `public-rest`.
 
 ## Published configurations
 
@@ -77,7 +81,7 @@ OpenSSL lacks the other three ECDHE-PSK suites, so `iana-recommended` drops them
 
 There is no group preset. `TlsExceptionError` (a `ValueError`) names the offending value when validation fails: an unknown name or one the profile has, an unknown `extends` entry or one that adds nothing, an exception that widens nothing, a missing name or reason, a TLS 1.2 suite without TLS 1.2 or the reverse, or any exception on `cnsa2-strict`.
 
-`TlsException(name, reason, *, extends=(), versions=(), ciphers=(), groups=(), signatures=())` builds one in code, and `exception_from_config(mapping)` reads a config's `exception` mapping through the same constructor. `ssl_context` and `server_ssl_context` take `exception=` and `connection=`, which names the connection in the log line. `HttpClient` and `AsyncHttpClient` take `tls_exception=`, and `from_cascade()` reads `http_client.tls.exception`. The version check reads `version_check.tls.exception`, and Kafka its `tls.exception` ([transport/kafka-security.md](../transport/kafka-security.md#tls)).
+`TlsException(name, reason, *, extends=(), versions=(), ciphers=(), groups=(), signatures=())` builds one in code, and `exception_from_config(value)` reads a config's `exception` value, a built-in's name or a mapping, through the same constructor. `ssl_context` and `server_ssl_context` take `exception=` and `connection=`, which names the connection in the log line. `HttpClient` and `AsyncHttpClient` take `tls_exception=`, and `from_cascade()` reads `http_client.tls.exception`. The version check reads `version_check.tls.exception`, and Kafka its `tls.exception` ([transport/kafka-security.md](../transport/kafka-security.md#tls)).
 
 ```yaml
 version_check:

@@ -21,6 +21,18 @@ PRESETS = PARITY["exception"]["presets"]
 CATALOGUE_CASES = PARITY["catalogue"]["cases"]
 VERSIONS, CIPHERS, GROUPS, SIGNATURES = ExceptionAxis
 
+# scalo-rs's built-in exceptions, as its parity fixture defines them under `exception.named`
+SCALO_RS_NAMED = [
+    {
+        "name": "public-rest",
+        "reason": "a public REST API's CA chain and its x25519 key exchange are outside cnsa2, so this widens cnsa2 "
+        "with the public_pki signatures and the x25519 group",
+        "axes": {"versions": [], "ciphers": [], "groups": ["x25519"], "signatures": ["public_pki"]},
+    }
+]
+NAMED = PARITY["exception"].get("named", SCALO_RS_NAMED)
+PUBLIC_REST_REASON = next(row["reason"] for row in NAMED if row["name"] == "public-rest")
+
 
 @pytest.mark.parametrize(
     ("registry", "code", "name"),
@@ -41,7 +53,39 @@ def test_the_iana_tables_name_each_code_point(registry, code, name):
 def test_the_fixture_axes_are_the_exception_axes():
     assert PARITY["exception"]["axes"] == [axis.value for axis in ExceptionAxis]
     assert PARITY["exception"]["name_max"] == tls_exception.NAME_MAX
-    assert PARITY["exception"]["name_reserved_any_case"] == list(tls_exception.RESERVED_NAMES)
+    reserved = PARITY["exception"]["name_reserved_any_case"]
+    if "named" not in PARITY["exception"]:
+        reserved = [*reserved, *(row["name"] for row in NAMED)]
+    assert reserved == list(tls_exception.RESERVED_NAMES)
+
+
+@pytest.mark.parametrize("row", NAMED, ids=[row["name"] for row in NAMED])
+def test_each_built_in_exception_is_scalo_rs_definition(row):
+    """A built-in reads by its bare name and writes back as it."""
+    built_in = TlsException.built_in(row["name"])
+    assert (built_in.name, built_in.reason, built_in.extends) == (row["name"], row["reason"], ())
+    assert {axis.value: list(built_in.names(axis)) for axis in ExceptionAxis} == row["axes"]
+    assert built_in.to_config() == row["name"]
+    assert exception_from_config(row["name"]) == built_in
+    assert exception_from_config(built_in.to_config()) == built_in
+
+
+@pytest.mark.parametrize(
+    "exception",
+    [
+        TlsException("billing", "public CA", signatures="public_pki"),
+        TlsException("s3", "r", extends="mozilla-intermediate", groups=["x25519", 23]),
+    ],
+    ids=["axes", "extends"],
+)
+def test_an_exception_spelt_out_writes_back_as_its_keys(exception):
+    written = exception.to_config()
+    assert isinstance(written, dict)
+    assert exception_from_config(written) == exception
+
+
+def test_the_built_in_exceptions_are_scalo_rs_ones():
+    assert list(tls_exception._BUILT_IN) == [row["name"] for row in NAMED]
 
 
 def test_the_catalogue_holds_the_fixture_entries_in_order():
@@ -91,6 +135,41 @@ DECLARE_CASES = [
     ("a profile name in caps", "CNSA2", "r", {"groups": "x25519"}, "`CNSA2` is reserved: it names a TLS profile"),
     ("the strict profile", "Cnsa2-Strict", "r", {"groups": "x25519"}, "`Cnsa2-Strict` is reserved"),
     ("a profile name inside", "public-web-legacy", "r", {"groups": "x25519"}, None),
+    (
+        "a built-in's name in caps",
+        "Public-Rest",
+        "r",
+        {"groups": "x25519"},
+        "`Public-Rest` is reserved: it names a built-in",
+    ),
+    (
+        "a built-in spelt out",
+        "public-rest",
+        PUBLIC_REST_REASON,
+        {"groups": "x25519", "signatures": "public_pki"},
+        None,
+    ),
+    (
+        "a built-in's name with other axes",
+        "public-rest",
+        PUBLIC_REST_REASON,
+        {"groups": "secp256r1"},
+        "TLS exception name `public-rest` is reserved",
+    ),
+    (
+        "a built-in's name with another reason",
+        "public-rest",
+        "mine",
+        {"groups": "x25519", "signatures": "public_pki"},
+        "TLS exception name `public-rest` is reserved",
+    ),
+    (
+        "a built-in's name with extends",
+        "public-rest",
+        PUBLIC_REST_REASON,
+        {"groups": "x25519", "signatures": "public_pki", "extends": "mozilla-modern"},
+        "TLS exception name `public-rest` is reserved",
+    ),
     ("no reason", "a", " ", {"groups": "x25519"}, "`reason` is required: say why this peer can't do profile cnsa2"),
     ("no axis", "a", "r", {}, "TLS exception `a` widens nothing: set extends, versions, ciphers, groups or signatures"),
     ("extends alone", "a", "r", {"extends": "mozilla-intermediate, iana-recommended"}, None),
@@ -132,7 +211,25 @@ def test_an_axis_takes_a_comma_list_a_list_or_a_code_point(value, names):
             TlsException("billing", "public CA", signatures="public_pki"),
         ),
         ({"Name": "a", "Reason": "r", "Groups": [29]}, TlsException("a", "r", groups=29)),
-        ("tls12", "TLS exception: `exception` is not a mapping"),
+        ("public-rest", TlsException("public-rest", PUBLIC_REST_REASON, groups="x25519", signatures="public_pki")),
+        (
+            {"name": "public-rest", "reason": PUBLIC_REST_REASON, "groups": ["x25519"], "signatures": "public_pki"},
+            TlsException("public-rest", PUBLIC_REST_REASON, groups="x25519", signatures="public_pki"),
+        ),
+        ("tls12", "TLS exception `tls12` is not a built-in one: name `public-rest`, or spell the exception"),
+        ("public_rest", "TLS exception `public_rest` is not a built-in one"),
+        ("Public-Rest", "TLS exception `Public-Rest` is not a built-in one"),
+        ("cnsa2", "TLS exception `cnsa2` is not a built-in one"),
+        ("", "TLS exception `` is not a built-in one"),
+        (["public-rest"], "TLS exception: `exception` is neither a built-in exception's name nor a mapping"),
+        (
+            {"name": "public-rest", "reason": "mine", "groups": "x25519", "signatures": "public_pki"},
+            "TLS exception name `public-rest` is reserved",
+        ),
+        (
+            {"name": "public-rest", "reason": PUBLIC_REST_REASON, "groups": "secp256r1"},
+            "TLS exception name `public-rest` is reserved",
+        ),
         ({"name": "a", "reason": "r", "curves": "x25519"}, "unknown field `curves`"),
         ({"name": "a", "groups": "x25519"}, "`reason` is required"),
         (
@@ -141,7 +238,25 @@ def test_an_axis_takes_a_comma_list_a_list_or_a_code_point(value, names):
         ),
         (TlsException("a", "r", groups=29), TlsException("a", "r", groups=29)),
     ],
-    ids=["none", "mapping", "any case", "not a mapping", "unknown field", "no reason", "extends", "instance"],
+    ids=[
+        "none",
+        "mapping",
+        "any case",
+        "a built-in by name",
+        "a built-in spelt out",
+        "not a built-in",
+        "a built-in with an underscore",
+        "a built-in in caps",
+        "a profile name",
+        "an empty name",
+        "a list",
+        "a built-in with another reason",
+        "a built-in with other axes",
+        "unknown field",
+        "no reason",
+        "extends",
+        "instance",
+    ],
 )
 def test_exception_from_config(raw, expected):
     if isinstance(expected, str):
@@ -338,6 +453,32 @@ def test_an_exception_resolves_against_public_web(axes, expected):
     widening = tls_exception.widen(CryptoProfile.PUBLIC_WEB, exception)
     for axis in ExceptionAxis:
         assert widening.labels(axis) == expected.get(axis, ()), axis
+
+
+# the profile, what public-rest adds to it or the error raised
+PUBLIC_REST_CASES = [
+    (CryptoProfile.CNSA2, {GROUPS: ("x25519",), SIGNATURES: PUBLIC_PKI}),
+    (
+        CryptoProfile.PUBLIC_WEB,
+        "TLS exception `public-rest` groups: `x25519` is already in profile public-web, and an exception only adds",
+    ),
+    (CryptoProfile.CNSA2_STRICT, "TLS exception `public-rest`: profile cnsa2-strict takes no exception"),
+]
+
+
+@pytest.mark.parametrize(("profile", "expected"), PUBLIC_REST_CASES, ids=[c[0].value for c in PUBLIC_REST_CASES])
+def test_public_rest_resolves_against_each_profile(profile, expected):
+    """It adds x25519 and the public_pki schemes to cnsa2, and fails where the profile has one or takes none."""
+    public_rest = exception_from_config("public-rest")
+    assert public_rest is not None
+    if isinstance(expected, str):
+        with pytest.raises(TlsExceptionError, match=expected.replace("`", ".")):
+            tls_exception.widen(profile, public_rest)
+        return
+    widening = tls_exception.widen(profile, public_rest)
+    for axis in ExceptionAxis:
+        assert widening.labels(axis) == expected.get(axis, ()), axis
+    assert widening.openssl() == tls_exception.OpenSslAdditions(groups=("x25519",), sigalgs=PUBLIC_PKI)
 
 
 def test_cnsa2_strict_takes_no_exception():
