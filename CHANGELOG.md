@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.42](https://github.com/hyperi-io/scalo-py/compare/v2.32.41...v2.32.42) (2026-12-19)
+
+### Bug Fixes
+
+* **deployment:** blank a secret's default in the config schema ([1b6f5ca](https://github.com/hyperi-io/scalo-py/commit/1b6f5caaa5daa210666c922a0d4a03716f96f59b))
+
 ## [2.32.41](https://github.com/hyperi-io/scalo-py/compare/v2.32.40...v2.32.41) (2026-12-19)
 
 ### Bug Fixes
