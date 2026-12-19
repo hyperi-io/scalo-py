@@ -231,7 +231,7 @@ class TestFactoryEmitsMetrics:
     def test_a_failed_scrub_is_counted_and_raised(self, backend, metrics):
         s = build_scrubber(metrics=metrics)
         with pytest.raises(TypeError):
-            s.scrub(b"payload")  # ty: ignore[invalid-argument-type]
+            s.scrub(123)  # ty: ignore[invalid-argument-type]
         errors = self._events_by_name(backend)["log_scrub_errors_total"]
         assert [ev[2] for ev in errors] == [{"layer": "all", "error_type": "TypeError"}]
 

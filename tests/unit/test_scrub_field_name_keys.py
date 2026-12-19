@@ -47,12 +47,17 @@ SIX_LINES = [
     pytest.param(
         f"aws_secret_access_key = {TOKEN}", TOKEN, f"aws_secret_access_key = {MASK_VALUE}", id="aws-credentials-ini"
     ),
+    pytest.param("Your otp: 482913", "482913", f"Your otp: {MASK_VALUE}", id="otp-after-word"),
+    pytest.param("Card pin: 4821", "4821", f"Card pin: {MASK_VALUE}", id="pin-after-word"),
 ]
 
 UNTOUCHED = [
     pytest.param(DEPRECATION_LINE, id="hyperi-ci-deprecation"),
     pytest.param("if token == expected_token:", id="comparison"),
     pytest.param("the password policy requires 12 characters", id="prose"),
+    pytest.param("Did not pass: quality", id="prose-pass-after-word"),
+    pytest.param("Tests pass: 12", id="prose-pass-count"),
+    pytest.param("Basic auth: enabled", id="prose-auth-after-word"),
     pytest.param("partition_key=order_id&retries=3", id="unqualified-key"),
 ]
 

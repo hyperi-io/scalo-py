@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.43 -- scalo needs grippo 0.5.5, which leaves log prose unmasked (BEHAVIOUR CHANGE)
+
+scalo needs `grippo>=0.5.5,<0.6`. A field name such as `pass`, `auth` or `token` after an English word no longer masks the value, so `Tests pass: 12` and `Did not pass: quality` log as written. `otp` and `pin` still mask after any word.
+
+**Consumer adjustment** -- none, unless a test expects `pass: <n>` masked in a log line.
+
 ## 2.32.42 -- A secret's schema default is "" (BEHAVIOUR CHANGE)
 
 `config_schema_json` writes `""` for a secret's `default`, on its own subschema and inside every ancestor's `default` object, as scalo-rs does. 2.32.41 wrote pydantic's mask `**********` for a `SecretStr`, and the value itself for a field marked with `x-scalo-secret`. A list of secrets becomes a list of `""`, a `null` default stays `null`, and `description` is left as written.
