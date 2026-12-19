@@ -198,3 +198,69 @@ class TestSpec:
         declare_problem_responses(spec)
 
         assert spec["paths"]["/items"]["post"]["responses"]["default"] == {"description": "mine"}
+
+
+class TestHandlerOptions:
+    """envelopes=, deduplicated validation errors, and the route template an unhandled error logs."""
+
+    @staticmethod
+    def _scim(problem, headers):
+        from starlette.responses import JSONResponse
+
+        body = {"schemas": ["urn:ietf:params:scim:api:messages:2.0:Error"], "status": str(problem.status)}
+        return JSONResponse(body, status_code=problem.status, headers=headers, media_type="application/scim+json")
+
+    @pytest.fixture
+    def app(self) -> FastAPI:
+        from fastapi import APIRouter, Depends
+
+        app = FastAPI()
+        install_problem_handlers(
+            app, envelopes={"/scim/v2": self._scim, "/scim": lambda _p, _h: pytest.fail("shorter prefix")}
+        )
+        router = APIRouter(prefix="/tenants/{tenant}")
+
+        @app.get("/scim/v2/Users/{user}")
+        def scim_user(user: str) -> dict:
+            raise ProblemError(404, "No such user", headers={"X-Trace": "t"})
+
+        def body_dependency(body: Body) -> Body:
+            return body
+
+        @app.post("/twice")
+        def twice(body: Body, _also: Body = Depends(body_dependency)) -> dict:
+            return {}
+
+        @router.get("/boom")
+        def boom(tenant: str) -> dict:
+            raise RuntimeError("secret internals")
+
+        app.include_router(router, prefix="/api")
+        return app
+
+    def test_the_longest_envelope_prefix_renders_the_error(self, app):
+        response = TestClient(app).get("/scim/v2/Users/alice")
+        assert (response.status_code, response.headers["content-type"]) == (404, "application/scim+json")
+        assert response.json()["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:Error"]
+        assert response.headers["x-trace"] == "t"
+
+    def test_a_path_outside_every_prefix_gets_problem_json(self, app):
+        response = TestClient(app).post("/twice", json={"name": "x"})
+        assert response.headers["content-type"] == PROBLEM_MEDIA_TYPE
+
+    def test_a_body_declared_twice_reports_each_error_once(self, app):
+        errors = TestClient(app).post("/twice", json={"name": 1}).json()["errors"]
+        assert sorted(error["field"] for error in errors) == ["name", "size"]
+
+    def test_an_unhandled_error_logs_the_full_route_template(self, app):
+        from loguru import logger
+
+        records: list = []
+        sink = logger.add(lambda message: records.append(message.record), level="ERROR")
+        try:
+            TestClient(app, raise_server_exceptions=False).get("/api/tenants/acme/boom")
+        finally:
+            logger.remove(sink)
+        (record,) = [r for r in records if r["message"] == "Unhandled exception"]
+        assert record["extra"]["route"] == "/api/tenants/{tenant}/boom"
+        assert "acme" not in str(record["extra"])

@@ -267,6 +267,8 @@ Each raised condition and the answer it gets:
 - Request validation -- 422 `validation_error`, one `FieldError` per field (AIP-193): `field`, `location`, `detail`, `code`, and `pointer` for a body field
 - Anything else -- 500, logged with the route template, never echoing the exception's message. `catch_unhandled=False` leaves it to the server
 
+A validation error FastAPI reports once per declaration of the same body is listed once. `envelopes={"/scim/v2": render}` renders every error under a path prefix with `render(problem, headers)`, for clients that expect another format, and the longest matching prefix wins.
+
 `install` registers handlers for `ProblemError`, `StarletteHTTPException`, `RequestValidationError` and, unless `catch_unhandled=False`, `Exception`. FastAPI keeps the last handler registered per exception, so these replace any the app registered earlier. Pass `problem_handlers=False` to skip both the handlers and `declare_problem_responses`.
 
 `declare_problem_responses(spec)` makes the spec say the same: it adds the `Problem` schema, with `code` and `errors` typed, and points every 4xx and 5xx response a route declares at it as `application/problem+json`, FastAPI's 422 included. It adds a `default` problem response where an operation has none, and drops FastAPI's validation-error schemas once nothing references them. `install` does both, so client generators can type the errors.
