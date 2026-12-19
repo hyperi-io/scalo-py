@@ -784,6 +784,7 @@ def _cascade(
     built._setup()
     # On the wrapped Settings, which adopt_config hands to the module-level settings.
     object.__setattr__(built._wrapped, "_scalo_file_layer", files)
+    object.__setattr__(built._wrapped, "_scalo_env_layer", env)
     return built
 
 
@@ -796,6 +797,18 @@ def config_files(config: Any = None) -> list[str]:
     wrapped = getattr(settings if config is None else config, "_wrapped", None)
     layer = getattr(wrapped, "_scalo_file_layer", None)
     return layer.existing() if isinstance(layer, FileLayer) else []
+
+
+def env_reads_empty(name: str, config: Any = None) -> bool:
+    """Return True when the env var ``name`` set to the empty string holds a value.
+
+    The rule is ``config``'s ``env_empty_as_unset`` and ``env_empty_as_set``, and
+    ``config`` defaults to the module-level ``settings``, which ``ServiceApp`` adopts.
+    Flat env lookups outside the cascade, such as the Kafka ones, read it too.
+    """
+    wrapped = getattr(settings if config is None else config, "_wrapped", None)
+    layer = getattr(wrapped, "_scalo_env_layer", None)
+    return (layer if isinstance(layer, EnvLayer) else EnvLayer()).reads_empty(name)
 
 
 # No env var reaches it until ENV_PREFIX names a prefix, then <PREFIX>_<KEY> does.

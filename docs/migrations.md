@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.41 -- An empty flat Kafka env var is unset (BEHAVIOUR CHANGE)
+
+`config_from_env()` skips a `KAFKA_*` var set to the empty string, as the cascade and scalo-rs do, where 2.32.40 set the librdkafka key to `""`. `KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM=""` no longer turns hostname verification off.
+
+**Consumer adjustment** -- a var whose empty value is meant goes in `env_empty_as_set` of the config the app adopts.
+
 ## 2.32.40 -- run_blocking waits for its thread on any cancel (BEHAVIOUR CHANGE)
 
 `run_blocking` with the default `abandon_on_cancel=False` waits for its worker thread when the task is cancelled, then re-raises the cancel. A native `task.cancel()`, `asyncio.timeout` or `wait_for` now waits as an anyio cancel always did, where 2.32.39 returned at once and left the thread running. A `Bulkhead` keeps its permit until the thread ends. Health checks and the Kafka consumer's close pass `abandon_on_cancel=True`, so their deadlines still hold.
