@@ -53,7 +53,7 @@ Providers:
 
 from typing import TYPE_CHECKING, Any
 
-from scalo.secrets.resolver import resolve, resolve_optional, resolve_optional_sync, resolve_sync
+from scalo.secrets.resolver import CREDENTIAL_SCHEMES, resolve, resolve_optional, resolve_optional_sync, resolve_sync
 
 from . import providers
 
@@ -161,6 +161,7 @@ __all__ = [
     "AZURE_ASYNC_AVAILABLE",
     "AZURE_AVAILABLE",
     "BOTO3_AVAILABLE",
+    "CREDENTIAL_SCHEMES",
     "FORCED_DELETE_WAITS",
     "GCP_AVAILABLE",
     # Availability flags

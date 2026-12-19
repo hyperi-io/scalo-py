@@ -38,13 +38,19 @@ from scalo.ddl.engine import (
     EngineSpec,
     ResolvedEngine,
     Topology,
+    cluster_name,
     parse_engine,
 )
+from scalo.ddl.platform import ReplicationNotConfiguredError, is_cloud, require_replication
 
 __all__ = [
     "EngineResolver",
     "EngineSpec",
+    "ReplicationNotConfiguredError",
     "ResolvedEngine",
     "Topology",
+    "cluster_name",
+    "is_cloud",
     "parse_engine",
+    "require_replication",
 ]

@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.39 -- ReconnectingResilience spreads its retry waits (BEHAVIOUR CHANGE)
+
+Each wait between retries is spread by +/-20%, where 2.32.38 waited exactly `wait_initial` and its multiples. A budget fits a different number of attempts from one outage to the next.
+
+**Consumer adjustment** -- none, unless a test counts the attempts a fixed budget makes.
+
 ## 2.32.35 -- A table deleted on disk leaves the DirectoryConfigStore cache (BEHAVIOUR CHANGE)
 
 A refresh drops a table whose file is gone, so `get()` returns the default for it, where 2.32.34 kept serving the last copy. The table's `on_change` callbacks get an empty dict.

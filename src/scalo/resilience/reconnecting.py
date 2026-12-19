@@ -25,6 +25,7 @@ from enum import StrEnum
 from threading import Lock
 from typing import TypeVar
 
+from scalo.backoff import jitter
 from scalo.logger import logger
 
 T = TypeVar("T")
@@ -173,7 +174,8 @@ class ReconnectingResilience:
 
         while self._now() < deadline:
             remaining = deadline - self._now()
-            self._sleep(min(wait, max(0.0, remaining)))
+            # Spread so a fleet that lost the dependency together doesn't retry in step.
+            self._sleep(min(jitter(wait), max(0.0, remaining)))
             attempts += 1
             try:
                 if is_conn:

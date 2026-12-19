@@ -40,6 +40,7 @@ The variant and its parameters always survive:
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from scalo.logger import logger
 
@@ -48,6 +49,7 @@ __all__ = [
     "EngineSpec",
     "ResolvedEngine",
     "Topology",
+    "cluster_name",
     "parse_engine",
 ]
 
@@ -127,6 +129,26 @@ def _engine_clause(spec: EngineSpec, topology: Topology) -> str:
     if spec.params:
         return f"Replicated{spec.variant}({spec.params})"
     return f"Replicated{spec.variant}"
+
+
+def cluster_name(client: Any) -> str | None:
+    """Return the cluster DDL fans out over: the ``cluster`` macro, else the first multi-host cluster.
+
+    Args:
+        client: A ``clickhouse_connect`` client, or anything with its ``query(sql).result_rows``.
+
+    Returns:
+        The cluster name, or None on a server with no multi-host cluster.
+    """
+    macro = client.query("SELECT substitution FROM system.macros WHERE macro = 'cluster'").result_rows
+    if macro and macro[0][0]:
+        return str(macro[0][0])
+    # A Replicated database named like a cluster lists each replica again, so count replicas, not rows.
+    rows = client.query(
+        "SELECT cluster FROM system.clusters GROUP BY cluster "
+        "HAVING uniqExact((shard_num, replica_num)) > 1 ORDER BY cluster LIMIT 1"
+    ).result_rows
+    return str(rows[0][0]) if rows else None
 
 
 class EngineResolver:
@@ -231,15 +253,7 @@ class EngineResolver:
     def _cluster_name(self, database: str) -> str | None:
         """The cluster to fan DDL over: the macro-declared one, else the first multi-host cluster the server reports."""
         try:
-            macro_cluster = self._scalar("SELECT substitution FROM system.macros WHERE macro = 'cluster'")
-            if macro_cluster:
-                return macro_cluster
-            # A Replicated database named like a cluster lists each replica again, so count replicas, not rows.
-            rows = self._rows(
-                "SELECT cluster FROM system.clusters GROUP BY cluster "
-                "HAVING uniqExact((shard_num, replica_num)) > 1 ORDER BY cluster LIMIT 1"
-            )
-            return rows[0][0] if rows else None
+            return cluster_name(self._client)
         except Exception as exc:
             logger.warning(f"cluster-name sensing failed for db={database}: {exc}")
             return None

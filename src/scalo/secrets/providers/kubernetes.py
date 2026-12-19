@@ -73,9 +73,6 @@ _READ_WAIT_JITTER_SECS = 0.1
 # A refusal's message is quoted into the error, capped so a large body cannot flood a log line.
 _STATUS_MESSAGE_MAX = 300
 
-# RFC 6750 token68, which a JWT's base64url segments and dots fit inside.
-_TOKEN68 = re.compile(r"[A-Za-z0-9\-._~+/]+=*")
-
 
 def check_data_key(key: str) -> None:
     """Refuse a key the API server would reject in a Secret's ``data``.
@@ -231,19 +228,16 @@ class KubernetesProvider(SecretProvider):
 
     def _base_url(self) -> str:
         """The API server URL: the configured one, else the one Kubernetes gives every pod."""
-        if self._config.api_server:
-            return self._config.api_server.rstrip("/")
-        host = os.environ.get("KUBERNETES_SERVICE_HOST")
-        port = os.environ.get("KUBERNETES_SERVICE_PORT")
-        if not host or not port:
+        from scalo.http.kubernetes import api_server_url
+
+        url = api_server_url(self._config.api_server)
+        if url is None:
             raise ProviderError(
                 self.name,
                 "no API server: set api_server, or run in a pod, where KUBERNETES_SERVICE_HOST and "
                 "KUBERNETES_SERVICE_PORT are set",
             )
-        if ":" in host:
-            host = f"[{host}]"
-        return f"https://{host}:{port}"
+        return url
 
     def _ssl_verify(self) -> ssl.SSLContext:
         """The TLS context the API server is checked with, on the cnsa2 profile widened by ``tls_exception``.
@@ -315,20 +309,12 @@ class KubernetesProvider(SecretProvider):
             AuthenticationError: The token file cannot be read, is empty, or holds anything but a token68
                 bearer token. The error names the file, never its content.
         """
-        path = Path(self._config.token_path)
+        from scalo.http.kubernetes import ServiceAccountTokenError, read_service_account_token
+
         try:
-            token = path.read_text(encoding="utf-8").strip()
-        except OSError as e:
-            raise AuthenticationError(self.name, f"service account token not readable at {path}: {e.strerror}")
-        except UnicodeDecodeError:
-            raise AuthenticationError(self.name, f"service account token at {path} is not UTF-8 text") from None
-        if not token:
-            raise AuthenticationError(self.name, f"service account token at {path} is empty")
-        if not _TOKEN68.fullmatch(token):
-            # httpx would quote a control character into its error, or raise on non-ASCII, either way the token.
-            raise AuthenticationError(
-                self.name, f"service account token at {path} holds characters a bearer token cannot"
-            )
+            token = read_service_account_token(self._config.token_path)
+        except ServiceAccountTokenError as e:
+            raise AuthenticationError(self.name, str(e)) from None
         return {"Authorization": f"Bearer {token}", "Accept": "application/json"}
 
     # --- Responses ---
