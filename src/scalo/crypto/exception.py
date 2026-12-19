@@ -190,7 +190,7 @@ def exception_from_config(raw: Any) -> TlsException | None:
     """Return the exception a config section's ``exception`` value holds, through :class:`TlsException`.
 
     Args:
-        raw: The ``exception`` mapping, or None.
+        raw: The ``exception`` mapping, a :class:`TlsException` (returned as is), or None.
 
     Returns:
         The exception, or None for None.
@@ -198,8 +198,8 @@ def exception_from_config(raw: Any) -> TlsException | None:
     Raises:
         TlsExceptionError: Not a mapping, an unknown key, or what :class:`TlsException` refuses.
     """
-    if raw is None:
-        return None
+    if raw is None or isinstance(raw, TlsException):
+        return raw
     if not isinstance(raw, Mapping):
         raise TlsExceptionError("TLS exception: `exception` is not a mapping")
     fields = {str(key).lower(): value for key, value in raw.items()}

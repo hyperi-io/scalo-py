@@ -95,7 +95,7 @@ A service reads no `.env` until it asks for config. A `ServiceApp` is ready when
 ```mermaid
 flowchart TB
     accTitle: L4 Detail -- Service lifecycle
-    accDescr: Start up runs in order: import scalo.config, load the .env file, build the config cascade, set up the logger, then create metrics, health and the observability listener. Then the service connects its downstreams, calls set_ready, serves traffic, receives SIGTERM, and flushes, closes and exits.
+    accDescr: Start up imports scalo.config, loads the .env file, builds the config cascade, sets up the logger, then creates metrics, health and the observability listener. Then the service connects its downstreams, calls set_ready, serves traffic, receives SIGTERM, and flushes, closes and exits.
 
     subgraph s1["1 Start up"]
         direction LR

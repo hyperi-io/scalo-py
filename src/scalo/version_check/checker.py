@@ -16,6 +16,10 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from scalo.crypto import TlsException
 
 logger = logging.getLogger("scalo.version_check")
 
@@ -121,6 +125,8 @@ class VersionCheckConfig:
     send_instance_id: bool = field(default_factory=lambda: _bool_setting("send_instance_id", True))
     # Explicit id, sent verbatim when set -- overrides the derived one.
     instance_id: str = field(default_factory=lambda: str(_setting("instance_id", "") or ""))
+    # What the endpoint needs beyond cnsa2, such as public_pki. None reads version_check.tls.exception.
+    tls_exception: TlsException | None = None
 
     @classmethod
     def from_cascade_or(
@@ -252,7 +258,7 @@ def _do_http_check(config: VersionCheckConfig) -> VersionCheckResponse:
     from scalo.crypto import exception_from_config, ssl_context
 
     # An endpoint on a public CA chain takes version_check.tls.exception, such as signatures: public_pki.
-    exception = exception_from_config(_setting("tls.exception", None))
+    exception = config.tls_exception or exception_from_config(_setting("tls.exception", None))
     resp = httpx.post(
         api_url,
         json=payload,

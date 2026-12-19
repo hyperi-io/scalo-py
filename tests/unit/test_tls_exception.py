@@ -139,8 +139,9 @@ def test_an_axis_takes_a_comma_list_a_list_or_a_code_point(value, names):
             {"name": "s3", "reason": "r", "extends": ["mozilla-intermediate", "iana-recommended"]},
             TlsException("s3", "r", extends="mozilla-intermediate, iana-recommended"),
         ),
+        (TlsException("a", "r", groups=29), TlsException("a", "r", groups=29)),
     ],
-    ids=["none", "mapping", "any case", "not a mapping", "unknown field", "no reason", "extends"],
+    ids=["none", "mapping", "any case", "not a mapping", "unknown field", "no reason", "extends", "instance"],
 )
 def test_exception_from_config(raw, expected):
     if isinstance(expected, str):

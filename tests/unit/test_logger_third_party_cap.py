@@ -6,7 +6,7 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""setup() caps boto3/botocore/s3transfer/urllib3/httpx/httpcore at WARNING whatever the app level.
+"""setup() caps boto3/botocore/s3transfer/urllib3/httpx/httpcore/httpx2/httpcore2 at WARNING whatever the app level.
 
 botocore writes request params and raw response bodies at DEBUG, so a Secrets
 Manager SecretString reaches any stdlib handler an app has opened to DEBUG.
@@ -23,7 +23,7 @@ from loguru import logger
 
 from scalo.logger.logger import setup
 
-CAPPED = ("boto3", "botocore", "s3transfer", "urllib3", "httpx", "httpcore")
+CAPPED = ("boto3", "botocore", "s3transfer", "urllib3", "httpx", "httpcore", "httpx2", "httpcore2")
 
 
 @pytest.fixture

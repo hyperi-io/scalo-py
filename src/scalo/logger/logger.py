@@ -790,7 +790,7 @@ def _get_log_format(
 # AWS SDK and HTTP client loggers. At DEBUG botocore writes request params and
 # response bodies, a Secrets Manager SecretString included; at INFO httpx writes
 # every request URL whole, so a presigned URL's signature goes out with it.
-_CAPPED_LIBRARY_LOGGERS = ("boto3", "botocore", "s3transfer", "urllib3", "httpx", "httpcore")
+_CAPPED_LIBRARY_LOGGERS = ("boto3", "botocore", "s3transfer", "urllib3", "httpx", "httpcore", "httpx2", "httpcore2")
 
 
 def _cap_library_loggers() -> None:
