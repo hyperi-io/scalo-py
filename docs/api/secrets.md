@@ -114,6 +114,10 @@ The file provider writes each secret file as `0600` and makes any missing direct
 
 On AWS, `delete()` follows `recovery_window_days` (see [AWS region, KMS key and deletion window](secrets-providers.md#aws-region-kms-key-and-deletion-window)).
 
+AWS finishes a forced delete in the background, so a create on that name raises `SecretPendingDeletionError` for a few seconds. `wait_out_pending_deletion(lambda: sm.create_sync(...))` retries after 1, 2, 4, 8 and 15 seconds, and `wait_out_pending_deletion_async` takes a coroutine function. A recovery window holds the name for days, which no retry outlasts.
+
+`mint_value()` returns 32 random letters and digits from the `secrets` module, and `mint_value(KEY_LENGTH)` returns 64 for a signing key. The alphabet leaves out `$`, `-` and `_`, which shells, `.env` files and URL-form DSNs rewrite.
+
 ## Listing and filtering
 
 ```python

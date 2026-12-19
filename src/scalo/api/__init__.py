@@ -42,6 +42,7 @@ from .conformance import ConformanceReport, Violation, assert_conformant, check_
 from .extension import ACTION_ATTRIBUTE, EXTENSION, CliHints, McpHints, permission, scalo_extra
 from .forwarded import ForwardedHeadersMiddleware, TrustedProxies
 from .hierarchy import DEFAULT_PLURALS, Hierarchy, OperationName
+from .merge_patch import merge_patch
 from .openapi import annotate_openapi, install
 from .operations import ACCEPTED_RESPONSES, Operation, accept
 from .pagination import (
@@ -80,6 +81,19 @@ from .problems import (
     install_problem_handlers,
     problem_response,
 )
+from .tasks import (
+    MAX_ACTIVE_TASKS,
+    MAX_FINISHED_TASKS,
+    TASK_FAILED_MESSAGE,
+    TaskCapacityError,
+    TaskHandle,
+    TaskInfo,
+    TaskOperation,
+    TaskRunner,
+    TaskStatus,
+    accept_task,
+    task_operation,
+)
 
 __all__ = [
     "ACCEPTED_RESPONSES",
@@ -89,10 +103,13 @@ __all__ = [
     "DEFAULT_PAGE_SIZE",
     "DEFAULT_PLURALS",
     "EXTENSION",
+    "MAX_ACTIVE_TASKS",
+    "MAX_FINISHED_TASKS",
     "MAX_PAGE_SIZE",
     "PAGE_TOKEN_KEY_SETTING",
     "PAGE_TOKEN_TTL_SECONDS",
     "PROBLEM_MEDIA_TYPE",
+    "TASK_FAILED_MESSAGE",
     "TOO_LARGE_CODE",
     "AccessLogMiddleware",
     "CliHints",
@@ -116,10 +133,17 @@ __all__ = [
     "ProblemError",
     "RequestBodyCapMiddleware",
     "SortKey",
+    "TaskCapacityError",
+    "TaskHandle",
+    "TaskInfo",
+    "TaskOperation",
+    "TaskRunner",
+    "TaskStatus",
     "TrustedProxies",
     "View",
     "Violation",
     "accept",
+    "accept_task",
     "annotate_openapi",
     "assert_conformant",
     "body_limit",
@@ -135,10 +159,12 @@ __all__ = [
     "install",
     "install_problem_handlers",
     "list_query",
+    "merge_patch",
     "paginate",
     "parse_etags",
     "permission",
     "problem_response",
     "scalo_extra",
     "sort_by_order",
+    "task_operation",
 ]
