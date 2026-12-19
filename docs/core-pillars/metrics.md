@@ -159,6 +159,10 @@ create_metrics("ingest-loader", metric_prefix="ingest_loader")
 
 `app_name` names the meter and is the OTel resource's `service.name` unless `OTEL_SERVICE_NAME` is set. The `AppMetrics` `info` gauge carries `version` and `commit` only, as scalo-rs's does, so tell apps apart by their scrape labels (`job`, `pod`).
 
+A group's `prefix=` goes after the namespace, so two groups of one kind share a manager: `AppMetrics(mgr, version=v, commit=c, prefix="hunt")` on a `dfe` manager exports `dfe_hunt_info`. Without it the names stay as above. `mgr.scoped("hunt")` gives the same view for an app's own metrics.
+
+When metrics are off, build on `NullMetricsManager()`. Its instruments are `NoOpMetric`, so groups and the app's own metric classes register on it unchanged and record nothing.
+
 ## Names and label text
 
 Prometheus exposes a name with every character outside `[a-zA-Z0-9_:]` as `_`, so `queue.depth` and `queue_depth` would be one series. A counter also writes `_total` and `_created`, and a histogram `_bucket`, `_count` and `_sum`, so a gauge named `queue_depth_total` meets the counter `queue.depth`. The Prometheus backend raises `ValueError` for a new metric that writes any series name another metric writes, the built-in process, container and HTTP groups included. A label value holding a lone surrogate is escaped as `\udcXX` and logs a warning. Two distinct surrogates stay separate series instead of failing every scrape.

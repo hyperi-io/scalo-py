@@ -35,13 +35,17 @@ class SinkMetrics:
         self,
         mgr: MetricsManager,
         sink_duration_buckets: tuple[float, ...] | None = None,
+        *,
+        prefix: str = "",
     ) -> None:
         """Register all sink metrics.
 
         Args:
             mgr: MetricsManager instance
             sink_duration_buckets: Custom histogram buckets for sink write duration
+            prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
         """
+        mgr = mgr.scoped(prefix)
         buckets = sink_duration_buckets or DEFAULT_SINK_DURATION_BUCKETS
 
         self._sink_duration: Any = mgr.histogram(

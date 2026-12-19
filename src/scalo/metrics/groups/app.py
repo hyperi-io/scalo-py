@@ -40,14 +40,16 @@ class AppMetrics:
     (``job``, ``pod``), as scalo-rs's ``info`` is.
     """
 
-    def __init__(self, mgr: MetricsManager, version: str, commit: str) -> None:
+    def __init__(self, mgr: MetricsManager, version: str, commit: str, *, prefix: str = "") -> None:
         """Register all mandatory app metrics.
 
         Args:
             mgr: MetricsManager instance providing the namespace prefix
             version: Application version string
             commit: Git commit hash
+            prefix: Put after the manager's namespace on this group's names, so two groups share a manager.
         """
+        mgr = mgr.scoped(prefix)
         # Identity
         self._info: Any = mgr.gauge("info", "Service identity and version", labels=["version", "commit"])
         self._info.labels(version=version, commit=commit).set(1)

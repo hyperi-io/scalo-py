@@ -5,13 +5,17 @@ Default backend is OpenTelemetry with dual export (OTLP push + Prometheus scrape
 Falls back to Prometheus-only if OTel packages are not installed.
 """
 
+import copy
+import re
 from collections.abc import Callable
 from typing import Any
 
 from .._env_compat import control_var
 from .._env_compat import metric_prefix as _resolve_metric_prefix
 from ..logger import logger
-from .base import MetricsBackend
+from .base import MetricsBackend, NullBackend
+
+_PREFIX_RE = re.compile(r"[a-z][a-z0-9_]*[a-z0-9]|[a-z]")
 
 
 class MetricsManager:
@@ -204,6 +208,26 @@ class MetricsManager:
         """
         return f"{self.metric_prefix}_{name}" if self.metric_prefix else name
 
+    def scoped(self, prefix: str) -> MetricsManager:
+        """Return a view of this manager that puts ``prefix_`` after the namespace on every metric it creates.
+
+        The view shares the backend, so its metrics export with the rest. An empty
+        ``prefix`` returns this manager.
+
+        Args:
+            prefix: Lowercase letters, digits and underscores, starting with a letter.
+
+        Raises:
+            ValueError: ``prefix`` is not a valid metric name part.
+        """
+        if not prefix:
+            return self
+        if not _PREFIX_RE.fullmatch(prefix):
+            raise ValueError(f"metric prefix {prefix!r} must match {_PREFIX_RE.pattern}")
+        view = copy.copy(self)
+        view.metric_prefix = f"{self.metric_prefix}_{prefix}" if self.metric_prefix else prefix
+        return view
+
     def counter(self, name: str, description: str, labels: list[str] | None = None) -> Any:
         """Create or get a Counter metric.
 
@@ -339,6 +363,28 @@ class MetricsManager:
         """Update metrics immediately (Prometheus only)."""
         if self.enabled:
             self._backend.update()
+
+
+class NullMetricsManager(MetricsManager):
+    """A manager whose every instrument is a :class:`~scalo.metrics.base.NoOpMetric`, for when metrics are off.
+
+    Code that takes a manager registers on this one the same way, so it needs no
+    ``if manager is None`` check. It exports nothing and starts no thread.
+    """
+
+    def __init__(self, app_name: str = "", metric_prefix: str | None = None) -> None:
+        """Build a manager on :class:`~scalo.metrics.base.NullBackend`.
+
+        Args:
+            app_name: Application name.
+            metric_prefix: The namespace, used only by :meth:`scoped` views. Bare by default.
+        """
+        self.app_name = app_name
+        self.update_interval = 0
+        self.backend_config = {}
+        self.metric_prefix = (metric_prefix or "").rstrip("_")
+        self._actual_backend = "none"
+        self._backend = NullBackend(app_name)
 
 
 def create_metrics(
