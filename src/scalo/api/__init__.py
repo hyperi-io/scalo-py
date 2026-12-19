@@ -40,6 +40,7 @@ from .body_limits import (
 )
 from .conformance import ConformanceReport, Violation, assert_conformant, check_conformance
 from .extension import ACTION_ATTRIBUTE, EXTENSION, CliHints, McpHints, permission, scalo_extra
+from .forwarded import ForwardedHeadersMiddleware, TrustedProxies
 from .hierarchy import DEFAULT_PLURALS, Hierarchy, OperationName
 from .openapi import annotate_openapi, install
 from .operations import ACCEPTED_RESPONSES, Operation, accept
@@ -98,6 +99,7 @@ __all__ = [
     "DryRun",
     "EntityTag",
     "FieldError",
+    "ForwardedHeadersMiddleware",
     "GetView",
     "Hierarchy",
     "ListParams",
@@ -113,6 +115,7 @@ __all__ = [
     "ProblemError",
     "RequestBodyCapMiddleware",
     "SortKey",
+    "TrustedProxies",
     "View",
     "Violation",
     "accept",

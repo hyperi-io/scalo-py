@@ -293,6 +293,10 @@ A limit that is a function is read on each request, so a config reload takes eff
 
 `scalo.metrics.http_server.route_template(scope)` gives the same template to other code. Where a parameter in a router prefix stops it naming the full template, it returns the route's own template, or `unresolved=` when given. The request histogram passes `__unresolved__`.
 
+## Behind a proxy
+
+`ForwardedHeadersMiddleware(app, trusted=TrustedProxies.parse("10.0.0.0/8, 192.168.1.5"))` takes the client address and scheme from `X-Forwarded-For` and `X-Forwarded-Proto`, but only when the TCP peer is a trusted proxy. It reads `X-Forwarded-For` right to left past every trusted hop, so an address the client wrote on the left never wins. An IPv4 peer a dual-stack listener reports as `::ffff:a.b.c.d` matches its IPv4 network. `*` trusts every peer, and an entry that is neither an address nor a network raises `ValueError` at startup.
+
 ## Conformance
 
 `check_conformance(app, hierarchy, allow=..., exempt=..., spec=None)` walks `app.routes` and the spec and reports each operation that breaks a rule. `assert_conformant(...)` raises `AssertionError` with the report, for a test:
@@ -364,5 +368,7 @@ Each public name and what it is:
 `RequestBodyCapMiddleware`, `body_limit`, `TOO_LARGE_CODE`, `DEFAULT_BODY_SETTING` -- The request body cap
 
 `AccessLogMiddleware`, `ACCESS_LINE` -- The access log
+
+`ForwardedHeadersMiddleware`, `TrustedProxies` -- Client address and scheme behind trusted proxies
 
 scalo-rs has no counterpart: this is a control-plane concern, and scalo-rs serves the data plane.
