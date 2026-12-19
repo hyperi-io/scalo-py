@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.36](https://github.com/hyperi-io/scalo-py/compare/v2.32.35...v2.32.36) (2026-12-19)
+
+### Bug Fixes
+
+* add typed config, empty env values and a breaker classifier ([632c575](https://github.com/hyperi-io/scalo-py/commit/632c5754b4ca2a6804234de8be3752305161f388))
+
 ## [2.32.35](https://github.com/hyperi-io/scalo-py/compare/v2.32.34...v2.32.35) (2026-12-19)
 
 ### Bug Fixes
