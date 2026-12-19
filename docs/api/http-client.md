@@ -128,6 +128,10 @@ finally:
 
 A URL taken from a request, such as a webhook or a feed, decides where the service connects. `scalo.outbound.confine_outbound_url(url, field, allowed_hosts=...)` takes http and https only. It refuses a host that names or resolves to a loopback, link-local, unspecified, multicast or reserved address, the cloud metadata endpoint included, and passes a private one. It raises `BlockedUrlError`, whose `code` is `bad_url_scheme`, `bad_url`, `host_blocked` or `host_not_allowed`, and `install_problem_handlers` answers it with a 422. It resolves the name, so run it off the event loop. DNS can still change between the check and the connect, so pair it with `origins=` on the client.
 
+## The Kubernetes API from a pod
+
+`scalo.http.kubernetes.in_cluster_client()` returns an `httpx.Client` for the Kubernetes API, or None off a cluster or with no service account token mounted. It reads the token on every request, because the kubelet rotates it, and checks the API server against the service account's `ca.crt` on the cnsa2 profile, widened by `tls_exception=`. `api_server_url()` and `read_service_account_token()` are the pieces the Kubernetes secrets provider uses too.
+
 ## Observability
 
 scalo-py adds no retry hooks. stamina enables its defaults whatever the app does: a `stamina.retry_scheduled` warning on the `stamina` logger (through structlog instead when structlog is installed), and a Prometheus retry counter when `prometheus_client` is importable. Call `stamina.instrumentation.set_on_retry_hooks` to change them.
