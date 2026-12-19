@@ -103,18 +103,37 @@ async def run_blocking[T](
     """
     import functools
 
-    if kwargs:
-        return await anyio.to_thread.run_sync(
-            functools.partial(fn, *args, **kwargs),
-            abandon_on_cancel=abandon_on_cancel,
-            limiter=limiter,
-        )
-    return await anyio.to_thread.run_sync(
-        fn,
-        *args,
-        abandon_on_cancel=abandon_on_cancel,
-        limiter=limiter,
-    )
+    call = functools.partial(fn, *args, **kwargs) if kwargs else functools.partial(fn, *args)
+    if abandon_on_cancel or _current_asyncio_task() is None:
+        return await anyio.to_thread.run_sync(call, abandon_on_cancel=abandon_on_cancel, limiter=limiter)
+    return await _hold_through_cancel(call, limiter)
+
+
+def _current_asyncio_task() -> asyncio.Task[Any] | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+async def _hold_through_cancel[T](call: Callable[[], T], limiter: anyio.CapacityLimiter | None) -> T:
+    """Wait out the worker thread on asyncio, then re-raise any cancel.
+
+    anyio only defers its own scope cancels, so a native ``Task.cancel()``
+    would otherwise return while the thread still runs.
+    """
+    worker = asyncio.ensure_future(anyio.to_thread.run_sync(call, abandon_on_cancel=False, limiter=limiter))
+    cancel: asyncio.CancelledError | None = None
+    while not worker.done():
+        try:
+            await asyncio.wait({worker})
+        except asyncio.CancelledError as exc:
+            cancel = cancel or exc
+    if cancel is not None:
+        if not worker.cancelled():
+            worker.exception()
+        raise cancel
+    return worker.result()
 
 
 def make_async[**P, T](

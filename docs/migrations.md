@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.40 -- run_blocking waits for its thread on any cancel (BEHAVIOUR CHANGE)
+
+`run_blocking` with the default `abandon_on_cancel=False` waits for its worker thread when the task is cancelled, then re-raises the cancel. A native `task.cancel()`, `asyncio.timeout` or `wait_for` now waits as an anyio cancel always did, where 2.32.39 returned at once and left the thread running. A `Bulkhead` keeps its permit until the thread ends. Health checks and the Kafka consumer's close pass `abandon_on_cancel=True`, so their deadlines still hold.
+
+**Consumer adjustment** -- a call whose timeout must bound it passes `abandon_on_cancel=True`.
+
 ## 2.32.39 -- ReconnectingResilience spreads its retry waits (BEHAVIOUR CHANGE)
 
 Each wait between retries is spread by +/-20%, where 2.32.38 waited exactly `wait_initial` and its multiples. A budget fits a different number of attempts from one outage to the next.
