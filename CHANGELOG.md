@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.43](https://github.com/hyperi-io/scalo-py/compare/v2.32.42...v2.32.43) (2026-12-19)
+
+### Bug Fixes
+
+* **deployment:** retry a shared service create when its pull times out ([9a59bec](https://github.com/hyperi-io/scalo-py/commit/9a59becc1d19059ced351670f84475581339ba53))
+* **deps:** require grippo 0.5.5 so log prose stays unmasked ([c569c6d](https://github.com/hyperi-io/scalo-py/commit/c569c6d420214616ba07e7df7d9d400f40430b34))
+
 ## [2.32.42](https://github.com/hyperi-io/scalo-py/compare/v2.32.41...v2.32.42) (2026-12-19)
 
 ### Bug Fixes
