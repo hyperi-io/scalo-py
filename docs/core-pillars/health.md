@@ -137,17 +137,17 @@ Readiness starts off and turns on once `set_ready()` has run and every readiness
 stateDiagram-v2
     direction LR
     accTitle: L4 Detail -- Readiness
-    accDescr: A health manager starts in starting. set_started moves it to not ready, as ServiceApp does before run_service. It is ready once set_ready has been called and every readiness check passes, and goes back to not ready when a check fails or set_ready is called with False.
+    accDescr: A health manager starts in starting. set_started moves it to not ready, as ServiceApp does before run_service, and so does set_ready with a failing check. It is ready once set_ready has been called and every readiness check passes, and goes back to not ready when a check fails or set_ready is called with False.
     state "Not ready" as NotReady
     [*] --> Starting
-    Starting --> NotReady: set_started
-    Starting --> Ready: set_ready, checks pass
-    Starting --> NotReady: set_ready, check fails
+    Starting --> NotReady: set_started, or set_ready with a failing check
     NotReady --> Ready: set_ready, checks pass
     Ready --> NotReady: check fails or set_ready(False)
 ```
 
 *Figure 1. L4 Detail -- Readiness.* Up: [scalo docs](../README.md).
+
+The figure leaves out one edge: `set_ready()` with every check passing takes a manager straight from starting to ready.
 
 `set_ready(False)` takes a started manager back to not ready, the way a check failing does. A manager that never ran `set_started()` goes back to starting.
 

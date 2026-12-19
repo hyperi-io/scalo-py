@@ -45,7 +45,7 @@ flowchart LR
     scalo[["scalo-py"]]
     deps["Secrets, Kafka,<br/>OTLP collector"]
     ops["Prometheus,<br/>kubelet"]
-    build[("Dockerfile,<br/>contract JSON")]
+    build["Dockerfile,<br/>contract JSON"]
     chart["scalo-service<br/>chart"]
 
     app -->|imports| scalo

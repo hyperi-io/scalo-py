@@ -55,8 +55,8 @@ flowchart LR
 
     logcall(["logger.info()"])
     rate{"Throttle has<br/>a token?"}
-    scrub["Scrub<br/>L1, L2, L3"]
-    drop(["Dropped"])
+    scrub["Scrub L1, L2, L3"]
+    drop["Dropped"]
     emoji["Emoji and<br/>format"]
     sink(["Sink"])
 
