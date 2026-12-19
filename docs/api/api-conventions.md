@@ -224,6 +224,8 @@ list:
 
 `order_by` is a comma-separated list of fields, each optionally followed by `asc` or `desc`. A field outside the allow-list, a field given twice, or any other direction answers 400 `invalid_order_by`. The parsed `ListQuery.order_by` is a tuple of `SortKey(field, descending)`. It ends in the `tiebreak` field when the client didn't name it, so pages stay stable when sort values tie. With no `order_by`, it's the `tiebreak` field alone. `sort_by_order(items, query.order_by)` sorts mappings or objects in memory by dotted field paths. Missing values go last ascending and first descending.
 
+`filter_by_search(items, query)` keeps the items where any field `list_query(search=...)` declared contains `query.search`, ignoring case. `ListQuery.search_fields` holds those fields, and no search term keeps every item.
+
 A list answers `Page[T]`: `items`, `next_page_token` and an optional `total_size`. `next_page_token` is `null` on the last page. A UI stops paging on it with `getNextPageParam: p => p.next_page_token || undefined`. Use `||`, not `??`, so an empty string stops it as well.
 
 `paginate(items, query, bound={...}, with_total=True)` cuts a page out of a list the server has filtered and ordered. Pass in `bound` every list parameter you add that changes `items`, such as an `enabled` flag. `search` is bound already. `encode_page_token` and `decode_page_token` do the same for a list that pages in its datastore.
@@ -263,14 +265,41 @@ Each raised condition and the answer it gets:
 - `ProblemError(status, detail, code=..., errors=..., headers=..., **extensions)` -- That problem. An extension may not reuse `type`, `title`, `status`, `detail` or `instance`
 - `HTTPException` with text -- `detail` is the text. Headers are kept
 - `HTTPException` with a dict -- `code` and `message` (or `detail`) become `code` and `detail`. Other keys, apart from `errors` and the reserved RFC 9457 members (`type`, `title`, `status`, `detail`, `instance`), become extension members
+- `BlockedUrlError` from `scalo.outbound` -- 422 with its `code`, such as `host_blocked`
 - Request validation -- 422 `validation_error`, one `FieldError` per field (AIP-193): `field`, `location`, `detail`, `code`, and `pointer` for a body field
 - Anything else -- 500, logged with the route template, never echoing the exception's message. `catch_unhandled=False` leaves it to the server
+
+A validation error FastAPI reports once per declaration of the same body is listed once. `envelopes={"/scim/v2": render}` renders every error under a path prefix with `render(problem, headers)`, for clients that expect another format, and the longest matching prefix wins.
 
 `install` registers handlers for `ProblemError`, `StarletteHTTPException`, `RequestValidationError` and, unless `catch_unhandled=False`, `Exception`. FastAPI keeps the last handler registered per exception, so these replace any the app registered earlier. Pass `problem_handlers=False` to skip both the handlers and `declare_problem_responses`.
 
 `declare_problem_responses(spec)` makes the spec say the same: it adds the `Problem` schema, with `code` and `errors` typed, and points every 4xx and 5xx response a route declares at it as `application/problem+json`, FastAPI's 422 included. It adds a `default` problem response where an operation has none, and drops FastAPI's validation-error schemas once nothing references them. `install` does both, so client generators can type the errors.
 
 The schemas dropped are `HTTPValidationError` and `ValidationError`. A client generated from the spec that names them must move to the `Problem` schema.
+
+## Request body cap
+
+`RequestBodyCapMiddleware` refuses a write's body over its limit before anything else reads it. It refuses a declared `Content-Length` unread and counts what arrives when the header is missing or wrong. The route gets the body whole.
+
+```python
+app.add_middleware(RequestBodyCapMiddleware, max_bytes=lambda: settings.api.max_request_body_bytes)
+
+@app.put("/uploads")
+@body_limit(lambda: settings.uploads.max_bytes, setting="uploads.max_bytes")
+async def upload(request: Request) -> None: ...
+```
+
+A limit that is a function is read on each request, so a config reload takes effect. The 413 is problem+json with `code` `payload_too_large`, `setting` and `limit`, and its `detail` names the env var that raises the setting under the active prefix. Add the middleware outside any middleware that reads the body.
+
+## Access log
+
+`AccessLogMiddleware` writes one INFO line, `HTTP request served`, per request once it is answered. It goes through scalo's scrubbed logger with `method`, `route`, `status`, `duration_ms` and `client`. `route` is the matched route's template, so a value in the path never reaches the log, and `__unmatched__` when nothing matched. A handler that raises logs as 500. `/healthz`, `/livez`, `/readyz` and `/metrics` write no line, and `skip_paths=` changes the set.
+
+`scalo.metrics.http_server.route_template(scope)` gives the same template to other code. Where a parameter in a router prefix stops it naming the full template, it returns the route's own template, or `unresolved=` when given. The request histogram passes `__unresolved__`.
+
+## Behind a proxy
+
+`ForwardedHeadersMiddleware(app, trusted=TrustedProxies.parse("10.0.0.0/8, 192.168.1.5"))` takes the client address and scheme from `X-Forwarded-For` and `X-Forwarded-Proto`, but only when the TCP peer is a trusted proxy. It reads `X-Forwarded-For` right to left past every trusted hop, so an address the client wrote on the left never wins. An IPv4 peer a dual-stack listener reports as `::ffff:a.b.c.d` matches its IPv4 network. `*` trusts every peer, and an entry that is neither an address nor a network raises `ValueError` at startup.
 
 ## Conformance
 
@@ -332,12 +361,18 @@ Each public name and what it is:
 
 `DryRun`, `View`, `ListView`, `GetView` -- Shared query parameters
 
-`ListParams`, `ListQuery`, `list_query`, `SortKey`, `sort_by_order`, `Page`, `paginate`, `encode_page_token`, `decode_page_token`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`, `PAGE_TOKEN_KEY_SETTING`, `PAGE_TOKEN_TTL_SECONDS` -- Pagination
+`ListParams`, `ListQuery`, `list_query`, `SortKey`, `sort_by_order`, `filter_by_search`, `Page`, `paginate`, `encode_page_token`, `decode_page_token`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`, `PAGE_TOKEN_KEY_SETTING`, `PAGE_TOKEN_TTL_SECONDS` -- Pagination
 
 `Operation`, `accept`, `ACCEPTED_RESPONSES` -- Long-running operations
 
 `ProblemError`, `Problem`, `FieldError`, `problem_response`, `install_problem_handlers`, `declare_problem_responses`, `PROBLEM_MEDIA_TYPE` -- problem+json
 
 `check_conformance`, `assert_conformant`, `ConformanceReport`, `Violation` -- The conformance check
+
+`RequestBodyCapMiddleware`, `body_limit`, `TOO_LARGE_CODE`, `DEFAULT_BODY_SETTING` -- The request body cap
+
+`AccessLogMiddleware`, `ACCESS_LINE` -- The access log
+
+`ForwardedHeadersMiddleware`, `TrustedProxies` -- Client address and scheme behind trusted proxies
 
 scalo-rs has no counterpart: this is a control-plane concern, and scalo-rs serves the data plane.

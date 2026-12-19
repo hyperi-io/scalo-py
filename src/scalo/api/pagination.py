@@ -141,6 +141,7 @@ class ListQuery:
         order_by: The parsed ordering, with the list's tiebreak appended when the client did not name it.
         path: The request path, which a page token is bound to.
         search: The search term, where the list takes one.
+        search_fields: The fields ``search`` matches, as ``list_query`` declared them.
     """
 
     page_size: int
@@ -150,6 +151,7 @@ class ListQuery:
     order_by: tuple[SortKey, ...] = ()
     path: str = ""
     search: str | None = None
+    search_fields: tuple[str, ...] = ()
 
 
 def _parse_order_by(text: str, allowed: Collection[str], tiebreak: str | None) -> tuple[SortKey, ...]:
@@ -249,7 +251,14 @@ def list_query(
             raise ProblemError(400, str(exc), code="invalid_order_by") from exc
         size = default_page_size if page_size == 0 else min(page_size, max_page_size)
         return ListQuery(
-            size, page_token, skip, filter_text, order, request.url.path, search_text if searches else None
+            size,
+            page_token,
+            skip,
+            filter_text,
+            order,
+            request.url.path,
+            search_text if searches else None,
+            tuple(sorted(search)),
         )
 
     setattr(
@@ -367,6 +376,31 @@ def _field_value(item: Any, field: str) -> Any:
     for part in field.split("."):
         value = value.get(part) if isinstance(value, Mapping) else getattr(value, part, None)
     return value
+
+
+def filter_by_search[T](items: Iterable[T], query: ListQuery) -> list[T]:
+    """Keep the items where any of ``query.search_fields`` contains ``query.search``, ignoring case.
+
+    Args:
+        items: Mappings or objects. A dotted field reads a nested value.
+        query: The list request. No search term keeps every item.
+
+    Returns:
+        A new list, in the order given.
+    """
+    rows = list(items)
+    if not query.search:
+        return rows
+    needle = query.search.casefold()
+    return [
+        row
+        for row in rows
+        if any(
+            needle in str(value).casefold()
+            for field in query.search_fields
+            if (value := _field_value(row, field)) is not None
+        )
+    ]
 
 
 def sort_by_order[T](items: Iterable[T], order_by: Sequence[SortKey]) -> list[T]:

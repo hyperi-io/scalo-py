@@ -31,8 +31,16 @@ except ImportError as exc:
     raise ImportError("scalo.api needs the 'api' extra: pip install 'scalo[api]'") from exc
 del fastapi
 
+from .access_log import ACCESS_LINE, AccessLogMiddleware
+from .body_limits import (
+    DEFAULT_BODY_SETTING,
+    TOO_LARGE_CODE,
+    RequestBodyCapMiddleware,
+    body_limit,
+)
 from .conformance import ConformanceReport, Violation, assert_conformant, check_conformance
 from .extension import ACTION_ATTRIBUTE, EXTENSION, CliHints, McpHints, permission, scalo_extra
+from .forwarded import ForwardedHeadersMiddleware, TrustedProxies
 from .hierarchy import DEFAULT_PLURALS, Hierarchy, OperationName
 from .openapi import annotate_openapi, install
 from .operations import ACCEPTED_RESPONSES, Operation, accept
@@ -47,6 +55,7 @@ from .pagination import (
     SortKey,
     decode_page_token,
     encode_page_token,
+    filter_by_search,
     list_query,
     paginate,
     sort_by_order,
@@ -74,7 +83,9 @@ from .problems import (
 
 __all__ = [
     "ACCEPTED_RESPONSES",
+    "ACCESS_LINE",
     "ACTION_ATTRIBUTE",
+    "DEFAULT_BODY_SETTING",
     "DEFAULT_PAGE_SIZE",
     "DEFAULT_PLURALS",
     "EXTENSION",
@@ -82,11 +93,14 @@ __all__ = [
     "PAGE_TOKEN_KEY_SETTING",
     "PAGE_TOKEN_TTL_SECONDS",
     "PROBLEM_MEDIA_TYPE",
+    "TOO_LARGE_CODE",
+    "AccessLogMiddleware",
     "CliHints",
     "ConformanceReport",
     "DryRun",
     "EntityTag",
     "FieldError",
+    "ForwardedHeadersMiddleware",
     "GetView",
     "Hierarchy",
     "ListParams",
@@ -100,12 +114,15 @@ __all__ = [
     "Preconditions",
     "Problem",
     "ProblemError",
+    "RequestBodyCapMiddleware",
     "SortKey",
+    "TrustedProxies",
     "View",
     "Violation",
     "accept",
     "annotate_openapi",
     "assert_conformant",
+    "body_limit",
     "check_conformance",
     "check_preconditions",
     "declare_etag_headers",
@@ -113,6 +130,7 @@ __all__ = [
     "decode_page_token",
     "encode_page_token",
     "etag_of",
+    "filter_by_search",
     "format_etag",
     "install",
     "install_problem_handlers",
