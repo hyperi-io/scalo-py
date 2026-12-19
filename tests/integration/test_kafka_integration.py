@@ -590,6 +590,47 @@ class TestKafkaAdminIntegration:
             assert "retention.ms" in config
             assert "cleanup.policy" in config
 
+    def test_create_describe_and_delete_a_topic(self, kafka_config, shared_kafka):
+        from scalo.kafka import KafkaAdmin, KafkaAdminError
+
+        topic = shared_kafka.topic_name("admin-crud")
+        with KafkaAdmin(kafka_config) as admin:
+            assert admin.broker_count() >= 1
+            admin.create_topic(topic, partitions=2, replication_factor=1, config={"retention.ms": "60000"})
+            try:
+                # A broker answers create before its metadata lists the topic.
+                deadline = time.monotonic() + 5
+                while topic not in admin.list_topic_names() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                assert topic in admin.list_topic_names()
+                assert admin.get_topic_config(topic)["retention.ms"] == "60000"
+                with pytest.raises(KafkaAdminError) as raised:
+                    admin.create_topic(topic, partitions=2, replication_factor=1)
+                assert raised.value.code == "TOPIC_ALREADY_EXISTS"
+            finally:
+                admin.delete_topic(topic)
+            with pytest.raises(KafkaAdminError) as raised:
+                admin.delete_topic(shared_kafka.topic_name("admin-never"))
+            assert raised.value.code == "UNKNOWN_TOPIC_OR_PART"
+
+    def test_a_group_with_committed_offsets_is_reported(self, kafka_config, kafka_topics, shared_kafka):
+        from confluent_kafka import Consumer, TopicPartition
+
+        from scalo.kafka import KafkaAdmin
+
+        topic = kafka_topics("admin-groups")
+        group = shared_kafka.group_name("admin-groups")
+        consumer = Consumer({**kafka_config, "group.id": group, "enable.auto.commit": False})
+        try:
+            consumer.commit(offsets=[TopicPartition(topic, 0, 0)], asynchronous=False)
+        finally:
+            consumer.close()
+        with KafkaAdmin(kafka_config) as admin:
+            assert admin.committed_offsets(topic).get(group) == {0: 0}
+            assert admin.group_offsets(group, topic, [0]) == {0: 0}
+            state, members = admin.describe_group(group)
+            assert (state, members) == ("empty", 0)
+
     def test_admin_operations_context_manager(self, kafka_config):
         """Admin should work as context manager."""
         from scalo.kafka import KafkaAdmin

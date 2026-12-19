@@ -25,11 +25,12 @@ https://docs.confluent.io/platform/current/clients/confluent-kafka-python/html/i
 from datetime import datetime
 from typing import Any, Literal
 
-from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, TopicPartition
+from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, KafkaException, TopicPartition
 from confluent_kafka.admin import (
     AdminClient,
     ConfigResource,
     NewPartitions,
+    NewTopic,
     ResourceType,
 )
 
@@ -39,7 +40,23 @@ from .config import ADMIN_DEFAULTS, _topic_missing, broker_call, merge_config
 
 
 class KafkaAdminError(Exception):
-    """Kafka admin operation error."""
+    """Kafka admin operation error.
+
+    Attributes:
+        code: librdkafka's error name, such as ``TOPIC_ALREADY_EXISTS``, when the broker gave one.
+    """
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+    @classmethod
+    def wrap(cls, message: str, error: BaseException) -> KafkaAdminError:
+        """Return ``message: error``, keeping the librdkafka error name ``error`` carries."""
+        kafka_error = error.args[0] if isinstance(error, KafkaException) and error.args else error
+        name = getattr(kafka_error, "name", None)
+        code = name() if callable(name) else None
+        return cls(f"{message}: {error}", code)
 
 
 CleanupPolicy = Literal["delete", "compact", "compact,delete"]
@@ -96,6 +113,99 @@ class KafkaAdmin:
         """Close the admin client (no-op for AdminClient)."""
 
     # =========================================================================
+    # Topics and cluster
+    # =========================================================================
+
+    def create_topic(
+        self,
+        topic: str,
+        *,
+        partitions: int,
+        replication_factor: int,
+        config: dict[str, str] | None = None,
+        timeout: float = 30.0,
+    ) -> None:
+        """Create ``topic``.
+
+        Raises:
+            KafkaAdminError: The broker refused it, ``code`` ``TOPIC_ALREADY_EXISTS`` for one that exists.
+        """
+        new_topic = NewTopic(
+            topic, num_partitions=partitions, replication_factor=replication_factor, config=dict(config or {})
+        )
+        try:
+            self._admin.create_topics([new_topic], request_timeout=timeout)[topic].result()
+        except Exception as e:
+            raise KafkaAdminError.wrap(f"Failed to create topic {topic}", e) from e
+
+    def delete_topic(self, topic: str, *, timeout: float = 30.0) -> None:
+        """Delete ``topic``.
+
+        Raises:
+            KafkaAdminError: The broker refused it, ``code`` ``UNKNOWN_TOPIC_OR_PART`` for one that doesn't exist.
+        """
+        try:
+            self._admin.delete_topics([topic], request_timeout=timeout)[topic].result()
+        except Exception as e:
+            raise KafkaAdminError.wrap(f"Failed to delete topic {topic}", e) from e
+
+    def list_topic_names(self, *, timeout: float = 10.0) -> set[str]:
+        """Return every topic name on the cluster."""
+        return set(self._admin.list_topics(timeout=timeout).topics)
+
+    def broker_count(self, *, timeout: float = 10.0) -> int:
+        """Return the brokers the cluster reports, the most a replication factor can be."""
+        try:
+            return len(self._admin.describe_cluster(request_timeout=timeout).result().nodes)
+        except Exception as e:
+            raise KafkaAdminError.wrap("Failed to describe the cluster", e) from e
+
+    # =========================================================================
+    # Consumer groups
+    # =========================================================================
+
+    def committed_offsets(self, topic: str, *, timeout: float = 10.0) -> dict[str, dict[int, int]]:
+        """Return each consumer group's committed offsets on ``topic``, for the groups holding any.
+
+        Raises:
+            KafkaAdminError: The broker couldn't list every group, since a group it left out could
+                be the one with records still to read.
+        """
+        try:
+            listed = self._admin.list_consumer_groups(request_timeout=timeout).result()
+        except Exception as e:
+            raise KafkaAdminError.wrap("Failed to list consumer groups", e) from e
+        if listed.errors:
+            raise KafkaAdminError.wrap("Failed to list every consumer group", listed.errors[0])
+        partitions = list(self._admin.list_topics(topic=topic, timeout=timeout).topics[topic].partitions)
+        committed: dict[str, dict[int, int]] = {}
+        for group in listed.valid or []:
+            offsets = self.group_offsets(group.group_id, topic, partitions, timeout=timeout)
+            if offsets:
+                committed[group.group_id] = offsets
+        return committed
+
+    def group_offsets(self, group: str, topic: str, partitions: list[int], *, timeout: float = 10.0) -> dict[int, int]:
+        """Return one group's committed offsets on ``topic``, empty when it has committed none."""
+        request = ConsumerGroupTopicPartitions(group, [TopicPartition(topic, partition) for partition in partitions])
+        try:
+            answer = self._admin.list_consumer_group_offsets([request], request_timeout=timeout)[group].result()
+        except Exception as e:
+            raise KafkaAdminError.wrap(f"Failed to read offsets for {group}", e) from e
+        return {tp.partition: tp.offset for tp in answer.topic_partitions if tp.offset >= 0}
+
+    def describe_group(self, group: str, *, timeout: float = 10.0) -> tuple[str, int]:
+        """Return a group's state, lowercase (``stable``, ``empty``, ``dead``), and its member count.
+
+        A group the broker never saw reads as ``dead`` with no members.
+        """
+        try:
+            described = self._admin.describe_consumer_groups([group], request_timeout=timeout)[group].result()
+        except Exception as e:
+            raise KafkaAdminError.wrap(f"Failed to describe group {group}", e) from e
+        return described.state.name.lower(), len(described.members)
+
+    # =========================================================================
     # Partition Operations
     # =========================================================================
 
@@ -125,7 +235,7 @@ class KafkaAdmin:
             try:
                 future.result()
             except Exception as e:
-                raise KafkaAdminError(f"Failed to increase partitions for {topic_name}: {e}") from e
+                raise KafkaAdminError.wrap(f"Failed to increase partitions for {topic_name}", e) from e
 
     # =========================================================================
     # Retention Operations
@@ -249,7 +359,7 @@ class KafkaAdmin:
                 # result is dict[str, ConfigEntry] - iterate values to get entries
                 return {entry.name: entry.value for entry in result.values()}
             except Exception as e:
-                raise KafkaAdminError(f"Failed to get config for {topic}: {e}") from e
+                raise KafkaAdminError.wrap(f"Failed to get config for {topic}", e) from e
 
         return {}
 
@@ -289,7 +399,7 @@ class KafkaAdmin:
             try:
                 future.result()
             except Exception as e:
-                raise KafkaAdminError(f"Failed to alter config for {topic}: {e}") from e
+                raise KafkaAdminError.wrap(f"Failed to alter config for {topic}", e) from e
 
     # =========================================================================
     # Consumer Group Offset Operations
@@ -368,7 +478,7 @@ class KafkaAdmin:
                 try:
                     future.result()
                 except Exception as e:
-                    raise KafkaAdminError(f"Failed to reset offsets for {group_id}: {e}") from e
+                    raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
 
             return new_offsets
 
@@ -455,7 +565,7 @@ class KafkaAdmin:
                 try:
                     future.result()
                 except Exception as e:
-                    raise KafkaAdminError(f"Failed to reset offsets for {group_id}: {e}") from e
+                    raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
 
             return new_offsets
 
@@ -510,7 +620,7 @@ class KafkaAdmin:
                 try:
                     future.result()
                 except Exception as e:
-                    raise KafkaAdminError(f"Failed to reset offsets for {group_id}: {e}") from e
+                    raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
 
             return new_offsets
 
