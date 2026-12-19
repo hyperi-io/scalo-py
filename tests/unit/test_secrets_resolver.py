@@ -5,6 +5,7 @@ import socket
 import pytest
 
 from scalo.secrets import (
+    CREDENTIAL_SCHEMES,
     AwsCredentialError,
     BadSpecError,
     FileCredentialError,
@@ -219,3 +220,19 @@ def test_aws_spec_attempts_the_lookup_through_one_provider(vault_env):
         with pytest.raises(AwsCredentialError, match="lookup failed for prod/"):
             resolve_sync(spec)
     assert len(resolver._aws_providers) == 1
+
+
+@pytest.mark.parametrize("scheme", CREDENTIAL_SCHEMES)
+def test_every_listed_scheme_is_read_as_a_reference(scheme):
+    from scalo.secrets import SecretsError
+    from scalo.secrets.resolver import resolve_sync
+
+    with pytest.raises(SecretsError):
+        resolve_sync(f"{scheme}:")
+
+
+@pytest.mark.parametrize("spec", ["https://example.com/x", "literal", "git:repo", "postgres://u@h/db"])
+def test_a_value_outside_the_listed_schemes_is_a_literal(spec):
+    from scalo.secrets.resolver import resolve_sync
+
+    assert resolve_sync(spec) == spec

@@ -77,6 +77,8 @@ Every read, write, list, metadata, versioning and health method has a `_sync` si
 
 ## Credential specs
 
+`CREDENTIAL_SCHEMES` holds the schemes `resolve` reads as a reference: `vault`, `bao`, `openbao`, `file`, `aws` and `env`. Any other value is a literal, so a check that a field holds a reference and not a secret reads this tuple.
+
 A config value that holds a credential can name where it lives instead, and `resolve` reads it through the providers. The spec table and the errors are scalo-rs's `secrets::resolve`, so one config string reads the same in both.
 
 ```python

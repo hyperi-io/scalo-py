@@ -117,6 +117,8 @@ Empty text reads as no value everywhere: `from` an empty field does not match, a
 
 A row for a later target that reads an earlier target's field reads the value this pass set, when a row set one, else the record's. An earlier target reads the record's value of a later one. So with `targets: [_source, _org_id]` an org row can test the source the same pass chose.
 
+A producer that builds a rule set in code uses `RuleSetSpec`, `RuleSpec`, `MatchSpec` and `ActionSpec` from `scalo.rules`, the types the YAML above parses into.
+
 ## Compile and check
 
 ```python

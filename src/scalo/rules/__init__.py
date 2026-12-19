@@ -53,7 +53,7 @@ from ._ruleset import (
     RuleSet,
     RuleUsage,
 )
-from ._shape import DEFAULT_RULE_SET_NAME, MATCH_OPS
+from ._shape import DEFAULT_RULE_SET_NAME, MATCH_OPS, ActionSpec, MatchSpec, RuleSetSpec, RuleSpec
 
 __all__ = [
     "DEFAULT_MAX_LOOKUP_ENTRIES",
@@ -61,15 +61,19 @@ __all__ = [
     "MATCH_OPS",
     "MAX_TARGETS",
     "RECORD_LABEL",
+    "ActionSpec",
     "Assignment",
     "Batch",
     "Clamp",
     "ClampOutcome",
     "ClampResult",
     "CompileOptions",
+    "MatchSpec",
     "Outcome",
     "RuleDiagnostic",
     "RuleSet",
+    "RuleSetSpec",
+    "RuleSpec",
     "RuleUsage",
     "RulesError",
     "RulesLoadError",
