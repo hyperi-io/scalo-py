@@ -42,7 +42,7 @@ The fields, grouped by what they configure. Each line gives the field, its type 
 - `config_mount_path` -- `str`, default `""`. E.g. `/etc/event-loader/config.yaml`. Empty means the app reads no config file (v4)
 - `default_config` -- `Any | None`, default `None`. Embedded `values.yaml` `config:` block.
 - `hot_paths` -- `list[str]`, default `[]`, left out when empty. Dotted paths in the app config that reload without a pod restart, so the chart leaves them out of the config checksum. Needs `config_mount_path`.
-- `config_schema` -- `dict | None`, default `None`. JSON Schema of the app's `Config` (v3). Dials have `x-scalo-dial` (v4) -- see [Dials](#dials)
+- `config_schema` -- `dict | None`, default `None`. JSON Schema of the app's `Config` (v3). Dials have `x-scalo-dial` (v4) -- see [Dials](#dials). `config_schema_json` marks secrets with `x-scalo-secret`. A secret's `default`, on its own subschema and inside every ancestor's `default` object, is `""` (each string in it, for a list). A field is secret when its subschema, through `$ref`, `anyOf` or `items`, carries `x-scalo-secret`. No default carries the redaction mask or the value.
 
 ### Secrets and dependencies
 
