@@ -38,7 +38,7 @@ scalo needs `grippo>=0.5.5,<0.6`. A field name such as `pass`, `auth` or `token`
 
 Each wait between retries is spread by +/-20%, where 2.32.38 waited exactly `wait_initial` and its multiples. A budget fits a different number of attempts from one outage to the next.
 
-**Consumer adjustment** -- none, unless a test counts the attempts a fixed budget makes.
+**Consumer adjustment** -- a test that counts the attempts a fixed budget makes, or asserts an exact wait, checks each wait within 20% of its base instead.
 
 ## 2.32.35 -- A table deleted on disk leaves the DirectoryConfigStore cache (BEHAVIOUR CHANGE)
 
