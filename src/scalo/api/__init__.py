@@ -31,6 +31,7 @@ except ImportError as exc:
     raise ImportError("scalo.api needs the 'api' extra: pip install 'scalo[api]'") from exc
 del fastapi
 
+from .access_log import ACCESS_LINE, AccessLogMiddleware
 from .body_limits import (
     DEFAULT_BODY_SETTING,
     TOO_LARGE_CODE,
@@ -80,6 +81,7 @@ from .problems import (
 
 __all__ = [
     "ACCEPTED_RESPONSES",
+    "ACCESS_LINE",
     "ACTION_ATTRIBUTE",
     "DEFAULT_BODY_SETTING",
     "DEFAULT_PAGE_SIZE",
@@ -90,6 +92,7 @@ __all__ = [
     "PAGE_TOKEN_TTL_SECONDS",
     "PROBLEM_MEDIA_TYPE",
     "TOO_LARGE_CODE",
+    "AccessLogMiddleware",
     "CliHints",
     "ConformanceReport",
     "DryRun",

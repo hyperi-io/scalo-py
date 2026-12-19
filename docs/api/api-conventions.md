@@ -286,6 +286,12 @@ async def upload(request: Request) -> None: ...
 
 A limit that is a function is read on each request, so a config reload takes effect. The 413 is problem+json with `code` `payload_too_large`, `setting` and `limit`, and its `detail` names the env var that raises the setting under the active prefix. Add the middleware outside any middleware that reads the body.
 
+## Access log
+
+`AccessLogMiddleware` writes one INFO line, `HTTP request served`, per request once it is answered. It goes through scalo's scrubbed logger with `method`, `route`, `status`, `duration_ms` and `client`. `route` is the matched route's template, so a value in the path never reaches the log, and `__unmatched__` when nothing matched. A handler that raises logs as 500. `/healthz`, `/livez`, `/readyz` and `/metrics` write no line, and `skip_paths=` changes the set.
+
+`scalo.metrics.http_server.route_template(scope)` gives the same template to other code. Where a parameter in a router prefix stops it naming the full template, it returns the route's own template, or `unresolved=` when given. The request histogram passes `__unresolved__`.
+
 ## Conformance
 
 `check_conformance(app, hierarchy, allow=..., exempt=..., spec=None)` walks `app.routes` and the spec and reports each operation that breaks a rule. `assert_conformant(...)` raises `AssertionError` with the report, for a test:
@@ -355,5 +361,7 @@ Each public name and what it is:
 `check_conformance`, `assert_conformant`, `ConformanceReport`, `Violation` -- The conformance check
 
 `RequestBodyCapMiddleware`, `body_limit`, `TOO_LARGE_CODE`, `DEFAULT_BODY_SETTING` -- The request body cap
+
+`AccessLogMiddleware`, `ACCESS_LINE` -- The access log
 
 scalo-rs has no counterpart: this is a control-plane concern, and scalo-rs serves the data plane.

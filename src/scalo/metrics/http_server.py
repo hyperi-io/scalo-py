@@ -156,8 +156,8 @@ def _full_template(scope: Scope, route: Any, template: str) -> str | None:
     return mount_template + between + template
 
 
-def _route_template(scope: Scope) -> str:
-    """The matched route's full template (``/api/items/{item_id}``), never the raw path.
+def route_template(scope: Scope, *, unresolved: str | None = None) -> str:
+    """Return the matched route's full template (``/api/items/{item_id}``), never the raw path.
 
     FastAPI matches an included router lazily, so the route on the scope carries only its
     own router's prefix. Mount paths come from the mounts' own templates, walked from the
@@ -166,13 +166,23 @@ def _route_template(scope: Scope) -> str:
     path, as the part before the route rendered with its matched values, and only when
     every matched value is the route's own. The label is built from templates and that
     static text, so the route table bounds its values.
+
+    Args:
+        scope: The ASGI scope, after the router has matched.
+        unresolved: Returned where the full template can't be named without a request value.
+            None returns the route's own template there, which lacks the prefixes above it.
+
+    Returns:
+        The template, ``UNMATCHED_ROUTE`` when no route matched.
     """
     route = scope.get("route")
     template = getattr(route, "path", None)
     if not isinstance(template, str):
         return UNMATCHED_ROUTE
     label = _full_template(scope=scope, route=route, template=template)
-    return UNRESOLVED_ROUTE if label is None else label
+    if label is not None:
+        return label
+    return template if unresolved is None else unresolved
 
 
 def _method(scope: Scope) -> str:
@@ -232,7 +242,7 @@ class HttpServerMetricsMiddleware:
             await self._app(scope, receive, recording_send)
         finally:
             try:
-                endpoint = _route_template(scope=scope)
+                endpoint = route_template(scope, unresolved=UNRESOLVED_ROUTE)
             except Exception:
                 # A route tree the label cannot be read from still records the sample.
                 endpoint = UNRESOLVED_ROUTE
