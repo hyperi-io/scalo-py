@@ -13,6 +13,7 @@ The container itself is pinned by tests/integration/test_shared_service_containe
 
 import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ from scalo.deployment.test_support.shared_service import (
     run_owner_pid,
     shared_name,
     sweep_removes,
+    transient_pull_error,
 )
 
 _DOCKER_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
@@ -226,3 +228,58 @@ def test_pet_object_names_carry_the_run_and_start(monkeypatch):
     assert first.startswith("test_ab12cd34_1793500000_test_rbac_tenant_a_read_")
     assert first != second
     assert re.fullmatch(r"[a-z0-9_]+", first)
+
+
+_TIMEOUT = (
+    'Error response from daemon: Get "https://ghcr.io/token?scope=repository%3Ax%3Apull": '
+    "context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+)
+_DENIED = "Error response from daemon: denied: requested access to the resource is denied"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "transient"),
+    [
+        pytest.param(_TIMEOUT, True, id="token-timeout"),
+        pytest.param("net/http: TLS handshake timeout", True, id="tls-timeout"),
+        pytest.param("read tcp 10.0.0.1:443: read: connection reset by peer", True, id="reset"),
+        pytest.param("toomanyrequests: retry-after: 30", True, id="rate-limit"),
+        pytest.param("received unexpected HTTP status: 503 Service Unavailable", True, id="unavailable"),
+        pytest.param(_DENIED, False, id="denied"),
+        pytest.param("manifest unknown", False, id="manifest-unknown"),
+        pytest.param("Conflict. The container name is already in use", False, id="conflict"),
+        pytest.param("", False, id="empty"),
+    ],
+)
+def test_only_a_registry_fault_that_clears_is_transient(stderr, transient):
+    assert transient_pull_error(stderr) is transient
+
+
+@pytest.mark.parametrize(
+    ("results", "calls", "returncode"),
+    [
+        pytest.param([(1, _TIMEOUT), (0, "")], 2, 0, id="timeout-then-created"),
+        pytest.param([(1, _TIMEOUT)] * 3, 3, 1, id="three-timeouts-give-up"),
+        pytest.param([(1, _DENIED)], 1, 1, id="denied-not-retried"),
+        pytest.param([(0, "")], 1, 0, id="created-first-time"),
+    ],
+)
+def test_a_create_retries_only_a_transient_pull(monkeypatch, results, calls, returncode):
+    from scalo.backoff import Backoff
+    from scalo.deployment.test_support import shared_service
+
+    script = list(results)
+    seen: list[tuple[str, ...]] = []
+
+    def scripted(*args, env=None, timeout=0.0):
+        seen.append(args)
+        code, stderr = script.pop(0)
+        return subprocess.CompletedProcess(["docker", *args], code, "", stderr)
+
+    monkeypatch.setattr(shared_service, "docker", scripted)
+    monkeypatch.setattr(shared_service, "_PULL_BACKOFF", Backoff(0.0, 0.0))
+
+    out = shared_service._docker_create(["create", "--name", "n", "img"], None)
+
+    assert len(seen) == calls
+    assert out.returncode == returncode

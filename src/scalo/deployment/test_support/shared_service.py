@@ -69,6 +69,8 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+from scalo.backoff import Backoff
+
 LEASE_SECONDS = 4 * 3600
 """How long a container stays another host's after its owner labels it: past
 the longest full run, so a sweep from elsewhere never takes a live one."""
@@ -81,6 +83,19 @@ _POLL_SECONDS = 0.25
 # A first pull of a database image can take minutes, and comes before the startup deadline.
 _CREATE_TIMEOUT_SECONDS = 600.0
 _DOCKER_TIMEOUT_SECONDS = 120.0
+_PULL_ATTEMPTS = 3
+_PULL_BACKOFF = Backoff(2.0, 30.0)
+_TRANSIENT_PULL = (
+    "context deadline exceeded",
+    "Client.Timeout",
+    "i/o timeout",
+    "TLS handshake timeout",
+    "connection reset by peer",
+    "toomanyrequests",
+    "502 Bad Gateway",
+    "503 Service Unavailable",
+    "504 Gateway Timeout",
+)
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 _WILDCARD = frozenset({"0.0.0.0", "::", "[::]", "*"})
 _SECRET_ALPHABET = string.ascii_letters + string.digits
@@ -632,12 +647,27 @@ def _create(suite: Suite, spec: ServiceSpec, name: str, daemon: Daemon, owner: i
         args += ["--entrypoint", spec.entrypoint]
     args += [spec.image, *spec.args]
     env = {**os.environ, **dict.fromkeys(spec.secret_env, secret)} if spec.secret_env else None
-    out = docker(*args, env=env, timeout=_CREATE_TIMEOUT_SECONDS)
+    out = _docker_create(args, env)
     if out.returncode == 0:
         return True
     if "already in use" in out.stderr or "Conflict" in out.stderr:
         return False
     raise SharedServiceError(f"docker create {name}: {out.stderr.strip()}")
+
+
+def transient_pull_error(stderr: str) -> bool:
+    """Return True for a registry failure that clears on its own, such as a timeout or a rate limit."""
+    return any(marker in stderr for marker in _TRANSIENT_PULL)
+
+
+def _docker_create(args: Sequence[str], env: Mapping[str, str] | None) -> subprocess.CompletedProcess[str]:
+    """Run ``docker create``, again after a wait while its image pull fails transiently."""
+    for failures in range(1, _PULL_ATTEMPTS):
+        out = docker(*args, env=env, timeout=_CREATE_TIMEOUT_SECONDS)
+        if out.returncode == 0 or not transient_pull_error(out.stderr):
+            return out
+        time.sleep(_PULL_BACKOFF.delay(failures))
+    return docker(*args, env=env, timeout=_CREATE_TIMEOUT_SECONDS)
 
 
 def _stage_files(spec: ServiceSpec, name: str, host: str) -> None:
