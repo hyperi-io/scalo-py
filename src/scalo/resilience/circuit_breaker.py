@@ -21,7 +21,7 @@ multiple threads or async tasks.
 import threading
 import time
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -50,6 +50,10 @@ class CircuitBreakerConfig:
 
     failure_window: float | None = None
     """Seconds a failure counts toward ``failure_threshold``. None counts every failure since the last success."""
+
+    is_failure: Callable[[Exception], bool] | None = None
+    """Whether an exception from the call means the downstream failed. False counts it as a success, such as a 404
+    the downstream answered. None counts every exception. A cancel or other non-``Exception`` is always a failure."""
 
 
 class CircuitBreakerError(Exception):
@@ -157,8 +161,8 @@ class CircuitBreaker:
             return
         try:
             yield True
-        except BaseException:
-            self.record_failure()
+        except BaseException as exc:
+            self._record(exc)
             raise
         else:
             self.record_success()
@@ -231,10 +235,7 @@ class CircuitBreaker:
         return self
 
     def __exit__(self, exc_type: type | None, exc_val: BaseException | None, exc_tb: object) -> bool:
-        if exc_type is None:
-            self.record_success()
-        else:
-            self.record_failure()
+        self._record(exc_val)
         # Never swallow the exception
         return False
 
@@ -248,6 +249,14 @@ class CircuitBreaker:
         return self.__exit__(exc_type, exc_val, exc_tb)
 
     # -- Internal --
+
+    def _record(self, exc: BaseException | None) -> None:
+        """Record the call's outcome: success with no exception or one ``is_failure`` clears, else failure."""
+        classify = self._config.is_failure
+        if exc is None or (isinstance(exc, Exception) and classify is not None and not classify(exc)):
+            self.record_success()
+        else:
+            self.record_failure()
 
     def _evaluate_state(self) -> CircuitState:
         """Evaluate and potentially transition state.

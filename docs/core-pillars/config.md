@@ -82,13 +82,22 @@ With no prefix no env var reaches the cascade, as in scalo-rs, and `get_config()
 
 `ServiceApp` does that with its `env_prefix` class attribute, then adopts the result as the module-level `settings` with `adopt_config()`. The `config` it hands `run_service` is therefore `settings`, prefixed and carrying the `--config` file, and so is everything that reads `settings` directly: the version check, span export, the expression profile and the Kafka health thresholds. Env keys exported bare, or under another prefix, stop reaching them. scalo hard-codes no brand.
 
-A double underscore after the prefix reads the same, so `MYAPP__DATABASE__HOST` sets `database.host`, as scalo-rs reads it and as the contract's secret env vars are spelt. Three `get_config()` options cover an app whose env names were chosen before it moved onto the cascade:
+A double underscore after the prefix reads the same, so `MYAPP__DATABASE__HOST` sets `database.host`, as scalo-rs reads it and as the contract's secret env vars are spelt. Four `get_config()` options cover an app whose env names were chosen before it moved onto the cascade:
 
 - `env_map={"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}` -- Reads each named var into its dotted key, whatever the prefix. The prefix rule skips a mapped name
 - `env_raw=True` -- Keeps every env value as the text the env holds, so `2.2` stays `"2.2"` and `@int 5` stays `"@int 5"` for the app's model to convert. By default values are typed as the env-key section above says
 - `env_empty_as_unset=False` -- Sets the key to `""` for a var set to `""`. By default the var is skipped and the layers beneath decide the key, as in scalo-rs
+- `env_empty_as_set=["MYAPP_DATABASE__PASSWORD"]` -- Sets the key to `""` for the named vars alone, while every other empty var is skipped
 
 The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result.
+
+`load_typed(Model, **get_config_kwargs)` reads the same cascade into a pydantic model, as scalo-rs's `load_typed` does. The model's defaults sit beneath the cascade, and a value that doesn't fit the model raises `ValidationError`, so `extra="forbid"` catches a misspelt key. An all-caps key, as an env var writes it, matches the lowercase field.
+
+```python
+from scalo.config import load_typed
+
+settings = load_typed(Settings, env_prefix="MYAPP", additional_files=["/config/app.yaml"])
+```
 
 A var whose value isn't UTF-8 reads as unset, as in scalo-rs, with one warning naming it and never its value. The same holds for scalo's control vars, `<PREFIX>_CONFIG` and `CLI_CONFIG`, and an `env:` secret.
 

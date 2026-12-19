@@ -62,12 +62,14 @@ class EnvLayer:
         env_map: Env var name to dotted config key, read whatever the prefix.
         raw: Keep every value as the string the env holds.
         empty_as_unset: Skip a variable set to the empty string, as scalo-rs does.
+        empty_as_set: Variable names whose empty value sets the key to "" whatever ``empty_as_unset`` says.
     """
 
     prefix: str = ""
     env_map: Mapping[str, str] = field(default_factory=dict)
     raw: bool = False
     empty_as_unset: bool = True
+    empty_as_set: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         keys: dict[str, str] = {}
@@ -86,18 +88,20 @@ class EnvLayer:
         if self.prefix:
             head = f"{self.prefix.upper()}_"
             for name, value in environ.items():
-                if not name.startswith(head) or name in self.env_map:
+                if not name.startswith(head) or name in self.env_map or self._skipped(name, value):
                     continue
                 key = name.removeprefix(head)
                 key = key.removeprefix("_")
                 if key and is_utf8(name, value):
                     data[key] = value
         for name, dotted in self.env_map.items():
-            if name in environ and is_utf8(name, environ[name]):
+            if name in environ and not self._skipped(name, environ[name]) and is_utf8(name, environ[name]):
                 data[dotted.upper().replace(".", "__")] = environ[name]
-        if self.empty_as_unset:
-            data = {key: value for key, value in data.items() if value != ""}
         return data
+
+    def _skipped(self, name: str, value: str) -> bool:
+        """Return True for an empty value this layer reads as unset."""
+        return value == "" and self.empty_as_unset and name not in self.empty_as_set
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +193,9 @@ def _load(
 def loader_module(layer: EnvLayer) -> str:
     """Register a Dynaconf loader for ``layer`` and return the import path to list in ``loaders``."""
     digest = hashlib.sha256(
-        repr((layer.prefix, sorted(layer.env_map.items()), layer.raw, layer.empty_as_unset)).encode()
+        repr(
+            (layer.prefix, sorted(layer.env_map.items()), layer.raw, layer.empty_as_unset, sorted(layer.empty_as_set))
+        ).encode()
     ).hexdigest()[:16]
     name = f"{__name__}._loader_{digest}"
     if name not in sys.modules:

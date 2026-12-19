@@ -166,6 +166,21 @@ def test_the_contract_fixture_secret_env_var_lands_at_its_key(monkeypatch, setti
             id="empty-mapped-as-unset",
         ),
         pytest.param({"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}}, {}, "hunts.hunt_dir", "/file", id="map-unset"),
+        pytest.param({"env_empty_as_set": ["P_STACK"]}, {"P_STACK": ""}, "stack", "", id="empty-set-per-var"),
+        pytest.param(
+            {"env_empty_as_set": ["P_STACK"]},
+            {"P_DATABASE__HOST": ""},
+            "database.host",
+            "file-host",
+            id="empty-set-other-var",
+        ),
+        pytest.param(
+            {"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}, "env_empty_as_set": ["MYAPP_HUNTS_DIR"]},
+            {"MYAPP_HUNTS_DIR": ""},
+            "hunts.hunt_dir",
+            "",
+            id="empty-set-mapped-var",
+        ),
         pytest.param(
             {"env_map": {"MYAPP_HUNTS_DIR": "hunts.hunt_dir"}},
             {"MYAPP_HUNTS_DIR": "/env"},
@@ -249,6 +264,15 @@ def test_refuses_an_empty_map_name():
         pytest.param(EnvLayer(env_map={"A": "x.y"}), {"A": "1", "B": "2"}, {"X__Y": "1"}, id="no-prefix-reads-the-map"),
         pytest.param(EnvLayer(prefix="P"), {"P_A": "", "P_B": "x"}, {"B": "x"}, id="empty-is-unset"),
         pytest.param(EnvLayer(prefix="P", empty_as_unset=False), {"P_A": ""}, {"A": ""}, id="empty-kept-when-asked"),
+        pytest.param(
+            EnvLayer(prefix="P", empty_as_set=frozenset({"P_A"})),
+            {"P_A": "", "P_B": ""},
+            {"A": ""},
+            id="empty-set-per-var",
+        ),
+        pytest.param(
+            EnvLayer(prefix="P", env_map={"M": "a"}), {"P_A": "x", "M": ""}, {"A": "x"}, id="empty-map-keeps-prefixed"
+        ),
     ],
 )
 def test_items(layer, environ, expected):

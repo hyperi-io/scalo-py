@@ -55,11 +55,12 @@ cfg = CircuitBreakerConfig(
     reset_timeout=30.0,     # seconds to wait in OPEN before probing
     half_open_max_calls=1,  # number of probe calls in HALF_OPEN
     failure_window=None,    # seconds a failure counts toward failure_threshold
+    is_failure=None,        # which exceptions count as failures
 )
 ```
 
 Defaults match Rust: `failure_threshold=5`, `reset_timeout=30.0`,
-`half_open_max_calls=1`. `failure_window` defaults to `None`, which counts every failure since the last success. A number counts a failure for that many seconds.
+`half_open_max_calls=1`. `failure_window` defaults to `None`, which counts every failure since the last success. A number counts a failure for that many seconds. `is_failure` takes the exception and returns whether the downstream failed, so a 404 it answered can count as a success. A cancel, or any other exception outside `Exception`, is always a failure.
 
 ## Using the breaker
 
