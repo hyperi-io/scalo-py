@@ -21,7 +21,7 @@ can be drift-checked against a fresh regeneration. See
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -55,10 +55,86 @@ def config_schema_json(model: type[BaseModel]) -> dict[str, Any]:
     explicit ``json_schema_extra={"x-scalo-secret": True}``. A secret field ends
     ``"x-scalo-secret": true, "writeOnly": true``, the keys and order scalo-rs's
     ``SensitiveString`` emits.
+
+    A secret's ``default``, on its own subschema and inside every ancestor's
+    ``default`` object, is ``""`` (each string in it, for a list). A field is secret
+    when its subschema, through ``$ref``, ``anyOf`` or ``items``, carries
+    ``x-scalo-secret``. No default carries the redaction mask or the value. A
+    ``null`` default stays ``null``, and ``description``, ``title`` and ``examples``
+    are left as written.
     """
     schema = model.model_json_schema()
     _mark_secrets(schema)
+    _blank_secret_defaults(schema, schema.get("$defs", {}))
     return schema
+
+
+_SCHEMA_MAPS = ("properties", "patternProperties", "$defs")
+_SCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems")
+_SCHEMA_SINGLES = ("items", "additionalProperties", "not")
+_LOCAL_REF = "#/$defs/"
+
+
+def _subschemas(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the subschemas ``node`` holds under the keywords pydantic emits."""
+    found: list[Any] = []
+    for key in _SCHEMA_MAPS:
+        found.extend((node.get(key) or {}).values())
+    for key in _SCHEMA_LISTS:
+        found.extend(node.get(key) or [])
+    found.extend(node.get(key) for key in _SCHEMA_SINGLES)
+    return [child for child in found if isinstance(child, dict)]
+
+
+def _resolve(node: dict[str, Any], defs: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Return the ``$defs`` entry a local ``$ref`` in ``node`` names, or None."""
+    ref = node.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith(_LOCAL_REF):
+        return None
+    target = defs.get(ref.removeprefix(_LOCAL_REF).replace("~1", "/").replace("~0", "~"))
+    return target if isinstance(target, dict) else None
+
+
+def _is_secret(node: dict[str, Any], defs: Mapping[str, Any], seen: frozenset[int] = frozenset()) -> bool:
+    """Return True when ``node``, its ``$ref`` target or a union member is a secret string."""
+    if id(node) in seen:
+        return False
+    if node.get(_SECRET_MARKER) is True:
+        return True
+    seen = seen | {id(node)}
+    target = _resolve(node, defs)
+    if target is not None and _is_secret(target, defs, seen):
+        return True
+    members = [m for key in ("allOf", "anyOf", "oneOf") for m in node.get(key) or [] if isinstance(m, dict)]
+    return any(_is_secret(member, defs, seen) for member in members)
+
+
+def _scrub(node: Any, value: Any, defs: Mapping[str, Any]) -> Any:
+    """Return ``value`` with every part the subschema ``node`` marks secret replaced by ``""``."""
+    if value is None or not isinstance(node, dict):
+        return value
+    if _is_secret(node, defs):
+        return ["" for _ in value] if isinstance(value, list) else ""
+    for member in [_resolve(node, defs), *node.get("allOf", []), *node.get("anyOf", []), *node.get("oneOf", [])]:
+        value = _scrub(member, value, defs)
+    if isinstance(value, dict):
+        properties = node.get("properties") or {}
+        extra = node.get("additionalProperties")
+        for key in value:
+            value[key] = _scrub(properties.get(key, extra), value[key], defs)
+    elif isinstance(value, list):
+        prefix = node.get("prefixItems") or []
+        items = node.get("items")
+        value = [_scrub(prefix[i] if i < len(prefix) else items, item, defs) for i, item in enumerate(value)]
+    return value
+
+
+def _blank_secret_defaults(node: dict[str, Any], defs: Mapping[str, Any]) -> None:
+    """Recursively blank the secrets in every ``default`` across ``node`` and its subschemas."""
+    if "default" in node:
+        node["default"] = _scrub(node, node["default"], defs)
+    for child in _subschemas(node):
+        _blank_secret_defaults(child, defs)
 
 
 def _mark_secrets(node: Any) -> None:

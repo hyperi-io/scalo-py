@@ -215,6 +215,78 @@ def test_nested_secret_is_marked_inside_defs() -> None:
     assert list(key)[-2:] == SECRET_TAIL, key
 
 
+class _Sasl(BaseModel):
+    username: str = "u"
+    password: SecretStr = SecretStr("hunter2")
+    token: str = Field("tok-value", json_schema_extra={"x-scalo-secret": True})
+
+
+class _SecretDefaults(BaseModel):
+    api_key: SecretStr = SecretStr("k-value")
+    token: str = Field("tok-value", json_schema_extra={"x-scalo-secret": True})
+    maybe_key: SecretStr | None = SecretStr("k-value")
+    unset_key: SecretStr | None = None
+    sasl: _Sasl = _Sasl()
+    maybe_sasl: _Sasl | None = _Sasl()
+    sasls: list[_Sasl] = [_Sasl()]
+    keyring: dict[str, SecretStr] = {"main": SecretStr("k-value")}
+    key_list: list[SecretStr] = [SecretStr("k-value"), SecretStr("k-value")]
+    token_list: list[str] = Field(["tok-value", "tok-value"], json_schema_extra={"x-scalo-secret": True})
+    pair: tuple[str, SecretStr] = ("left", SecretStr("k-value"))
+    required_key: SecretStr
+    host: str = Field("broker:9092", description="Never logged as **********.")
+
+
+_BLANKED_SASL = {"username": "u", "password": "", "token": ""}
+_MISSING = object()
+
+
+def _defaults(node: object) -> list[object]:
+    """Every ``default`` value anywhere in ``node``."""
+    if isinstance(node, dict):
+        found = [node["default"]] if "default" in node else []
+        return found + [d for key, value in node.items() if key != "default" for d in _defaults(value)]
+    if isinstance(node, list):
+        return [d for item in node for d in _defaults(item)]
+    return []
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param(("properties", "api_key"), "", id="secretstr default"),
+        pytest.param(("properties", "token"), "", id="marker default"),
+        pytest.param(("properties", "maybe_key"), "", id="optional secretstr default"),
+        pytest.param(("properties", "unset_key"), None, id="null secret default stays null"),
+        pytest.param(("$defs", "_Sasl", "properties", "password"), "", id="nested secretstr default"),
+        pytest.param(("$defs", "_Sasl", "properties", "token"), "", id="nested marker default"),
+        pytest.param(("properties", "sasl"), _BLANKED_SASL, id="nested model default"),
+        pytest.param(("properties", "maybe_sasl"), _BLANKED_SASL, id="optional nested model default"),
+        pytest.param(("properties", "sasls"), [_BLANKED_SASL], id="list of models default"),
+        pytest.param(("properties", "keyring"), {"main": ""}, id="map of secrets default"),
+        pytest.param(("properties", "key_list"), ["", ""], id="list of secrets default"),
+        pytest.param(("properties", "token_list"), ["", ""], id="marked list default"),
+        pytest.param(("properties", "pair"), ["left", ""], id="tuple secret element default"),
+        pytest.param(("properties", "required_key"), _MISSING, id="secret without default gets none"),
+        pytest.param(("properties", "host"), "broker:9092", id="non-secret default kept"),
+        pytest.param(("$defs", "_Sasl", "properties", "username"), "u", id="nested non-secret default kept"),
+    ],
+)
+def test_a_secret_default_is_blank_in_the_config_schema(path: tuple[str, ...], expected: object) -> None:
+    """A secret's default is ``""`` on its own subschema and inside every parent default."""
+    schema = config_schema_json(_SecretDefaults)
+    node = schema
+    for key in path:
+        node = node[key]
+    assert node.get("default", _MISSING) == expected, node
+    defaults = json.dumps(_defaults(schema))
+    for leaked in ("hunter2", "tok-value", "k-value", "**********"):
+        assert leaked not in defaults
+    assert schema["properties"]["host"]["description"] == "Never logged as **********."
+    assert schema["properties"]["api_key"]["x-scalo-secret"] is True
+    assert schema["properties"]["api_key"]["writeOnly"] is True
+
+
 def _contract_with_catalog() -> DeploymentContract:
     return DeploymentContract(
         app_name="demo",

@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.42 -- A secret's schema default is "" (BEHAVIOUR CHANGE)
+
+`config_schema_json` writes `""` for a secret's `default`, on its own subschema and inside every ancestor's `default` object, as scalo-rs does. 2.32.41 wrote pydantic's mask `**********` for a `SecretStr`, and the value itself for a field marked with `x-scalo-secret`. A list of secrets becomes a list of `""`, a `null` default stays `null`, and `description` is left as written.
+
+**Consumer adjustment** -- none, unless a UI showed the mask as a placeholder. A committed `config-schema.*` with a secret default fails `check_config_artifact_drift` until it is regenerated.
+
 ## 2.32.41 -- An empty flat Kafka env var is unset (BEHAVIOUR CHANGE)
 
 `config_from_env()` skips a `KAFKA_*` var set to the empty string, as the cascade and scalo-rs do, where 2.32.40 set the librdkafka key to `""`. `KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM=""` no longer turns hostname verification off.
