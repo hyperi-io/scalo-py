@@ -89,9 +89,11 @@ def test_an_exhausted_budget_reports_every_attempt_it_made(records):
     with pytest.raises(ServiceUnavailable) as ei:
         r.run(_always_down(calls))
 
-    assert len(calls) == 4
-    assert str(ei.value) == "Test unreachable after 3s (4 attempts): down"
-    assert _logged(records, "Test unavailable after resilience budget exhausted")["extra"]["attempts"] == 4
+    # Waits of 1s +/-20% fit three or four retries into the 3s budget.
+    attempts = len(calls)
+    assert attempts in {4, 5}
+    assert str(ei.value) == f"Test unreachable after 3s ({attempts} attempts): down"
+    assert _logged(records, "Test unavailable after resilience budget exhausted")["extra"]["attempts"] == attempts
 
 
 def test_a_recovery_reports_every_attempt_it_took(records):
@@ -185,3 +187,19 @@ def test_disabled_config_passes_through_raw():
 
     with pytest.raises(ConnectionError):
         r.run(op)  # disabled: no retry, the raw error surfaces
+
+
+def test_retry_waits_are_spread_around_the_nominal_delay():
+    clock = FakeClock()
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock.sleep(seconds)
+
+    r = _build(clock, config=ResilienceConfig(wait_initial=1.0, wait_max=1.0, budget_seconds=60.0))
+    r._sleep = sleep
+    with pytest.raises(ServiceUnavailable):
+        r.run(_always_down([]))
+    assert all(0.8 <= wait <= 1.2 for wait in slept[:-1])
+    assert len({round(wait, 6) for wait in slept}) > 1

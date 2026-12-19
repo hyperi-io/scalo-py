@@ -253,6 +253,8 @@ off exponentially (`wait_initial` -> `wait_max`, multiplied by
 `wait_multiplier` each attempt) and retries until `budget_seconds` runs
 out, then raises `unavailable_exc` (default `ServiceUnavailable`).
 
+Each wait is spread by +/-20%, as `scalo.backoff` spreads it, so a fleet that lost the dependency together doesn't retry in step.
+
 A caller that wants to wait out an outage forever, with nothing else to do until the dependency comes back, sets `budget_seconds=math.inf` and `waking_budget_seconds=math.inf`. `run()` then never raises `ServiceUnavailable`, though a non-transient error still re-raises.
 
 ## Reconnecting resilience API
