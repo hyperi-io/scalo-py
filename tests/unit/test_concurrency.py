@@ -88,6 +88,111 @@ class TestRunBlocking:
         assert len(ticks) == 3
 
 
+async def _until(event: threading.Event) -> None:
+    """Wait for a thread event without blocking the loop, bounded at 5s."""
+    assert await asyncio.wait_for(asyncio.to_thread(event.wait, 5), timeout=6)
+
+
+class TestRunBlockingNativeCancel:
+    async def test_waits_for_thread_then_raises(self):
+        started, release, ended = (threading.Event() for _ in range(3))
+
+        def work() -> str:
+            started.set()
+            release.wait(5)
+            ended.set()
+            return "x"
+
+        task = asyncio.create_task(run_blocking(work))
+        await _until(started)
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=0.2)
+        assert not done
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        assert ended.is_set()
+        assert task.cancelled()
+
+    async def test_repeated_cancel_still_waits(self):
+        started, release = threading.Event(), threading.Event()
+
+        def work() -> None:
+            started.set()
+            release.wait(5)
+
+        task = asyncio.create_task(run_blocking(work))
+        await _until(started)
+        for _ in range(3):
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=0.05)
+            assert not done
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+
+    async def test_abandon_on_cancel_returns_at_once(self):
+        started, release = threading.Event(), threading.Event()
+
+        def work() -> None:
+            started.set()
+            release.wait(5)
+
+        task = asyncio.create_task(run_blocking(work, abandon_on_cancel=True))
+        await _until(started)
+        task.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, timeout=2)
+        finally:
+            release.set()
+
+    async def test_error_in_cancelled_call_is_not_left_unretrieved(self):
+        started, release = threading.Event(), threading.Event()
+
+        def work() -> None:
+            started.set()
+            release.wait(5)
+            raise ValueError("late failure")
+
+        task = asyncio.create_task(run_blocking(work))
+        await _until(started)
+        task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+
+    async def test_bulkhead_keeps_permit_until_thread_ends(self):
+        bulkhead = Bulkhead("native-cancel", limit=1)
+        started, release = threading.Event(), threading.Event()
+
+        def work() -> None:
+            started.set()
+            release.wait(5)
+
+        async def guarded() -> None:
+            async with bulkhead:
+                await run_blocking(work)
+
+        first = asyncio.create_task(guarded())
+        await _until(started)
+        first.cancel()
+        second_entered = asyncio.Event()
+
+        async def second() -> None:
+            async with bulkhead:
+                second_entered.set()
+
+        second_task = asyncio.create_task(second())
+        await asyncio.sleep(0.1)
+        assert not second_entered.is_set()
+        release.set()
+        await asyncio.wait_for(second_task, timeout=5)
+        assert second_entered.is_set()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+
+
 # ---------------------------------------------------------------------------
 # make_async
 # ---------------------------------------------------------------------------

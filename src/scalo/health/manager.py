@@ -231,7 +231,7 @@ class HealthManager:
                 return await check.fn()
             from scalo.concurrency import run_blocking
 
-            result = await run_blocking(check.fn)
+            result = await run_blocking(check.fn, abandon_on_cancel=True)
             # A lambda or an object with an async __call__ hands back its coroutine unrun.
             return await result if inspect.isawaitable(result) else result
 

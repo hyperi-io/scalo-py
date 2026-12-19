@@ -78,7 +78,8 @@ class AsyncKafkaConsumer:
     async def close(self) -> None:
         """Close the consumer."""
         if not self._closed:
-            await run_blocking(self._consumer.close)
+            # librdkafka's close takes no timeout, so a shutdown deadline abandons it rather than wait.
+            await run_blocking(self._consumer.close, abandon_on_cancel=True)
             self._closed = True
             if self._group_series is not None:
                 self._group_series.close()
