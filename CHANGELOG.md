@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.41](https://github.com/hyperi-io/scalo-py/compare/v2.32.40...v2.32.41) (2026-12-19)
+
+### Bug Fixes
+
+* **deps:** pin scalo-rs fixtures at 303c4844 for public-rest ([ac8feec](https://github.com/hyperi-io/scalo-py/commit/ac8feec76f468415ef6c6118f724044f1427a2e9))
+* **deps:** update the ClickHouse test image to 26.3.77.6 ([4e71cca](https://github.com/hyperi-io/scalo-py/commit/4e71ccaae2464fab59d78f72abaca9a314478d81))
+* **kafka:** treat empty flat Kafka env vars as unset ([37b751c](https://github.com/hyperi-io/scalo-py/commit/37b751c9793d597c0ccfa55a5f8529b59a4012b2))
+
 ## [2.32.40](https://github.com/hyperi-io/scalo-py/compare/v2.32.39...v2.32.40) (2026-12-19)
 
 ### Bug Fixes
