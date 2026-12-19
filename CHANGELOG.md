@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.40](https://github.com/hyperi-io/scalo-py/compare/v2.32.39...v2.32.40) (2026-12-19)
+
+### Bug Fixes
+
+* **concurrency:** wait for run_blocking's thread on a native cancel ([86a75d4](https://github.com/hyperi-io/scalo-py/commit/86a75d4bcfb72418f500251a8127ecea1cd0435b))
+* **crypto:** add the public-rest TLS exception ([7d51575](https://github.com/hyperi-io/scalo-py/commit/7d5157596855c960f9a657b3ec6417e2f6c71746))
+
 ## [2.32.39](https://github.com/hyperi-io/scalo-py/compare/v2.32.38...v2.32.39) (2026-12-19)
 
 ### Bug Fixes
