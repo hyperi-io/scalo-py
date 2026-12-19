@@ -127,7 +127,7 @@ Each module under `src/scalo/` and what you import from it.
 ### Feature modules for data and APIs
 
 - `api` exports `Hierarchy`, `install`, `scalo_extra`, `permission`, `PreconditionHeaders`, `ListParams`, `Page`, `ProblemError` and `assert_conformant` (the `api` extra).
-- `ddl` exports `EngineResolver` and `parse_engine`: ClickHouse table-engine selection.
+- `ddl` exports `EngineResolver` and `parse_engine`, ClickHouse table-engine selection, and `is_cloud`, `cluster_name` and `require_replication`, which refuses a self-hosted server a Replicated database can't run on.
 - `expression` exports `evaluate`, `evaluate_condition`, `validate` and `compile_expression`.
 - `grippo` re-exports grippo's public names.
 - `rules` exports `RuleSet`, `Clamp` and `RuleUsage`.
