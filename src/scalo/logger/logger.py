@@ -41,6 +41,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from grippo.text import escape_line_breaks
+
 from scalo._env_compat import control_flag, control_var
 from scalo._loguru import logger as _logger
 from scalo._text import control_escapes
@@ -313,9 +315,6 @@ _MAX_FIELD_DEPTH = 32
 # Keys and strings a record scrubs inside its field containers, on the caller's thread.
 _FIELD_SCRUB_BUDGET = 64
 
-# JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
-_LINE_BREAK_ESCAPES = str.maketrans({code: f"\\u{code:04x}" for code in (*range(0x80, 0xA0), 0x2028, 0x2029)})
-
 # A text line's message keeps tab, but any other control or line separator would forge a line or a terminal escape.
 _TEXT_ESCAPES = control_escapes(keep="\t")
 
@@ -342,7 +341,7 @@ def _render_field_value(value) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
     # A space, `=` or `"` would split the pair; a control or separator character would break the line.
     if not text or not text.isprintable() or any(char in ' ="' for char in text):
-        return json.dumps(text, ensure_ascii=False).translate(_LINE_BREAK_ESCAPES)
+        return escape_line_breaks(json.dumps(text, ensure_ascii=False))
     return text
 
 
@@ -397,7 +396,8 @@ def _json_line(record, root: Mapping[str, str], over: int = 0) -> str:
         entry["spans"] = spans
     entry.update(root)
     text = json.dumps(entry, default=str, ensure_ascii=False, separators=(",", ":"))
-    return text.translate(_LINE_BREAK_ESCAPES) + "\n"
+    # JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
+    return escape_line_breaks(text) + "\n"
 
 
 _SERVICE_ACCOUNT_NAMESPACE = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"

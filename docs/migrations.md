@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.44 -- scalo needs grippo 0.5.6, which masks more credentials (BEHAVIOUR CHANGE)
+
+scalo needs `grippo>=0.5.6,<0.6`. A credential after a coloured auth scheme is masked, and so is a sudo `PWD` unless it's unquoted, absolute and before `USER=`. A colour reset after a masked value stays outside the mask.
+
+**Consumer adjustment** -- none, unless a test expects one of those values in a log line.
+
 ## 2.32.43 -- scalo needs grippo 0.5.5, which leaves log prose unmasked (BEHAVIOUR CHANGE)
 
 scalo needs `grippo>=0.5.5,<0.6`. A field name such as `pass`, `auth` or `token` after an English word no longer masks the value, so `Tests pass: 12` and `Did not pass: quality` log as written. `otp` and `pin` still mask after any word.
