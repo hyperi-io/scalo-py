@@ -170,6 +170,35 @@ def test_the_depth_limit_keeps_the_levels_above_it(monkeypatch):
     assert tree == "<depth limit>"
 
 
+def test_the_stdlib_filter_bounds_depth_on_a_one_megabyte_stack():
+    """SensitiveDataFilter lifts the string budget but keeps grippo's depth limit, on Windows' default stack."""
+    root = node = {}
+    for _ in range(5000):
+        node["k"] = node = {}
+    node["password"] = "hunter2"
+    record = logging.LogRecord("deep", logging.WARNING, __file__, 1, "%s", (root,), None)
+    raised: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            SensitiveDataFilter().filter(record)
+        except BaseException as exc:
+            raised.append(exc)
+
+    previous = threading.stack_size(1 << 20)
+    try:
+        worker = threading.Thread(target=run)
+        worker.start()
+    finally:
+        threading.stack_size(previous)
+    worker.join(timeout=30)
+
+    assert not worker.is_alive()
+    assert not raised
+    assert "hunter2" not in repr(record.args)
+    assert "<depth limit>" in repr(record.args)
+
+
 @pytest.mark.parametrize("log_format", ["json", "text"])
 def test_a_field_whose_str_raises_is_a_placeholder_and_the_traceback_stays_scrubbed(monkeypatch, log_format):
     stream = _setup(monkeypatch, log_format)
