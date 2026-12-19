@@ -247,7 +247,9 @@ def deploy(source: str, response: Response) -> Operation[DeployProgress, DeployR
     return accept(response, operation, location=f"/api/v1/{operation.name}")
 ```
 
-`Operation[M, R]` has `name`, `done`, `metadata` (an `M`), `error` (a `Problem`) and `response` (an `R`). A pending operation has neither `error` nor `response`, and a done one has exactly one. The model checks both. `accept(response, operation, location=...)` sets the 202 and the `Location` header, and `ACCEPTED_RESPONSES` declares that header in the spec. Storing operations, running the work and serving `GET` on the polling URL are up to the app.
+`Operation[M, R]` has `name`, `done`, `metadata` (an `M`), `error` (a `Problem`) and `response` (an `R`). A pending operation has neither `error` nor `response`, and a done one has exactly one. The model checks both. `accept(response, operation, location=...)` sets the 202 and the `Location` header, and `ACCEPTED_RESPONSES` declares that header in the spec. Serving `GET` on the polling URL is up to the app, and `TaskRunner` below stores and runs the work.
+
+`TaskRunner` runs the work behind an `Operation` in memory, lost on restart. `runner.submit(kind, coro_fn, *args, held_to=orgs, reportable=(MyError,))` starts `coro_fn(*args, task=handle)`, and `handle.set_progress(50, "Halfway")` reports progress. `accept_task(response, info, location=...)` answers 202. `get`, `list` and `cancel` take `reader_orgs`, and a reader held to its orgs sees only tasks held to a subset of them. `wait_for_progress` feeds an SSE stream, and `await_terminal(task_id, wait)` waits inline. A failure's message reaches readers only for a `reportable` type. `max_active` caps pending plus running tasks with a 429 `too_many_tasks`, and `max_finished` bounds the tasks kept for polling.
 
 ## Errors: problem+json
 
@@ -363,7 +365,7 @@ Each public name and what it is:
 
 `ListParams`, `ListQuery`, `list_query`, `SortKey`, `sort_by_order`, `filter_by_search`, `Page`, `paginate`, `encode_page_token`, `decode_page_token`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`, `PAGE_TOKEN_KEY_SETTING`, `PAGE_TOKEN_TTL_SECONDS` -- Pagination
 
-`Operation`, `accept`, `ACCEPTED_RESPONSES` -- Long-running operations
+`Operation`, `accept`, `ACCEPTED_RESPONSES`, `TaskRunner`, `TaskHandle`, `TaskInfo`, `TaskStatus`, `TaskOperation`, `TaskCapacityError`, `task_operation`, `accept_task`, `MAX_ACTIVE_TASKS`, `MAX_FINISHED_TASKS`, `TASK_FAILED_MESSAGE` -- Long-running operations
 
 `ProblemError`, `Problem`, `FieldError`, `problem_response`, `install_problem_handlers`, `declare_problem_responses`, `PROBLEM_MEDIA_TYPE` -- problem+json
 
