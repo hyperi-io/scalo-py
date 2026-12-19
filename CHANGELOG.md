@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.37](https://github.com/hyperi-io/scalo-py/compare/v2.32.36...v2.32.37) (2026-12-19)
+
+### Bug Fixes
+
+* **api:** add HTTP helpers from dfe-engine ([58c0ce3](https://github.com/hyperi-io/scalo-py/commit/58c0ce3caac55a2ec5bdf344ea4fadda4a239a24)), closes [#297](https://github.com/hyperi-io/scalo-py/issues/297) [#298](https://github.com/hyperi-io/scalo-py/issues/298)
+
 ## [2.32.36](https://github.com/hyperi-io/scalo-py/compare/v2.32.35...v2.32.36) (2026-12-19)
 
 ### Bug Fixes
