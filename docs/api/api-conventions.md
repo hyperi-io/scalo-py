@@ -272,6 +272,20 @@ Each raised condition and the answer it gets:
 
 The schemas dropped are `HTTPValidationError` and `ValidationError`. A client generated from the spec that names them must move to the `Problem` schema.
 
+## Request body cap
+
+`RequestBodyCapMiddleware` refuses a write's body over its limit before anything else reads it. It refuses a declared `Content-Length` unread and counts what arrives when the header is missing or wrong. The route gets the body whole.
+
+```python
+app.add_middleware(RequestBodyCapMiddleware, max_bytes=lambda: settings.api.max_request_body_bytes)
+
+@app.put("/uploads")
+@body_limit(lambda: settings.uploads.max_bytes, setting="uploads.max_bytes")
+async def upload(request: Request) -> None: ...
+```
+
+A limit that is a function is read on each request, so a config reload takes effect. The 413 is problem+json with `code` `payload_too_large`, `setting` and `limit`, and its `detail` names the env var that raises the setting under the active prefix. Add the middleware outside any middleware that reads the body.
+
 ## Conformance
 
 `check_conformance(app, hierarchy, allow=..., exempt=..., spec=None)` walks `app.routes` and the spec and reports each operation that breaks a rule. `assert_conformant(...)` raises `AssertionError` with the report, for a test:
@@ -339,5 +353,7 @@ Each public name and what it is:
 `ProblemError`, `Problem`, `FieldError`, `problem_response`, `install_problem_handlers`, `declare_problem_responses`, `PROBLEM_MEDIA_TYPE` -- problem+json
 
 `check_conformance`, `assert_conformant`, `ConformanceReport`, `Violation` -- The conformance check
+
+`RequestBodyCapMiddleware`, `body_limit`, `TOO_LARGE_CODE`, `DEFAULT_BODY_SETTING` -- The request body cap
 
 scalo-rs has no counterpart: this is a control-plane concern, and scalo-rs serves the data plane.

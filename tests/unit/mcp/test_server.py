@@ -46,9 +46,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
 
 from scalo.api import EXTENSION, assert_conformant, etag_of
+from scalo.api.body_limits import ClientDisconnectedError, read_body_capped
 from scalo.logger import logger
 from scalo.mcp import CREATE_ETAG, DEFAULT_TOOLS_TTL_MS, PROTOCOL_VERSION, McpSpecError, mount
-from scalo.mcp.server import _ClientGoneError, _read_body
 
 SECRET = b"a-preview-secret-the-replicas-share"
 
@@ -476,7 +476,7 @@ class TestBodyLimit:
         async def receive():
             return next(received)
 
-        body = await _read_body(receive, 1024)
+        body = await read_body_capped(receive, 1024)
 
         assert (None if body is None else len(body)) == expected
 
@@ -488,8 +488,8 @@ class TestBodyLimit:
         async def receive():
             return next(received)
 
-        with pytest.raises(_ClientGoneError):
-            await _read_body(receive, 1024)
+        with pytest.raises(ClientDisconnectedError):
+            await read_body_capped(receive, 1024)
 
 
 class TestWrites:

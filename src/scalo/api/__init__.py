@@ -31,6 +31,12 @@ except ImportError as exc:
     raise ImportError("scalo.api needs the 'api' extra: pip install 'scalo[api]'") from exc
 del fastapi
 
+from .body_limits import (
+    DEFAULT_BODY_SETTING,
+    TOO_LARGE_CODE,
+    RequestBodyCapMiddleware,
+    body_limit,
+)
 from .conformance import ConformanceReport, Violation, assert_conformant, check_conformance
 from .extension import ACTION_ATTRIBUTE, EXTENSION, CliHints, McpHints, permission, scalo_extra
 from .hierarchy import DEFAULT_PLURALS, Hierarchy, OperationName
@@ -75,6 +81,7 @@ from .problems import (
 __all__ = [
     "ACCEPTED_RESPONSES",
     "ACTION_ATTRIBUTE",
+    "DEFAULT_BODY_SETTING",
     "DEFAULT_PAGE_SIZE",
     "DEFAULT_PLURALS",
     "EXTENSION",
@@ -82,6 +89,7 @@ __all__ = [
     "PAGE_TOKEN_KEY_SETTING",
     "PAGE_TOKEN_TTL_SECONDS",
     "PROBLEM_MEDIA_TYPE",
+    "TOO_LARGE_CODE",
     "CliHints",
     "ConformanceReport",
     "DryRun",
@@ -100,12 +108,14 @@ __all__ = [
     "Preconditions",
     "Problem",
     "ProblemError",
+    "RequestBodyCapMiddleware",
     "SortKey",
     "View",
     "Violation",
     "accept",
     "annotate_openapi",
     "assert_conformant",
+    "body_limit",
     "check_conformance",
     "check_preconditions",
     "declare_etag_headers",
