@@ -317,19 +317,42 @@ def test_kafka_widens_the_lists_as_scalo_rs_does(clean_settings, case):
     assert merged.tls_floor == Floor(CryptoProfile.CNSA2, "fixture" if outcome["enables_tls12"] else None)
 
 
-def test_a_kafka_exception_widens_groups_and_signatures(clean_settings):
-    tls = {
-        "exception": {
+# The schemes public_pki adds to cnsa2.
+_PUBLIC_PKI = {
+    "ecdsa_secp256r1_sha256",
+    "ecdsa_secp521r1_sha512",
+    "rsa_pss_rsae_sha512",
+    "rsa_pss_rsae_sha384",
+    "rsa_pss_rsae_sha256",
+    "rsa_pkcs1_sha512",
+    "rsa_pkcs1_sha384",
+    "rsa_pkcs1_sha256",
+}
+
+
+@pytest.mark.parametrize(
+    "exception",
+    [
+        {
             "name": "msk",
             "reason": "the brokers present a public CA chain",
             "groups": "x25519",
             "signatures": "public_pki",
-        }
-    }
+        },
+        "public-rest",
+    ],
+    ids=["spelt out", "public-rest"],
+)
+def test_a_kafka_exception_widens_groups_and_signatures(clean_settings, exception):
+    """The sigalgs compare as a set, since scalo-rs takes their order from rustls."""
+    tls = {"exception": exception}
     merged = merge_config({"bootstrap.servers": "b:9093", "security.protocol": "SSL", "tls": tls}, ADMIN_DEFAULTS)
     assert merged["ssl.cipher.suites"] == _CNSA2_KAFKA["ssl.cipher.suites"]
-    assert merged["ssl.curves.list"] == _CNSA2_KAFKA["ssl.curves.list"] + ":x25519"
-    assert merged["ssl.sigalgs.list"].startswith(_CNSA2_KAFKA["ssl.sigalgs.list"] + ":ecdsa_secp256r1_sha256:")
+    assert merged["ssl.curves.list"] == "MLKEM1024:SecP384r1MLKEM1024:secp384r1:x25519"
+    sigalgs = merged["ssl.sigalgs.list"].split(":")
+    assert sigalgs[:2] == _CNSA2_KAFKA["ssl.sigalgs.list"].split(":")
+    assert len(sigalgs) == 10
+    assert set(sigalgs[2:]) == _PUBLIC_PKI
     assert merged.tls_floor == Floor(CryptoProfile.CNSA2)
 
 
@@ -507,6 +530,9 @@ _TLS_REFUSALS = [
     ),
     ({"exception": {"name": "a", "reason": "r", "curves": "x25519"}}, "tls: TLS exception: unknown field `curves`"),
     ({"exception": {"name": "a", "reason": "r", "groups": "x9"}}, "TLS exception `a` groups: `x9` is not one"),
+    ({"profile": "cnsa2-strict", "exception": "public-rest"}, "tls: TLS exception `public-rest`: profile cnsa2-strict"),
+    ({"exception": "Public-Rest"}, "tls: TLS exception `Public-Rest` is not a built-in one: name `public-rest`"),
+    ({"exception": ["public-rest"]}, "tls: TLS exception: `exception` is neither a built-in exception's name nor"),
     ({"trust": "system"}, "tls.trust: unknown `system`, expected native, platform or bundle"),
     ({"trust": "platform"}, "tls.trust platform is Windows only for Kafka"),
     ({"trust": "bundle"}, "tls.trust bundle needs a CA file in ca_paths"),

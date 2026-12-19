@@ -30,7 +30,7 @@ import ssl
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 import scalo.crypto.catalogue as catalogue
 import scalo.crypto.iana as iana
@@ -45,9 +45,20 @@ NAME_MAX = 63
 # The exception label on a connection with none, so no exception takes it.
 NO_EXCEPTION = "none"
 
+# The exceptions written by name alone, `exception: public-rest`: each one's reason and the names it
+# adds per axis. scalo-rs's parity fixture holds the same definitions under `exception.named`.
+_BUILT_IN: dict[str, tuple[str, dict[str, tuple[str, ...]]]] = {
+    "public-rest": (
+        "a public REST API's CA chain and its x25519 key exchange are outside cnsa2, so this widens cnsa2 with "
+        "the public_pki signatures and the x25519 group",
+        {"groups": ("x25519",), "signatures": ("public_pki",)},
+    ),
+}
+
 # Names no exception takes in any case: a public-web client with no exception labels its handshakes
-# `public-web`, so an exception named after a profile would share its series.
-RESERVED_NAMES = (NO_EXCEPTION, *(profile.value for profile in CryptoProfile))
+# `public-web`, so an exception named after a profile would share its series. A built-in exception's
+# name labels the built-in's own.
+RESERVED_NAMES = (NO_EXCEPTION, *(profile.value for profile in CryptoProfile), *_BUILT_IN)
 
 _NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
 
@@ -99,9 +110,13 @@ class TlsException:
     after the profile's own, so the profile's stay preferred, and none is removed. An axis takes a list or one comma-separated string. Config builds it through this
     constructor too.
 
+    A built-in exception is written by its name alone, ``exception: public-rest`` in config or
+    :meth:`built_in` in code. ``public-rest`` adds ``signatures: public_pki`` and ``groups: x25519``, for a
+    public REST API.
+
     Attributes:
-        name: Letters, digits, ``.``, ``_`` and ``-``, at most 63, and not ``none`` or a profile name.
-            Labels the exception in its startup log line.
+        name: Letters, digits, ``.``, ``_`` and ``-``, at most 63, and not ``none``, a profile name or a
+            built-in exception's name unless it is that built-in. Labels the exception in its startup log line.
         reason: Why this peer can't do cnsa2, logged once at startup.
         extends: Published configurations to add, such as ``mozilla-intermediate``.
         versions: TLS versions to add, such as ``tls12``.
@@ -137,8 +152,9 @@ class TlsException:
         """Build and check an exception.
 
         Raises:
-            TlsExceptionError: The name is empty, too long, holds another character or is ``none``
-                or a profile name in any case, the reason is blank, or neither ``extends`` nor any axis
+            TlsExceptionError: The name is empty, too long, holds another character, is ``none`` or a
+                profile name in any case, or is a built-in exception's name in any case with another
+                reason, ``extends`` or axes, the reason is blank, or neither ``extends`` nor any axis
                 names anything.
         """
         object.__setattr__(self, "name", str(name))
@@ -150,9 +166,51 @@ class TlsException:
         object.__setattr__(self, "signatures", _names(signatures))
         self._validate()
 
+    @classmethod
+    def built_in(cls, name: str) -> Self:
+        """Return the built-in exception ``name``, matched exactly with its case: ``public-rest``.
+
+        Raises:
+            TlsExceptionError: ``name`` is not a built-in exception's.
+        """
+        definition = _BUILT_IN.get(name)
+        if definition is None:
+            names = " or ".join(f"`{built_in}`" for built_in in _BUILT_IN)
+            raise TlsExceptionError(
+                f"TLS exception `{name}` is not a built-in one: name {names}, or spell the exception with a "
+                "`name`, a `reason` and the axes it widens"
+            )
+        reason, axes = definition
+        return cls(name, reason, **axes)
+
     def names(self, axis: ExceptionAxis) -> tuple[str, ...]:
         """Return the names given for ``axis``, as written."""
         return getattr(self, axis.value)
+
+    def to_config(self) -> str | dict[str, list[str] | str]:
+        """Return the config value :func:`exception_from_config` reads back as this exception.
+
+        Returns:
+            A built-in exception's bare name, else a mapping of ``name``, ``reason`` and each key that
+            names anything.
+        """
+        if self._is_built_in():
+            return self.name
+        fields: dict[str, list[str] | str] = {"name": self.name, "reason": self.reason}
+        if self.extends:
+            fields["extends"] = list(self.extends)
+        for axis in ExceptionAxis:
+            if names := self.names(axis):
+                fields[axis.value] = list(names)
+        return fields
+
+    def _is_built_in(self) -> bool:
+        """Return whether this is a built-in exception: its exact name, reason and axes, and no ``extends``."""
+        definition = _BUILT_IN.get(self.name)
+        if definition is None or self.extends:
+            return False
+        reason, axes = definition
+        return self.reason == reason and all(self.names(axis) == axes.get(axis.value, ()) for axis in ExceptionAxis)
 
     def _validate(self) -> None:
         name = self.name
@@ -167,10 +225,15 @@ class TlsException:
                 f"TLS exception name `{name}` is reserved: `{NO_EXCEPTION}` labels the handshakes of a connection "
                 "with no exception"
             )
-        if name.lower() in RESERVED_NAMES:
+        if name.lower() in {profile.value for profile in CryptoProfile}:
             raise TlsExceptionError(
                 f"TLS exception name `{name}` is reserved: it names a TLS profile, so its handshakes would share "
                 "that profile's label"
+            )
+        if name.lower() in _BUILT_IN and not self._is_built_in():
+            raise TlsExceptionError(
+                f"TLS exception name `{name}` is reserved: it names a built-in exception, which labels its own "
+                f"handshakes: write `exception: {name.lower()}` alone for the built-in"
             )
         if not self.reason.strip():
             raise TlsExceptionError(
@@ -190,18 +253,22 @@ def exception_from_config(raw: Any) -> TlsException | None:
     """Return the exception a config section's ``exception`` value holds, through :class:`TlsException`.
 
     Args:
-        raw: The ``exception`` mapping, a :class:`TlsException` (returned as is), or None.
+        raw: A built-in exception's name such as ``public-rest``, the ``exception`` mapping, a
+            :class:`TlsException` (returned as is), or None.
 
     Returns:
         The exception, or None for None.
 
     Raises:
-        TlsExceptionError: Not a mapping, an unknown key, or what :class:`TlsException` refuses.
+        TlsExceptionError: A string that isn't a built-in exception's name with its case, neither a
+            string nor a mapping, an unknown key, or what :class:`TlsException` refuses.
     """
     if raw is None or isinstance(raw, TlsException):
         return raw
+    if isinstance(raw, str):
+        return TlsException.built_in(raw)
     if not isinstance(raw, Mapping):
-        raise TlsExceptionError("TLS exception: `exception` is not a mapping")
+        raise TlsExceptionError("TLS exception: `exception` is neither a built-in exception's name nor a mapping")
     fields = {str(key).lower(): value for key, value in raw.items()}
     unknown = sorted(set(fields) - set(_CONFIG_KEYS))
     if unknown:
