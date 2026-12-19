@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from common import hostile
 from yaml.constructor import ConstructorError
 
 import scalo._yaml as scalo_yaml
@@ -128,6 +129,31 @@ class TestLoader:
         with pytest.raises(yaml.YAMLError):
             yaml.load(broken, Loader=yaml.SafeLoader)
 
+    @pytest.mark.parametrize(
+        ("text", "refused"),
+        [
+            pytest.param(hostile.yaml_alias_bomb(4), None, id="bomb-4-levels"),
+            pytest.param(hostile.yaml_alias_bomb(5), "expand past 1000000 nodes", id="bomb-5-levels"),
+            pytest.param(hostile.yaml_alias_bomb(9), "expand past 1000000 nodes", id="bomb-9-levels"),
+            pytest.param(b"a: &a [*a]\n", "recursive alias", id="recursive-list"),
+            pytest.param(b"a: &a {b: *a}\n", "recursive alias", id="recursive-map"),
+            pytest.param(b"base: &b {k: v}\nx: {<<: *b}\ny: *b\n", None, id="merge-key"),
+        ],
+    )
+    def test_alias_replay_is_bounded(self, text, refused):
+        for stream in (text, text.decode("utf-8")):
+            if refused is None:
+                assert safe_load(stream) == yaml.load(stream, Loader=yaml.SafeLoader)
+            else:
+                with pytest.raises(yaml.YAMLError, match=refused):
+                    safe_load(stream)
+
+    def test_a_file_object_gets_the_alias_bound(self, tmp_path):
+        path = tmp_path / "bomb.yaml"
+        path.write_bytes(hostile.yaml_alias_bomb(9))
+        with path.open("rb") as stream, pytest.raises(yaml.YAMLError, match="expand past"):
+            safe_load(stream)
+
     def test_a_python_tag_is_refused_as_the_safe_loader_refuses_it(self):
         with pytest.raises(ConstructorError):
             safe_load("!!python/object/apply:os.system ['true']")
@@ -147,6 +173,17 @@ class TestFallback:
 
 
 class TestDirectoryStore:
+    def test_an_alias_bomb_table_is_skipped_and_the_rest_read(self, tmp_path):
+        (tmp_path / "bomb.yaml").write_bytes(hostile.yaml_alias_bomb(9))
+        (tmp_path / "good.yaml").write_text("k: v\n", encoding="utf-8")
+        store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+        store.start()
+        try:
+            assert store.get("bomb") is None
+            assert store.get("good") == {"k": "v"}
+        finally:
+            store.stop()
+
     def test_a_tree_of_files_reads_as_the_pure_python_loader_reads_it(self, tmp_path):
         expected: dict[str, object] = {}
         for index in range(300):

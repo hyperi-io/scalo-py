@@ -119,13 +119,21 @@ def validate(*, security_protocol: str, sasl_mechanism: str) -> None:
 
     - PLAIN credentials MUST ride SASL_SSL (never PLAIN over a plaintext transport).
     - SASL_SSL requires a mechanism.
+    - OAUTHBEARER rides SASL_SSL only, so the bearer token never crosses a plaintext transport.
+    - A mechanism needs a SASL protocol (SASL_SSL or SASL_PLAINTEXT), where the client sends it.
     """
+    if sasl_mechanism == "OAUTHBEARER" and security_protocol != "SASL_SSL":
+        raise KafkaProviderError("OAUTHBEARER requires security_protocol=SASL_SSL (never send a token over plaintext)")
     if sasl_mechanism == "PLAIN" and security_protocol != "SASL_SSL":
         raise KafkaProviderError(
             "PLAIN credentials require security_protocol=SASL_SSL (never send PLAIN over a plaintext transport)"
         )
     if security_protocol == "SASL_SSL" and not sasl_mechanism:
         raise KafkaProviderError("security_protocol=SASL_SSL requires a sasl.mechanism")
+    if sasl_mechanism and not security_protocol.startswith("SASL_"):
+        raise KafkaProviderError(
+            f"sasl.mechanism {sasl_mechanism} needs a SASL security_protocol, got {security_protocol or 'none'}"
+        )
 
 
 def provider_config(

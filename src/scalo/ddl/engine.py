@@ -204,8 +204,8 @@ class EngineResolver:
         if database in self._sensed:
             return self._sensed[database]
         try:
-            # Cloud substitutes SharedMergeTree for any MergeTree-family CREATE.
-            if self._scalar("SELECT value FROM system.settings WHERE name = 'cloud_mode'") == "1":
+            # Cloud substitutes SharedMergeTree for any MergeTree-family CREATE, and only Cloud registers it.
+            if self._scalar("SELECT name FROM system.table_engines WHERE name = 'SharedMergeTree'"):
                 return self._cache(database, Topology.REPLICATED)
 
             # A Replicated/Shared database propagates DDL and replicates data on

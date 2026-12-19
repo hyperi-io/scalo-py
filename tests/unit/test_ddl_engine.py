@@ -47,8 +47,8 @@ class _FakeClient:
     def query(self, sql: str, parameters: dict | None = None):
         self.queries.append(sql)
         self.parameters.append(parameters)
-        if "cloud_mode" in sql:
-            return _Result([[self._cloud]] if self._cloud is not None else [])
+        if "system.table_engines" in sql:
+            return _Result([["SharedMergeTree"]] if self._cloud else [])
         if "system.databases" in sql:
             return _Result([[self._db_engine]] if self._db_engine is not None else [])
         if "macro = 'cluster'" in sql:
