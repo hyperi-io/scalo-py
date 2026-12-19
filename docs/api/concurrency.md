@@ -116,13 +116,11 @@ A bulkhead admits callers until `limit` are in flight, and the next caller waits
 stateDiagram-v2
     direction LR
     accTitle: L4 Detail -- Bulkhead
-    accDescr: A bulkhead starts available and admits each caller that enters. When the limit is reached it is at capacity, and a caller that enters waits. When a call completes it is available again.
+    accDescr: A bulkhead starts available and admits each caller that enters. When the limit is reached it is at capacity, and a caller that enters waits. When a call completes and no caller waits it is available again.
     state "At capacity" as AtCapacity
     [*] --> Available
-    Available --> Available: enter
     Available --> AtCapacity: limit reached
-    AtCapacity --> AtCapacity: enter waits
-    AtCapacity --> Available: call completes, no waiters
+    AtCapacity --> Available: a call completes, none waits
 ```
 
 *Figure 1. L4 Detail -- Bulkhead.* Up: [scalo docs](../README.md).

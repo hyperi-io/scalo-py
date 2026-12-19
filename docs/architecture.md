@@ -52,23 +52,16 @@ Four layers, top to bottom:
 ```mermaid
 flowchart LR
     accTitle: L4 Detail -- scalo-py module tiers
-    accDescr: cli imports deployment, deployment imports secrets, and secrets and kafka import metrics and health. metrics, mcp and rules import from the tier below them. runtime, health, http and five more import only from the base tier, which holds config, logger, concurrency, crypto and scaling.
+    accDescr: cli and deployment import secrets and kafka, which import metrics, mcp and rules. Those import runtime, health, http and five more, which import only from the base tier. The base tier holds config, logger, concurrency, crypto and scaling, shown as config, logger and 3 more.
 
-    cli["cli"]
-    tier3["deployment"]
-    tier2["secrets, kafka"]
-    tier1["metrics, mcp, rules"]
-    tier0["runtime, health, http<br/>and 5 more"]
-    base["config, logger, concurrency,<br/>crypto, scaling"]
-
-    cli --> tier3 --> tier2 --> tier1 --> tier0 --> base
+    top["cli, deployment"] --> tier2["secrets, kafka"] --> tier1["metrics, mcp,<br/>rules"] --> tier0["runtime, health,<br/>http, 5 more"] --> base["config, logger,<br/>and 3 more"]
 
     classDef default fill:#F8FAFC,stroke:#64748B,stroke-width:1px,color:#0F172A
 ```
 
 *Figure 2. L4 Detail -- scalo-py module tiers.* Up: [L3 Components -- scalo-py layers](#components).
 
-An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The table has every edge, counting imports at module level and inside a function. Private helpers (`_aliases`, `_bools`, `_env_compat`, `_loguru`, `_openapi`, `_retry_after`, `_text`, `_yaml`, `otel_backoff`, `otel_tracing`) are left out.
+An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The last box is the base tier: `config`, `logger`, `concurrency`, `crypto` and `scaling`. The table has every edge, counting imports at module level and inside a function. Private helpers (`_aliases`, `_bools`, `_env_compat`, `_loguru`, `_openapi`, `_retry_after`, `_text`, `_yaml`, `otel_backoff`, `otel_tracing`) are left out.
 
 <details>
 <summary>Every import edge, by module</summary>

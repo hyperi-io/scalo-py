@@ -18,21 +18,17 @@ flowchart LR
     routes["Routes with<br/>scalo.api"]
     spec["OpenAPI spec<br/>with x-scalo"]
 
-    subgraph readers["Read the spec"]
-        ui["Typed UI client"]
-        cli["Generated CLI"]
-        mcp["MCP tools"]
-        test["Conformance test"]
-    end
+    ui["Typed UI client"]
+    cli["Generated CLI"]
+    mcp["MCP tools"]
+    test["Spec test"]
 
     routes --> spec
-    spec --> readers
+    spec --> ui & cli & mcp & test
 
     classDef default fill:#F8FAFC,stroke:#64748B,stroke-width:1px,color:#0F172A
     classDef ext fill:#EEF0F2,stroke:#6B7280,stroke-width:1px,stroke-dasharray:4 3,color:#1F2937
-    classDef group fill:none,stroke:#64748B,stroke-width:1px,stroke-dasharray:2 4
     class ui ext
-    class readers group
 ```
 
 *Figure 1. L4 Detail -- What reads the spec. Typed UI client is the app's client, outside scalo.* Up: [scalo docs](../README.md).
