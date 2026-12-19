@@ -186,6 +186,8 @@ One `apply` (PUT) creates and updates, after AIP-133, AIP-134 and AIP-154. The c
 
 `If-Match` binds only the resource state, so a commit that should be exactly the previewed request needs the client to bind that as well. `scalo.mcp` does both, with a preview token over the ETag and the request ([mcp.md](mcp.md)).
 
+A PATCH with an `application/merge-patch+json` body applies with `merge_patch(current, patch)`, RFC 7396: an object merges key by key, `null` deletes a key, and anything else replaces the value whole.
+
 `dry_run` is a parameter the handler must honour. scalo does not turn the request into a no-op, and the `dry-run` conformance rule checks only that the parameter is declared.
 
 ## Lists and views
@@ -366,6 +368,8 @@ Each public name and what it is:
 `ListParams`, `ListQuery`, `list_query`, `SortKey`, `sort_by_order`, `filter_by_search`, `Page`, `paginate`, `encode_page_token`, `decode_page_token`, `DEFAULT_PAGE_SIZE`, `MAX_PAGE_SIZE`, `PAGE_TOKEN_KEY_SETTING`, `PAGE_TOKEN_TTL_SECONDS` -- Pagination
 
 `Operation`, `accept`, `ACCEPTED_RESPONSES`, `TaskRunner`, `TaskHandle`, `TaskInfo`, `TaskStatus`, `TaskOperation`, `TaskCapacityError`, `task_operation`, `accept_task`, `MAX_ACTIVE_TASKS`, `MAX_FINISHED_TASKS`, `TASK_FAILED_MESSAGE` -- Long-running operations
+
+`merge_patch` -- RFC 7396 merge patch
 
 `ProblemError`, `Problem`, `FieldError`, `problem_response`, `install_problem_handlers`, `declare_problem_responses`, `PROBLEM_MEDIA_TYPE` -- problem+json
 

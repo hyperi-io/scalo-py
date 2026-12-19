@@ -42,6 +42,7 @@ from .conformance import ConformanceReport, Violation, assert_conformant, check_
 from .extension import ACTION_ATTRIBUTE, EXTENSION, CliHints, McpHints, permission, scalo_extra
 from .forwarded import ForwardedHeadersMiddleware, TrustedProxies
 from .hierarchy import DEFAULT_PLURALS, Hierarchy, OperationName
+from .merge_patch import merge_patch
 from .openapi import annotate_openapi, install
 from .operations import ACCEPTED_RESPONSES, Operation, accept
 from .pagination import (
@@ -158,6 +159,7 @@ __all__ = [
     "install",
     "install_problem_handlers",
     "list_query",
+    "merge_patch",
     "paginate",
     "parse_etags",
     "permission",
