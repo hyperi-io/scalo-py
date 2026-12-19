@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.34](https://github.com/hyperi-io/scalo-py/compare/v2.32.33...v2.32.34) (2026-12-19)
+
+### Bug Fixes
+
+* bound YAML alias replay and fix dfe-engine gaps ([ae1430b](https://github.com/hyperi-io/scalo-py/commit/ae1430be2fda6ed0dd205a42476dca706dff23c0))
+
 ## [2.32.33](https://github.com/hyperi-io/scalo-py/compare/v2.32.32...v2.32.33) (2026-12-18)
 
 ### Bug Fixes
