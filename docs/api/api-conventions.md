@@ -263,6 +263,7 @@ Each raised condition and the answer it gets:
 - `ProblemError(status, detail, code=..., errors=..., headers=..., **extensions)` -- That problem. An extension may not reuse `type`, `title`, `status`, `detail` or `instance`
 - `HTTPException` with text -- `detail` is the text. Headers are kept
 - `HTTPException` with a dict -- `code` and `message` (or `detail`) become `code` and `detail`. Other keys, apart from `errors` and the reserved RFC 9457 members (`type`, `title`, `status`, `detail`, `instance`), become extension members
+- `BlockedUrlError` from `scalo.outbound` -- 422 with its `code`, such as `host_blocked`
 - Request validation -- 422 `validation_error`, one `FieldError` per field (AIP-193): `field`, `location`, `detail`, `code`, and `pointer` for a body field
 - Anything else -- 500, logged with the route template, never echoing the exception's message. `catch_unhandled=False` leaves it to the server
 

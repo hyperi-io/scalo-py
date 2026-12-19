@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from scalo.logger import logger
+from scalo.outbound import BlockedUrlError
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 
@@ -210,7 +211,8 @@ def install_problem_handlers(app: FastAPI, *, catch_unhandled: bool = True) -> N
 
     Covers :class:`ProblemError`, every ``HTTPException`` (a dict detail's
     ``code`` and ``message`` become ``code`` and ``detail``, its other keys
-    extension members), and request validation (422 with field errors).
+    extension members), request validation (422 with field errors), and
+    :class:`~scalo.outbound.BlockedUrlError` (422 with its ``code``).
 
     Args:
         app: The application.
@@ -222,6 +224,10 @@ def install_problem_handlers(app: FastAPI, *, catch_unhandled: bool = True) -> N
         if not isinstance(exc, ProblemError):
             raise exc
         return problem_response(exc.problem, exc.headers)
+
+    async def blocked_url(_request: Request, exc: Exception) -> JSONResponse:
+        code = exc.code if isinstance(exc, BlockedUrlError) else None
+        return problem_response(Problem(title=_phrase(422), status=422, detail=str(exc), code=code))
 
     async def http_error(_request: Request, exc: Exception) -> JSONResponse:
         if not isinstance(exc, StarletteHTTPException):
@@ -242,6 +248,7 @@ def install_problem_handlers(app: FastAPI, *, catch_unhandled: bool = True) -> N
         return problem_response(problem)
 
     app.add_exception_handler(ProblemError, problem_error)
+    app.add_exception_handler(BlockedUrlError, blocked_url)
     app.add_exception_handler(StarletteHTTPException, http_error)
     app.add_exception_handler(RequestValidationError, validation_error)
 
