@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.35](https://github.com/hyperi-io/scalo-py/compare/v2.32.34...v2.32.35) (2026-12-19)
+
+### Bug Fixes
+
+* add whole-table store writes, Backoff and a null metrics manager ([34e5849](https://github.com/hyperi-io/scalo-py/commit/34e5849fc03044b62ebcaca0f7c1fc276d0a6787))
+
 ## [2.32.34](https://github.com/hyperi-io/scalo-py/compare/v2.32.33...v2.32.34) (2026-12-19)
 
 ### Bug Fixes
