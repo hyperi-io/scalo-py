@@ -22,6 +22,12 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 **Consumer adjustment** -- a call whose timeout must bound it passes `abandon_on_cancel=True`.
 
+## 2.32.40 -- `public-rest` is a built-in TLS exception name (BEHAVIOUR CHANGE)
+
+`public-rest` is reserved in any case. A `TlsException` an app builds under that name raises `TlsExceptionError` unless its reason and axes match the built-in's, so one built at module level fails the import.
+
+**Consumer adjustment** -- use `TlsException.built_in("public-rest")` in code, or `exception: public-rest` in config. `to_config()` writes it back as `public-rest`.
+
 ## 2.32.39 -- ReconnectingResilience spreads its retry waits (BEHAVIOUR CHANGE)
 
 Each wait between retries is spread by +/-20%, where 2.32.38 waited exactly `wait_initial` and its multiples. A budget fits a different number of attempts from one outage to the next.
