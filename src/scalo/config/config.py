@@ -114,7 +114,7 @@ import re
 import sys
 import tempfile
 import warnings
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -906,6 +906,7 @@ def get_config(
     env_map: Mapping[str, str] | None = None,
     env_raw: bool = False,
     env_empty_as_unset: bool = True,
+    env_empty_as_set: Collection[str] = (),
 ):
     """Get configuration with optional additional file sources.
 
@@ -989,6 +990,9 @@ def get_config(
         env_empty_as_unset: Skip an env var set to the empty string, so the
                  layers beneath it decide the key (default: True, as
                  scalo-rs reads it). False sets the key to "".
+        env_empty_as_set: Env var names, prefixed or ``env_map`` ones, whose
+                 empty value sets the key to "" while ``env_empty_as_unset``
+                 skips every other empty var.
 
     Returns:
         Dynaconf settings object with cascade built-in
@@ -1049,7 +1053,7 @@ def get_config(
                 _debug_log(f"[WARN] Config file not found: {path}")
 
     files = FileLayer(tuple(config_files), local_siblings=merge_existing)
-    env = EnvLayer(prefix or "", dict(env_map or {}), env_raw, env_empty_as_unset)
+    env = EnvLayer(prefix or "", dict(env_map or {}), env_raw, env_empty_as_unset, frozenset(env_empty_as_set))
     if not env.prefix and not env.env_map:
         warn_no_prefix()
     return _cascade(prefix, files, env, managed, merge_enabled=True)

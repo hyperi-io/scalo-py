@@ -33,6 +33,7 @@ from .merge import (
     merge_yaml,
 )
 from .reloader import ConfigReloader, ReloaderConfig
+from .typed import load_typed
 
 __all__ = [
     # Config reloader
@@ -62,6 +63,7 @@ __all__ = [
     "get_standard_env_vars",
     "get_target_config",
     "init_config_directory",
+    "load_typed",
     "merge_files",
     "merge_gitignore",
     "merge_json",
