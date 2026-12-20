@@ -114,7 +114,7 @@ The fields that describe how the pod runs the image:
 
 ## Dials
 
-A dial is a config setting an operator is expected to tune per deployment.
+A dial is a config setting an operator tunes per deployment.
 Mark it in the app's config model with the `x-scalo-dial` keyword
 (`DIAL_KEYWORD`) through `json_schema_extra`, the way `x-scalo-secret` is set,
 with `big` (most deployments tune it) or `small` (a few do). Constraints stay
