@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.48 -- scalo needs grippo 0.5.9, which masks more credentials (BEHAVIOUR CHANGE)
+
+scalo needs `grippo>=0.5.9,<0.6`. A secret under a quoted key ending in punctuation (`{"password!":...}`, `'api_key;'=`) is masked.
+
+**Consumer adjustment** -- none, unless a test expects one of those values in a log line.
+
 ## 2.32.47 -- scalo needs grippo 0.5.8, which masks more credentials (BEHAVIOUR CHANGE)
 
 scalo needs `grippo>=0.5.8,<0.6`. A secret under a name spelled with a `\xHH` escape, `\_`, or a backslash before punctuation (`pa\x73sword=`, `api\_key=`) is masked. A child key under a percent-encoded or escaped credential name is masked too.
