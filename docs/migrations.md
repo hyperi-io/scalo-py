@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.47 -- scalo needs grippo 0.5.8, which masks more credentials (BEHAVIOUR CHANGE)
+
+scalo needs `grippo>=0.5.8,<0.6`. A secret under a name spelled with a `\xHH` escape, `\_`, or a backslash before punctuation (`pa\x73sword=`, `api\_key=`) is masked. A child key under a percent-encoded or escaped credential name is masked too.
+
+**Consumer adjustment** -- none, unless a test expects one of those values in a log line.
+
 ## 2.32.46 -- `DeploymentContract` has an `addons` field (API CHANGE)
 
 `DeploymentContract` has an `addons: list[AddonBinary]` field, empty by default and left out of the JSON while empty, as in scalo-rs 2.14.84. An `AddonBinary` is a downloaded binary with a URL template and a SHA-256 per architecture. The generated Dockerfile fetches it with `ADD --checksum`, and construction refuses one with no pinned digest. See [deployment/addons.md](deployment/addons.md).
