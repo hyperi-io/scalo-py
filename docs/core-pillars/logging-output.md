@@ -10,17 +10,17 @@ CI mode implies `use_emojis=False`. Override via `setup(ci_mode=False)` if you r
 
 A `logger.ci_mode` config key does nothing: `setup()` honours the `ci_mode` keyword argument or its environment auto-detect and nothing else, so set it there instead.
 
-Level emojis (✅ ❌ ⚠️ 💥) are added to text console output on an interactive terminal: stderr a TTY, `TERM` set and not `dumb`, a UTF-8 locale, and not CI. For file sinks and CI mode, emojis are converted to ASCII tokens. JSON writes them as logged, as scalo-rs does:
+Level emojis are added to text console output on an interactive terminal: stderr a TTY, `TERM` set and not `dumb`, a UTF-8 locale, and not CI. For file sinks and CI mode, emojis are converted to ASCII tokens. JSON writes them as logged, as scalo-rs does:
 
-| Emoji | ASCII |
-| --- | --- |
-| 💥 | `[FATAL]` |
-| ❌ | `[ERROR]` |
-| ⚠️ | `[WARN]` |
-| ✅ | `[SUCCESS]` |
-| 🟢 | `[PASS]` |
-| 🔴 | `[FAIL]` |
-| 🔁 | `[RETRY]` |
+| Emoji | Code point | ASCII |
+| --- | --- | --- |
+| collision | U+1F4A5 | `[FATAL]` |
+| cross mark | U+274C | `[ERROR]` |
+| warning sign | U+26A0 U+FE0F | `[WARN]` |
+| check mark | U+2705 | `[SUCCESS]` |
+| green circle | U+1F7E2 | `[PASS]` |
+| red circle | U+1F534 | `[FAIL]` |
+| repeat arrows | U+1F501 | `[RETRY]` |
 
 The conversion table is `EMOJI_TO_TEXT` in `scalo.logger.logger`. Use `emojis_to_text()` or `strip_emojis()` from `scalo.logger` directly when needed.
 

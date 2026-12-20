@@ -16,7 +16,7 @@ assert result is True
 
 - CEL has no side effects and terminates by construction, so an operator-supplied rule is safe to evaluate.
 - One Rust implementation means a rule that scores `true` in Python scores `true` in Rust.
-- This wrapper adds the **expression profile**, the subset of CEL with a bounded cost per record. Regex, per-element iteration and time functions are refused until the app unlocks them, see [The expression profile](#the-expression-profile).
+- This wrapper adds the **expression profile**, the subset of CEL with a bounded cost per record. Regex, per-element iteration and time functions are refused until the app turns them on, see [The expression profile](#the-expression-profile).
 
 ## API
 
