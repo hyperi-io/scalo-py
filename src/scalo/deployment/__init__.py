@@ -65,6 +65,8 @@ if not DEPLOYMENT_AVAILABLE and not TYPE_CHECKING:
         )
 
     DeploymentContract = _missing  # type: ignore[assignment]
+    AddonBinary = _missing  # type: ignore[assignment]
+    ADDON_ARCHES: tuple[str, ...] = ("amd64", "arm64")
     Capability = _missing  # type: ignore[assignment]
     FieldSpec = _missing  # type: ignore[assignment]
     FieldType = _missing  # type: ignore[assignment]
@@ -130,6 +132,7 @@ if not DEPLOYMENT_AVAILABLE and not TYPE_CHECKING:
         default_builder_image,
     )
 else:
+    from scalo.deployment.addon import ADDON_ARCHES, AddonBinary
     from scalo.deployment.memory_profile import BenchLoad, MemoryProfile, MemoryReading
 
     from .app_project import (
@@ -211,6 +214,7 @@ else:
 
 
 __all__ = [
+    "ADDON_ARCHES",
     "DEFAULT_BASE_IMAGE",
     "DEFAULT_BUILDER_IMAGE",
     "DEFAULT_DISTRO_CODENAME",
@@ -226,6 +230,7 @@ __all__ = [
     "WAVE_OPERATORS",
     "WAVE_POST",
     "WAVE_TOPICS",
+    "AddonBinary",
     "AppProjectContract",
     "AppProjectDestination",
     "AptRepoContract",

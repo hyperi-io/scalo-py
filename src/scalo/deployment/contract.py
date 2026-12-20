@@ -31,6 +31,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scalo.deployment.addon import AddonBinary
 from scalo.deployment.memory_profile import MemoryProfile
 
 from .capability import Capability
@@ -777,6 +778,12 @@ class DeploymentContract(BaseModel):
     scalo-service chart points ``OPENSSL_CONF`` at ``/tmp/scalo-openssl.cnf`` when the key is missing.
     """
 
+    addons: list[AddonBinary] = Field(default_factory=list, exclude_if=lambda value: not value)
+    """Binaries the image downloads at build time and installs beside the app's, each pinned to a SHA-256 per arch.
+
+    The scalo-service chart reads none of it. Left out of the emitted contract while empty.
+    """
+
     @field_validator("openssl_conf")
     @classmethod
     def _openssl_conf_is_empty_or_a_plain_absolute_path(cls, value: str) -> str:
@@ -852,6 +859,23 @@ class DeploymentContract(BaseModel):
                 "hot_paths: names config paths, but the contract mounts no config file to reload them from. "
                 "Set config_mount_path"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _addons_are_sound(self) -> Self:
+        """Refuse an add-on that is unpinned, malformed or named like another binary, as scalo-rs's ``validate()`` does."""
+        names = {self.binary()}
+        for index, addon in enumerate(self.addons):
+            label = addon.name or str(index)
+            if (fault := addon.fault()) is not None:
+                part, reason = fault
+                raise ValueError(f"addons[{label}].{part}: {reason}")
+            if addon.name in names:
+                raise ValueError(
+                    f"addons[{label}].name: is the app's binary or another add-on's name, and both install to "
+                    "/usr/local/bin"
+                )
+            names.add(addon.name)
         return self
 
     @model_validator(mode="after")

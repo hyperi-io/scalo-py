@@ -11,7 +11,7 @@ stays in the builder stage, and the runtime stage copies `/app` (including `.ven
 
 A `# License` and a `# Copyright` header line appear only when `oci_labels.licenses` and `oci_labels.copyright` are set.
 
-The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` hitting `health.liveness_path` over `curl`.
+The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` hitting `health.liveness_path` over `curl`. Each `addons` entry adds fetch stages ahead of it and copies its binary and licences in before `useradd` (see [addons.md](addons.md)).
 
 `ENTRYPOINT` is `["<binary>"]`, and `entrypoint_args` becomes the trailing `CMD [...]` line when non-empty. Both are exec-form, so PID 1 receives `SIGTERM`.
 

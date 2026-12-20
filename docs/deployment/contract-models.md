@@ -156,6 +156,7 @@ Construction rejects what scalo-rs's `validate()` rejects here:
 - A capability that is not an upper-case name.
 - A `singleton` with KEDA on, or KEDA on with nothing to scale on (see [keda.md](keda.md)).
 - A `hot_paths` entry that is not a dotted path of letters, digits, `_` and `-` segments or is listed twice, and `hot_paths` with no `config_mount_path`.
+- An add-on [addons.md](addons.md) refuses, or one named after the app's binary or another add-on.
 
 `memory` holds one `bench-memory` run: `min_bytes`, `avg_bytes` and `max_bytes`, the `load` it ran under, `warmup_seconds`, `window_seconds`, `samples`, and the `reading` each sample took (`cgroup-v2`, `cgroup-v1`, `proc-status`, `working-set` or `task-info`). It also holds `sustained_records_per_second`, the rate the pipeline kept up, and `process_rss_bytes`, the bench process alone, which a cgroup reading can't separate. Both are left out of an older profile, and `src/scalo/deployment/memory_profile.py` names the scalo-rs release that added them. The scalo-service chart requests `avg_bytes` and limits `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent rounded up. The contract's and the deployment's `resources` still win. The compose fragment takes the same limit and reserves `avg_bytes`, where it was 1G and 256M.
 

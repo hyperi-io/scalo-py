@@ -64,6 +64,7 @@ The image fields and the registry, base and builder images they resolve:
 - `emit_healthcheck` -- `bool`, default `True`. A Dockerfile `HEALTHCHECK` on the liveness path. Kubernetes ignores it and Compose uses it, so set False for a cluster-only image. scalo-py only.
 - `oci_labels` -- `OciLabels`, defaults to `OciLabels()`. Static OCI labels and the namespace of scalo's keys -- see [`OciLabels`](contract-models.md#ocilabels)
 - `entrypoint_args` -- `list[str]`, default `[]`. Default `CMD` args.
+- `addons` -- `list[AddonBinary]`, default `[]`, left out when empty. Binaries the image downloads at build time, each pinned to a SHA-256 per architecture -- see [addons.md](addons.md)
 
 `image_registry` has no default, and scalo-py rejects a missing or blank one when the contract is built. scalo-rs rejects it later, in `validate()`. Read an organisation-wide value from the cascade:
 
@@ -181,7 +182,7 @@ assert restored == contract
 
 `exclude_none=False` so a parsed contract round-trips byte-equal to the
 emitted JSON. CI uses this to diff a freshly emitted contract against
-the one committed in the repo. Fields that scalo-rs leaves out when unset are left out here too. At the top level they are `unbound_listen_paths`, `hot_paths`, `writable_paths`, `resources` with its empty halves, `memory` and `service_account` while it is `own`. Inside nested models they are a port's `when`, `bound_from`, `public` and `app_protocol`, a secret group's `optional`, a writable path's `size_limit`, `persistent` and `when`, `security.capabilities_add`, and `native_deps.distro`, `unresolved_base_image` and `contradicted_base_image`.
+the one committed in the repo. Fields that scalo-rs leaves out when unset are left out here too. At the top level they are `unbound_listen_paths`, `hot_paths`, `writable_paths`, `resources` with its empty halves, `memory`, `service_account` while it is `own`, and `addons`. Inside nested models they are a port's `when`, `bound_from`, `public` and `app_protocol`, a secret group's `optional`, a writable path's `size_limit`, `persistent` and `when`, `security.capabilities_add`, and `native_deps.distro`, `unresolved_base_image` and `contradicted_base_image`.
 
 ## Building a contract from your `Config`
 
