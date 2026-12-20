@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.46](https://github.com/hyperi-io/scalo-py/compare/v2.32.45...v2.32.46) (2026-12-20)
+
+### Bug Fixes
+
+* **deployment:** fetch a pinned add-on binary into the image ([b4eb82d](https://github.com/hyperi-io/scalo-py/commit/b4eb82d2bf632385de51ff59f2edf0147db35b0c)), closes [#940](https://github.com/hyperi-io/scalo-py/issues/940) [#940](https://github.com/hyperi-io/scalo-py/issues/940)
+
 ## [2.32.45](https://github.com/hyperi-io/scalo-py/compare/v2.32.44...v2.32.45) (2026-12-20)
 
 ### Bug Fixes
