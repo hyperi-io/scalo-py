@@ -110,6 +110,7 @@ Config, logger and health need no extra. Metrics and tracing need the `metrics` 
 - [deployment/artefacts.md](deployment/artefacts.md) -- Compose fragment, the Kubernetes objects, `AppProject`, sync waves
 - [deployment/artefacts-image.md](deployment/artefacts-image.md) -- Dockerfile, builder and runtime stages, `.dockerignore`, container manifest
 - [deployment/native-deps.md](deployment/native-deps.md) -- `NativeDepsContract`, the Dockerfile APT block
+- [deployment/addons.md](deployment/addons.md) -- `AddonBinary`, binaries the image downloads against a pinned SHA-256
 - [deployment/keda.md](deployment/keda.md) -- `KedaContract`, scaler triggers, fallback HPA
 - [deployment/identity.md](deployment/identity.md) -- Contract Identity Annotation Scheme v1
 - [deployment/test-support.md](deployment/test-support.md) -- e2e probes, skip helper, shared test services
