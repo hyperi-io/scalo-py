@@ -27,7 +27,7 @@ Each selector and its output:
 - `text` -- A human-readable line with the fields as `key=value`. `console`, `pretty` and `human` are aliases
 - `auto`, or nothing set -- JSON when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, text in CI, text when stderr is a TTY, JSON otherwise
 
-So a service in a container logs JSON with no configuration, and the same code in a terminal logs text. An unrecognised value is treated as `auto` and reported with a warning once the sinks are up. `json`, `text`, `pretty`, `human` and `auto` are the values scalo-rs accepts as well, and `console` is scalo-py's alone.
+So a service in a container logs JSON with no configuration, and the same code in a terminal logs text. A CLI that people read through a pipe gets JSON too, so it passes `log_format=os.environ.get("LOG_FORMAT") or "text"` to `setup()`. An unrecognised value is treated as `auto` and reported with a warning once the sinks are up. `json`, `text`, `pretty`, `human` and `auto` are the values scalo-rs accepts as well, and `console` is scalo-py's alone.
 
 Importing `scalo.logger` installs nothing, so a library that imports scalo never replaces its host's logging. `AUTO_LOGGER_CONFIG=1` runs `setup()` on import instead, without span export, and `NO_LOGGER_CONFIG=1` vetoes that.
 
