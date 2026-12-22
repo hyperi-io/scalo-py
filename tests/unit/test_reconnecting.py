@@ -203,3 +203,19 @@ def test_retry_waits_are_spread_around_the_nominal_delay():
         r.run(_always_down([]))
     assert all(0.8 <= wait <= 1.2 for wait in slept[:-1])
     assert len({round(wait, 6) for wait in slept}) > 1
+
+
+@pytest.mark.parametrize(("peer_recovers", "state"), [(False, OutageState.DEAD), (True, OutageState.HEALTHY)])
+def test_giving_up_leaves_a_peers_later_recovery_standing(peer_recovers, state):
+    """The caller's last attempt starts, a peer's call succeeds, and then the attempt fails."""
+    r = _build(FakeClock(), config=ResilienceConfig(wait_initial=1.0, wait_max=1.0, budget_seconds=3.0))
+
+    def op():
+        if peer_recovers:
+            r.run(lambda: "ok")
+        raise ConnectionError("down")
+
+    with pytest.raises(ServiceUnavailable):
+        r.run(op)
+
+    assert r.state == state

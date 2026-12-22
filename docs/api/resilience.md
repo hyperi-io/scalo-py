@@ -255,6 +255,16 @@ out, then raises `unavailable_exc` (default `ServiceUnavailable`).
 
 Each wait is spread by +/-20%, as `scalo.backoff` spreads it, so a fleet that lost the dependency together doesn't retry in step.
 
+Every failure is classified, so a rate limit followed by a dropped connection reconnects.
+
+### Callers sharing one instance
+
+Threads that share one instance share its outages. The first connection failure opens an outage and asks `on_connect_failure` once. Every caller that joins it gets the longer budget when the hook returns `True`, counted from that caller's own first failure. One caller reconnects and the others retry on the new connection. A caller that fails on the new connection may reconnect again.
+
+A caller waiting on another's reconnect still ends at its own budget. A caller whose plain budget runs out while `on_connect_failure` is still running waits for its answer, up to the waking budget. If the caller reconnecting raises, one of those waiting reconnects in its place. Neither hook runs under a lock the other callers need. The outage ends with the first success that started during it, or when its last caller gives up. When a caller gives up and others still wait, the next connection failure asks `on_connect_failure` again. A wake once confirmed stands, whatever the hook answers later.
+
+Sharing is per instance: two instances over one pool each reconnect it.
+
 A caller that wants to wait out an outage forever, with nothing else to do until the dependency comes back, sets `budget_seconds=math.inf` and `waking_budget_seconds=math.inf`. `run()` then never raises `ServiceUnavailable`, though a non-transient error still re-raises.
 
 ## Reconnecting resilience API
@@ -282,8 +292,8 @@ The constructor arguments, with the type of each:
 - `name` -- `str`. The dependency's name, for log lines (`"ClickHouse"`, ...)
 - `is_transient` -- `Callable[[Exception], bool]`. `True` when an error is worth retrying at all (a connection outage OR a rate-limit). `False` for a query or logic error, which re-raises immediately un-retried.
 - `is_reconnectable` -- `Callable[[Exception], bool]`. `True` when an error is a CONNECTION outage (rebuild the pool between attempts). `False` for a transient-but-connected error (e.g. a rate-limit), where reconnecting would be wrong.
-- `reconnect` -- `Callable[[], None]`. Tears down the pooled client so the next attempt rebuilds a fresh one. Called when `is_reconnectable` was `True`, never otherwise.
-- `on_connect_failure` -- `Callable[[], bool] | None`. Optional warm-up hook, called once when a CONNECTION outage begins. Returning `True` extends the budget to `waking_budget_seconds` and flips the state to `WAKING`. A hook that raises is caught and logged, and the outage is then treated as plain `TRANSIENT`
+- `reconnect` -- `Callable[[], None]`. Tears down the pooled client so the next attempt rebuilds a fresh one. Called when `is_reconnectable` was `True`, never otherwise, and once for all the callers that failed on the same connection.
+- `on_connect_failure` -- `Callable[[], bool] | None`. Optional warm-up hook, called once when a CONNECTION outage begins, however many callers meet it. Returning `True` extends their budgets to `waking_budget_seconds` and flips the state to `WAKING`. A hook that raises is caught and logged, and the outage is then treated as plain `TRANSIENT`
 - `unavailable_exc` -- `type[ServiceUnavailable]`. The exception type raised when the budget is exhausted. Subclass it so a backend keeps the typed exception its surface catches.
 - `sleep` / `now` -- `Callable`. Injectable clock, so tests pass fakes that never sleep or race the clock.
 
