@@ -1,10 +1,14 @@
 """AWS Secrets Manager provider with aiobotocore async support."""
 
+import functools
+import inspect
 import json
 import logging
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import override
+from itertools import batched
+from typing import Any, cast, override
 
 from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, deadline, json_key
 
@@ -24,7 +28,7 @@ logger = logging.getLogger(__name__)
 # Optional boto3/aiobotocore support
 try:
     import boto3
-    from botocore.exceptions import ClientError
+    from botocore.exceptions import BotoCoreError, ClientError
 
     BOTO3_AVAILABLE = True
 except ImportError:
@@ -39,8 +43,34 @@ except ImportError:
     # Every use of get_aiobotocore_session is guarded by AIOBOTOCORE_AVAILABLE.
     AIOBOTOCORE_AVAILABLE = False
 
+# The most ids BatchGetSecretValue takes in one call.
+_BATCH_MAX = 20
+
 # AWS reports a name inside its recovery window only as InvalidRequestException, so the message decides.
 _PENDING_DELETION = re.compile(r"(?:marked|scheduled) for deletion|marked deleted", re.IGNORECASE)
+
+
+def _botocore_errors[F: Callable[..., Any]](method: F) -> F:
+    """Raise what botocore raises before an answer, such as no connection or credentials, as ProviderError."""
+    if inspect.iscoroutinefunction(method):
+
+        @functools.wraps(method)
+        async def run_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return await method(self, *args, **kwargs)
+            except BotoCoreError as e:
+                raise ProviderError(self.name, f"request failed: {e}") from e
+
+        return cast("F", run_async)
+
+    @functools.wraps(method)
+    def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return method(self, *args, **kwargs)
+        except BotoCoreError as e:
+            raise ProviderError(self.name, f"request failed: {e}") from e
+
+    return cast("F", run)
 
 
 class AWSProvider(VersionedProvider):
@@ -117,6 +147,7 @@ class AWSProvider(VersionedProvider):
         return self._sync_client
 
     @deadline
+    @_botocore_errors
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from AWS Secrets Manager.
 
@@ -162,6 +193,7 @@ class AWSProvider(VersionedProvider):
             raise ProviderError(self.name, f"request failed: {e}")
 
     @deadline
+    @_botocore_errors
     def get_sync(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from AWS Secrets Manager (sync).
 
@@ -316,6 +348,7 @@ class AWSProvider(VersionedProvider):
     # --- List ---
 
     @deadline
+    @_botocore_errors
     async def list_async(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names matching ``filter``.
 
@@ -350,6 +383,7 @@ class AWSProvider(VersionedProvider):
         return self._post_filter(names, filter)
 
     @deadline
+    @_botocore_errors
     def list_sync(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names (sync)."""
         client = self._get_sync_client()
@@ -395,6 +429,7 @@ class AWSProvider(VersionedProvider):
 
     @override
     @deadline
+    @_botocore_errors
     async def get_metadata_async(self, path: str) -> SecretMetadata:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.get_metadata_sync, path)
@@ -411,6 +446,7 @@ class AWSProvider(VersionedProvider):
 
     @override
     @deadline
+    @_botocore_errors
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         client = self._get_sync_client()
         try:
@@ -433,6 +469,7 @@ class AWSProvider(VersionedProvider):
 
     @override
     @deadline
+    @_botocore_errors
     async def create_async(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.create_sync, path, value, tags)
@@ -452,6 +489,7 @@ class AWSProvider(VersionedProvider):
             raise self._map_client_error(e, "CreateSecret", path)
 
     @override
+    @_botocore_errors
     def create_sync(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         client = self._get_sync_client()
         api_kwargs = self._create_kwargs(path, value, tags)
@@ -468,6 +506,7 @@ class AWSProvider(VersionedProvider):
     # --- Update ---
 
     @deadline
+    @_botocore_errors
     async def update_async(self, path: str, value: bytes) -> SecretMetadata:
         """Update an existing secret. Maps ResourceNotFoundException to SecretNotFoundError."""
         if not AIOBOTOCORE_AVAILABLE:
@@ -484,6 +523,7 @@ class AWSProvider(VersionedProvider):
             raise self._map_client_error(e, "UpdateSecret", path)
 
     @override
+    @_botocore_errors
     def update_sync(self, path: str, value: bytes) -> SecretMetadata:
         client = self._get_sync_client()
         try:
@@ -505,6 +545,7 @@ class AWSProvider(VersionedProvider):
         return api_kwargs
 
     @deadline
+    @_botocore_errors
     async def delete_async(self, path: str) -> None:
         """Delete a secret, applying ``AWSConfig.recovery_window_days``.
 
@@ -524,6 +565,7 @@ class AWSProvider(VersionedProvider):
         except ClientError as e:
             raise self._map_client_error(e, "DeleteSecret", path)
 
+    @_botocore_errors
     def delete_sync(self, path: str) -> None:
         """Delete a secret, applying ``AWSConfig.recovery_window_days`` (see ``delete_async``)."""
         client = self._get_sync_client()
@@ -536,6 +578,7 @@ class AWSProvider(VersionedProvider):
 
     @override
     @deadline
+    @_botocore_errors
     async def get_version_async(self, path: str, version: str, key: str | None = None) -> SecretValue:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.get_version_sync, path, version, key)
@@ -561,6 +604,7 @@ class AWSProvider(VersionedProvider):
 
     @override
     @deadline
+    @_botocore_errors
     def get_version_sync(self, path: str, version: str, key: str | None = None) -> SecretValue:
         client = self._get_sync_client()
         try:
@@ -578,6 +622,7 @@ class AWSProvider(VersionedProvider):
 
     @override
     @deadline
+    @_botocore_errors
     async def list_versions_async(self, path: str) -> list[SecretMetadata]:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.list_versions_sync, path)
@@ -605,6 +650,7 @@ class AWSProvider(VersionedProvider):
 
     @override
     @deadline
+    @_botocore_errors
     def list_versions_sync(self, path: str) -> list[SecretMetadata]:
         client = self._get_sync_client()
         items: list[dict] = []
@@ -632,7 +678,7 @@ class AWSProvider(VersionedProvider):
                 SecretMetadata(
                     name=name,
                     created_at=v.get("CreatedDate"),
-                    updated_at=v.get("LastAccessedDate") or v.get("CreatedDate"),
+                    updated_at=v.get("CreatedDate"),
                     version=v.get("VersionId"),
                     version_count=None,
                     tags=None,
@@ -645,6 +691,7 @@ class AWSProvider(VersionedProvider):
     # --- Native batch ---
 
     @deadline
+    @_botocore_errors
     async def batch_get_async(self, paths: list[str]) -> dict[str, SecretValue]:
         """Native AWS batch fetch via batch_get_secret_value.
 
@@ -661,33 +708,50 @@ class AWSProvider(VersionedProvider):
         session = get_aiobotocore_session()
         kwargs = self._get_client_kwargs()
 
+        results: dict[str, SecretValue] = {}
         try:
             async with session.create_client(**kwargs) as client:
-                response = await client.batch_get_secret_value(SecretIdList=paths)
+                for chunk in batched(paths, _BATCH_MAX, strict=False):
+                    response = await client.batch_get_secret_value(SecretIdList=list(chunk))
+                    results.update(self._collect_batch(response, chunk))
         except ClientError as e:
             raise self._map_client_error(e, "BatchGetSecretValue", "<batch>")
 
-        return self._collect_batch(response)
+        return results
 
     @deadline
+    @_botocore_errors
     def _batch_get_sync(self, paths: list[str]) -> dict[str, SecretValue]:
         """Sync sibling of batch_get_async, used as the fallback path."""
         if not paths:
             return {}
         client = self._get_sync_client()
+        results: dict[str, SecretValue] = {}
         try:
-            response = client.batch_get_secret_value(SecretIdList=paths)
+            for chunk in batched(paths, _BATCH_MAX, strict=False):
+                response = client.batch_get_secret_value(SecretIdList=list(chunk))
+                results.update(self._collect_batch(response, chunk))
         except ClientError as e:
             raise self._map_client_error(e, "BatchGetSecretValue", "<batch>")
 
-        return self._collect_batch(response)
+        return results
 
-    def _collect_batch(self, response: dict) -> dict[str, SecretValue]:
-        """Parse a BatchGetSecretValue response, logging and omitting each per-secret failure."""
+    def _collect_batch(self, response: dict, requested: tuple[str, ...]) -> dict[str, SecretValue]:
+        """Key each value by the id that asked for it, logging and omitting each per-secret failure."""
         results: dict[str, SecretValue] = {}
         for entry in response.get("SecretValues", []) or []:
             name = entry.get("Name", "")
-            results[name] = self._parse_response(entry, name, key=None)
+            arn = entry.get("ARN", "")
+            value = self._parse_response(entry, name, key=None)
+            # A partial ARN leaves off the "-" and six characters Secrets Manager adds.
+            asked = [
+                path
+                for path in requested
+                if path in (name, arn)
+                or (path.startswith("arn:") and arn.startswith(f"{path}-") and len(arn) - len(path) == 7)
+            ]
+            for path in asked or [name]:
+                results[path] = value
         for err in response.get("Errors", []) or []:
             logger.warning(
                 "AWS batch_get error",

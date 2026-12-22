@@ -274,3 +274,39 @@ async def test_a_denied_read_is_a_permission_error_and_an_outage_is_not(provider
     with pytest.raises(ProviderError) as caught:
         provider.get_sync("app") if mode == "sync" else await provider.get_async("app")
     assert isinstance(caught.value, SecretPermissionError) is refused
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_metadata_names_the_newest_enabled_version(provider, mode):
+    """The SDK's state is an int enum, whose ``str`` is the number."""
+    from google.cloud import secretmanager_v1 as sm
+
+    name = f"projects/{PROJECT}/secrets/app"
+    versions = [
+        sm.SecretVersion(name=f"{name}/versions/3", state=sm.SecretVersion.State.DISABLED),
+        sm.SecretVersion(name=f"{name}/versions/2", state=sm.SecretVersion.State.ENABLED),
+        sm.SecretVersion(name=f"{name}/versions/1", state=sm.SecretVersion.State.ENABLED),
+    ]
+
+    class Client:
+        def get_secret(self, request):
+            return sm.Secret(name=name)
+
+        def list_secret_versions(self, request):
+            return versions
+
+    class AsyncClient:
+        async def get_secret(self, request):
+            return sm.Secret(name=name)
+
+        async def list_secret_versions(self, request):
+            async def pages():
+                for version in versions:
+                    yield version
+
+            return pages()
+
+    provider._sync_client = Client()
+    provider._async_client = AsyncClient()
+    meta = provider.get_metadata_sync("app") if mode == "sync" else await provider.get_metadata_async("app")
+    assert (meta.version, meta.version_count) == ("2", 3)

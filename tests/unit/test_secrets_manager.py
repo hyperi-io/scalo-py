@@ -940,3 +940,14 @@ async def test_a_key_given_for_a_named_source_replaces_the_sources_own(tmp_path,
     assert (await read("password")).data == b"from-env"
     with pytest.raises(SecretNotFoundError):
         await read("user")
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_an_empty_key_reads_the_whole_secret_either_way(tmp_path, mode):
+    secret = tmp_path / "db.json"
+    secret.write_text('{"a": 1}', encoding="utf-8")
+    manager = SecretsManager()
+
+    value = manager.get_sync(str(secret), key="") if mode == "sync" else await manager.get(str(secret), key="")
+
+    assert value.data == b'{"a": 1}'

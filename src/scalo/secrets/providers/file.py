@@ -130,6 +130,25 @@ class FileProvider(SecretProvider):
             raise SecretPermissionError(self.name, operation, path, f"the file provider is confined to {self._root}")
         return joined
 
+    def _require(self, file_path: Path, path: str) -> None:
+        """Raise unless ``file_path`` can be stated, telling a missing file from one this process may not reach.
+
+        ``Path.exists`` answers False for both, and the manager drops its cache differently for each.
+
+        Raises:
+            SecretNotFoundError: There is no such file.
+            SecretPermissionError: A directory on the way to it cannot be searched.
+            ProviderError: The filesystem could not answer.
+        """
+        try:
+            file_path.stat()
+        except FileNotFoundError, NotADirectoryError, ValueError:
+            raise SecretNotFoundError(path, self.name) from None
+        except PermissionError:
+            raise SecretPermissionError(self.name, "read", path, f"check filesystem permissions on '{path}'") from None
+        except OSError as e:
+            raise ProviderError(self.name, f"failed to read {path}: {e}") from e
+
     def _compute_version(self, path: Path) -> str:
         """Compute version from file mtime and size."""
         stat = path.stat()
@@ -166,12 +185,11 @@ class FileProvider(SecretProvider):
 
         Raises:
             SecretNotFoundError: File does not exist.
+            SecretPermissionError: This process may not read it.
             ProviderError: Read or parse failed.
         """
         file_path = self._path(path, "read")
-
-        if not file_path.exists():
-            raise SecretNotFoundError(path, self.name)
+        self._require(file_path, path)
 
         try:
             data = file_path.read_bytes()
@@ -188,6 +206,8 @@ class FileProvider(SecretProvider):
 
         except SecretNotFoundError, ProviderError:
             raise
+        except PermissionError:
+            raise SecretPermissionError(self.name, "read", path, f"check filesystem permissions on '{path}'")
         except OSError as e:
             raise ProviderError(self.name, f"failed to read {path}: {e}")
 
@@ -230,9 +250,7 @@ class FileProvider(SecretProvider):
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         """Get file metadata without reading contents."""
         file_path = self._path(path, "read")
-
-        if not file_path.exists():
-            raise SecretNotFoundError(path, self.name)
+        self._require(file_path, path)
 
         try:
             return self._build_metadata(file_path)

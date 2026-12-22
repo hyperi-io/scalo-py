@@ -376,7 +376,7 @@ class GCPProvider(VersionedProvider):
             page_result = await async_client.list_secret_versions(request={"parent": self._secret_name(path)})
             async for v in page_result:
                 version_count += 1
-                if current_version is None and getattr(v, "state", None) and "ENABLED" in str(v.state):
+                if current_version is None and v.state == secretmanager.SecretVersion.State.ENABLED:
                     current_version = v.name.split("/versions/")[-1]
 
             meta = self._secret_to_metadata(secret, version_count=version_count or None)
@@ -402,7 +402,7 @@ class GCPProvider(VersionedProvider):
             current_version: str | None = None
             for v in client.list_secret_versions(request={"parent": self._secret_name(path)}):
                 version_count += 1
-                if current_version is None and getattr(v, "state", None) and "ENABLED" in str(v.state):
+                if current_version is None and v.state == secretmanager.SecretVersion.State.ENABLED:
                     current_version = v.name.split("/versions/")[-1]
 
             meta = self._secret_to_metadata(secret, version_count=version_count or None)

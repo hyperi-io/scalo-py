@@ -17,6 +17,7 @@ import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from common.fake_secret_backends import running_fake_aws
 
 from scalo.secrets.exceptions import (
     ProviderError,
@@ -584,3 +585,73 @@ class TestAWSRegion:
     def test_from_config_refuses_an_out_of_range_window(self, no_region):
         with pytest.raises(ValueError, match="recovery_window_days"):
             SecretsManager.from_config({"aws": {"region": REGION, "recovery_window_days": 3}})
+
+
+# -------------------------------------------------------------------------
+# Against a local endpoint, with no moto
+# -------------------------------------------------------------------------
+
+
+def _against(url: str) -> AWSProvider:
+    return AWSProvider(
+        AWSConfig(region="ap-southeast-2", endpoint_url=url, access_key_id="made-up", secret_access_key="made-up")
+    )
+
+
+@pytest.mark.parametrize("form", ["name", "arn", "partial-arn"])
+async def test_a_batch_past_twenty_ids_answers_every_id_under_the_id_asked(form):
+    """BatchGetSecretValue takes twenty ids, and answers each under its name whatever asked for it."""
+    prefix = "arn:aws:secretsmanager:ap-southeast-2:000000000000:secret:"
+    calls: list[int] = []
+
+    def answer(target, headers, body):
+        ids = body["SecretIdList"]
+        calls.append(len(ids))
+        if len(ids) > 20:
+            return 400, {"__type": "InvalidParameterException", "Message": "too many ids"}
+        names = [secret_id.removeprefix(prefix).removesuffix("-AbCdEf") for secret_id in ids]
+        return 200, {
+            "SecretValues": [
+                {"Name": name, "ARN": f"{prefix}{name}-AbCdEf", "SecretString": f"value-{name}"} for name in names
+            ]
+        }
+
+    shape = {"name": "{}", "arn": prefix + "{}-AbCdEf", "partial-arn": prefix + "{}"}[form]
+    ids = [shape.format(f"app{number}") for number in range(45)]
+    with running_fake_aws() as aws:
+        aws.answer = answer
+        got = await _against(aws.url).batch_get_async(ids)
+
+    assert calls == [20, 20, 5]
+    assert {secret_id: value.data for secret_id, value in got.items()} == {
+        secret_id: f"value-app{number}".encode() for number, secret_id in enumerate(ids)
+    }
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("operation", "args"),
+    [
+        ("list", ()),
+        ("get_metadata", ("app",)),
+        ("create", ("app", b"made-up")),
+        ("update", ("app", b"made-up")),
+        ("delete", ("app",)),
+        ("list_versions", ("app",)),
+        ("get_version", ("app", "v" * 32)),
+    ],
+)
+async def test_an_endpoint_that_cannot_be_reached_is_a_provider_error(monkeypatch, mode, operation, args):
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    provider = _against("http://127.0.0.1:1")
+    method = getattr(provider, f"{operation}_{mode}")
+    with pytest.raises(ProviderError, match="127.0.0.1"):
+        method(*args) if mode == "sync" else await method(*args)
+
+
+def test_a_version_is_dated_by_its_creation_and_not_its_last_read():
+    created, read = datetime(2020, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)
+    [version] = _against("http://127.0.0.1:1")._build_version_list(
+        [{"VersionId": "v1", "CreatedDate": created, "LastAccessedDate": read}], "app"
+    )
+    assert version.updated_at == created

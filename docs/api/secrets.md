@@ -144,7 +144,7 @@ secrets = await sm.batch_get(
 )
 ```
 
-AWS uses its native `BatchGetSecretValue` API. Other providers fall back to `asyncio.gather` with per-item error isolation: a `SecretNotFoundError` or `ProviderError` is logged and the path omitted from the result. `batch_get` reads the provider directly, never the cache.
+AWS uses its native `BatchGetSecretValue` API, twenty ids a call, and keys each value by the id asked for, a name or an ARN. Other providers fall back to `asyncio.gather` with per-item error isolation: a `SecretNotFoundError` or `ProviderError` is logged and the path omitted from the result. `batch_get` reads the provider directly, never the cache.
 
 ## Versioning
 
