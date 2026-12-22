@@ -11,6 +11,8 @@ import yaml
 
 from scalo.config import DirectoryConfigStore
 
+_AUTHOR = b"t <t@example.invalid>"
+
 
 @pytest.fixture
 def config_dir(tmp_path):
@@ -929,3 +931,95 @@ class TestSubdirectoryRefresh:
         nested_store._refresh_all()
 
         assert nested_store.get("services/auth", "provider") == "oauth2"
+
+
+def test_the_generated_env_file_is_readable_by_its_owner_alone(tmp_path):
+    """The template is where secrets go next."""
+    from scalo.config import init_config_directory
+
+    path = init_config_directory("demo", config_dir=str(tmp_path / "cfg"))
+
+    assert stat.S_IMODE((path / ".env").stat().st_mode) == 0o600
+
+
+def test_a_refresh_does_not_undo_a_write_made_while_it_read(tmp_path):
+    (tmp_path / "t.yaml").write_text("v: 1\n", encoding="utf-8")
+    seen: list[int] = []
+
+    class Racing(DirectoryConfigStore):
+        race = False
+
+        def _parse_yaml(self, path, raw):
+            parsed = DirectoryConfigStore._parse_yaml(path, raw)
+            if self.race:
+                self.race = False
+                self.set("t", "v", 3)
+            return parsed
+
+    store = Racing(tmp_path, refresh_interval=0)
+    store.start()
+    store.on_change("t", lambda _table, data: seen.append(data["v"]))
+    (tmp_path / "t.yaml").write_text("v: 2\n", encoding="utf-8")
+    store.race = True
+
+    store.refresh()
+
+    assert store.get("t", "v") == 3
+    assert seen == [3]
+
+
+def test_a_table_with_both_suffixes_reads_the_file_it_writes(tmp_path):
+    (tmp_path / "x.yaml").write_text("v: yaml\n", encoding="utf-8")
+    (tmp_path / "x.yml").write_text("v: yml\n", encoding="utf-8")
+    store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    store.start()
+    seen: list[str] = []
+    store.on_change("x", lambda _table, data: seen.append(data["v"]))
+
+    store.refresh()
+    assert (store.get("x", "v"), seen) == ("yaml", [])
+
+    store.set("x", "v", "written")
+    store.refresh()
+    assert store.get("x", "v") == "written"
+
+    assert store.delete_table("x") is True
+    store.refresh()
+    assert store.list_tables() == []
+
+
+@pytest.mark.parametrize("before", ["database:\n", "database: null\n", ""])
+def test_set_fills_an_empty_section(tmp_path, before):
+    (tmp_path / "t.yaml").write_text(before, encoding="utf-8")
+    store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    store.start()
+
+    store.set("t", "database.host", "h")
+
+    assert store.get("t") == {"database": {"host": "h"}}
+
+
+def test_writers_in_different_directories_all_commit(tmp_path):
+    """Two stores on one repository, as two components of one process would open."""
+    from dulwich import porcelain
+    from dulwich.repo import Repo
+
+    porcelain.init(str(tmp_path))
+    (tmp_path / "base.yaml").write_text("v: 1\n", encoding="utf-8")
+    porcelain.add(str(tmp_path), [str(tmp_path / "base.yaml")])
+    porcelain.commit(str(tmp_path), b"init", author=_AUTHOR, committer=_AUTHOR)
+    stores = [DirectoryConfigStore(tmp_path, refresh_interval=0) for _ in range(2)]
+
+    def write(number: int) -> None:
+        for count in range(8):
+            stores[number % 2].put_table(f"dir{number}/t{count}", {"v": count}, author=_AUTHOR.decode())
+
+    writers = [threading.Thread(target=write, args=(number,)) for number in range(8)]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join(60)
+
+    messages = [entry.commit.message for entry in Repo(str(tmp_path)).get_walker()]
+    written = {f"config: put dir{number}/t{count}".encode() for number in range(8) for count in range(8)}
+    assert sorted(messages) == sorted([b"init", *written]), "every write has its own commit"

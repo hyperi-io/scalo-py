@@ -1529,6 +1529,7 @@ targets:
 # Application settings
 # {ENV_PREFIX}_SETTING_NAME=value
 """
+            env_file.touch(mode=0o600)
             env_file.write_text(env_template, encoding="utf-8")
             _debug_log(f"Created .env template: {env_file}")
 

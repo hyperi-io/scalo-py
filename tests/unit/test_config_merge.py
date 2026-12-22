@@ -9,8 +9,14 @@ Tests config file merging with:
 """
 
 import copy
+import errno
 import json
+import os
+import resource
+import signal
+import stat
 import tempfile
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -51,7 +57,8 @@ class TestFileTypeDetection:
 
     def test_detect_env_by_name(self):
         """Test .env detection by filename."""
-        assert detect_file_type(Path(".env")) == "env"
+        for name in (".env", ".env.local", ".env.production", ".ENV.test", ".env.yaml"):
+            assert detect_file_type(Path(name)) == "env", name
 
     def test_detect_json_by_content(self, tmp_path):
         """Test JSON detection by content (no extension)."""
@@ -651,3 +658,163 @@ def test_read_file_refuses(tmp_path, name, text, error):
 
     with pytest.raises(ValueError, match=error):
         read_file(str(path))
+
+
+@pytest.mark.parametrize("sources", ["one", "list"])
+@pytest.mark.parametrize(
+    ("name", "target", "source", "merged"),
+    [
+        pytest.param(
+            ".env",
+            '# database\nDB_PASSWORD=made-up\n\nexport LOG_LEVEL=info # tune\nMULTI="a\nb"\n',
+            'LOG_LEVEL=debug\nNEW="x y"\n# not carried\n',
+            '# database\nDB_PASSWORD=made-up\n\nLOG_LEVEL=debug\nMULTI="a\nb"\nNEW="x y"\n',
+            id="env",
+        ),
+        pytest.param(".env", "A=1", "B=2", "A=1\nB=2\n", id="env without a last newline"),
+        pytest.param(".env.local", "A=1\nB=2\n", "B=3\n", "A=1\nB=3\n", id="env with a suffix"),
+        pytest.param(".env", "", "B=2\n", "B=2\n", id="empty env"),
+        pytest.param(
+            "app.ini",
+            "; top\n[a]\nKeep = 1\nchange: 2\n  and more\n\n# about b\n[b]\ny=2\n",
+            "[a]\nCHANGE = 3\nadded = 4\n[c]\nz=5\n",
+            "; top\n[a]\nKeep = 1\nCHANGE = 3\nadded = 4\n\n# about b\n[b]\ny=2\n[c]\nz=5\n",
+            id="ini",
+        ),
+        pytest.param("flat.cfg", "x=1\n", "y=2\n", "x=1\ny=2\n", id="cfg with no section"),
+        pytest.param(
+            "app.ini",
+            "[a]\nx = 1\n[b] ; note\nx = 2\n",
+            "[b]\nx = 3\n",
+            "[a]\nx = 1\n[b] ; note\nx = 3\n",
+            id="ini section with a trailing comment",
+        ),
+        pytest.param(
+            "app.ini",
+            "[a]\nlist = one\n\n  [two]\n  three\nx = 1\n",
+            "[a]\nlist = four\n",
+            "[a]\nlist = four\nx = 1\n",
+            id="ini value across a blank line",
+        ),
+    ],
+)
+def test_a_key_value_file_is_merged_by_key(tmp_path, sources, name, target, source, merged):
+    """The other keys of a ``.env`` may be its only copy of a password."""
+    into, other = tmp_path / name, tmp_path / f"new-{name.lstrip('.')}.{name.rpartition('.')[2]}"
+    into.write_text(target, encoding="utf-8")
+    other.write_text(source, encoding="utf-8")
+
+    merge_files([other] if sources == "list" else other, into)
+
+    assert into.read_text(encoding="utf-8") == merged
+
+
+def test_a_source_that_is_no_env_file_leaves_the_env_target_alone(tmp_path):
+    target, source = tmp_path / ".env", tmp_path / "other.yaml"
+    target.write_text("KEEP=1\n", encoding="utf-8")
+    source.write_text("a: 1\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="line 1"):
+        merge_files(source, target)
+
+    assert target.read_text(encoding="utf-8") == "KEEP=1\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "existing", "source_name", "source", "parse"),
+    [
+        ("c.json", '{"a": 1}', "o.yaml", "b: 2\n", json.loads),
+        ("c.json", '{"a": 1}', "o.toml", "b = 2\n", json.loads),
+        ("c.yaml", "a: 1\n", "o.json", '{"b": 2}', yaml.safe_load),
+        ("c.toml", "a = 1\n", "o.yaml", "b: 2\n", tomllib.loads),
+    ],
+)
+def test_a_merge_is_written_in_the_targets_format(tmp_path, name, existing, source_name, source, parse):
+    target, other = tmp_path / name, tmp_path / source_name
+    target.write_text(existing, encoding="utf-8")
+    other.write_text(source, encoding="utf-8")
+
+    merge_files(other, target)
+
+    assert parse(target.read_text(encoding="utf-8")) == {"a": 1, "b": 2}
+
+
+@pytest.mark.parametrize("empty", ["", "# only a comment\n"])
+def test_an_empty_yaml_target_merges(tmp_path, empty):
+    target, source = tmp_path / "t.yaml", tmp_path / "s.yaml"
+    target.write_text(empty, encoding="utf-8")
+    source.write_text("a: 1\n", encoding="utf-8")
+
+    merge_files(source, target)
+
+    assert yaml.safe_load(target.read_text(encoding="utf-8")) == {"a": 1}
+
+
+def test_a_write_that_fails_leaves_the_target_as_it_was(tmp_path):
+    """A full disk, stood in for by a file size limit, must not truncate what was there."""
+    target, source = tmp_path / "w.json", tmp_path / "u.json"
+    target.write_text('{"keep": "me"}', encoding="utf-8")
+    source.write_text(json.dumps({"x": "y" * 4096}), encoding="utf-8")
+    handler = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, hard))
+    try:
+        with pytest.raises(OSError):
+            merge_files(source, target)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        signal.signal(signal.SIGXFSZ, handler)
+
+    assert target.read_text(encoding="utf-8") == '{"keep": "me"}'
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["u.json", "w.json"]
+
+
+def test_a_merge_keeps_the_targets_mode_and_symlink(tmp_path):
+    real, link, source = tmp_path / "real.env", tmp_path / ".env", tmp_path / "n.env"
+    real.write_text("A=1\n", encoding="utf-8")
+    real.chmod(0o600)
+    link.symlink_to(real)
+    source.write_text("B=2\n", encoding="utf-8")
+
+    merge_files(source, link)
+
+    assert link.is_symlink()
+    assert stat.S_IMODE(real.stat().st_mode) == 0o600
+    assert real.read_text(encoding="utf-8") == "A=1\nB=2\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes to any directory")
+def test_a_writable_target_in_a_read_only_directory_is_still_merged(tmp_path):
+    held, source = tmp_path / "held", tmp_path / "n.env"
+    held.mkdir()
+    target = held / ".env"
+    target.write_text("A=1\n", encoding="utf-8")
+    source.write_text("B=2\n", encoding="utf-8")
+    held.chmod(0o555)
+    try:
+        merge_files(source, target)
+    finally:
+        held.chmod(0o755)
+
+    assert target.read_text(encoding="utf-8") == "A=1\nB=2\n"
+
+
+@pytest.mark.parametrize(("code", "merged"), [(errno.EBUSY, True), (errno.EIO, False)])
+def test_a_target_the_kernel_will_not_replace_is_written_in_place(tmp_path, monkeypatch, code, merged):
+    """Renaming over a mount point answers EBUSY, and making one here needs root."""
+    target, source = tmp_path / ".env", tmp_path / "n.env"
+    target.write_text("A=1\n", encoding="utf-8")
+    source.write_text("B=2\n", encoding="utf-8")
+
+    def refuse(*_paths: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "replace", refuse)
+    if merged:
+        merge_files(source, target)
+    else:
+        with pytest.raises(OSError):
+            merge_files(source, target)
+
+    assert target.read_text(encoding="utf-8") == ("A=1\nB=2\n" if merged else "A=1\n")
+    assert sorted(path.name for path in tmp_path.iterdir()) == [".env", "n.env"]

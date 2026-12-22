@@ -8,6 +8,9 @@ and optional git-aware writes with audit trail.
 Git operations use dulwich (pure-Python git) -- no system git binary required.
 Safe for containers and environments where git is not installed.
 
+Writers on one repository take turns within a process. Several processes writing one
+repository is not supported.
+
 Key Features:
 - Each YAML file in the directory = one config table
 - Subdirectory support: table names are path-like (e.g. "loaders/edge-loader")
@@ -47,7 +50,7 @@ import os
 import tempfile
 import threading
 from collections.abc import Generator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any, Callable
 
@@ -62,6 +65,9 @@ from ..logger import logger
 
 # Tells a key that is absent from one the caller asked for with a default of None.
 _MISSING = object()
+
+# One lock per repository in this process, because a second writer of a git index fails rather than waits.
+_repo_locks: dict[Path, threading.RLock] = {}
 
 
 def _process_umask() -> int:
@@ -123,6 +129,11 @@ class DirectoryConfigStore:
         # table -> (data, SHA-256 of the file's bytes). An mtime key misses a same-size rewrite inside one timestamp tick.
         self._cache: dict[str, tuple[dict, bytes]] = {}
         self._lock = threading.RLock()
+        # Writes per table, so a refresh that read a file before a write does not store what it read.
+        self._writes: dict[str, int] = {}
+        self._repo_lock: AbstractContextManager[Any] = (
+            _repo_locks.setdefault(self._directory, threading.RLock()) if self._is_git else nullcontext()
+        )
 
         # Change watchers: table_name -> list of callbacks
         self._watchers: dict[str, list[Callable[[str, dict], None]]] = {}
@@ -216,12 +227,7 @@ class DirectoryConfigStore:
             (e.g. "globals"), subdirectory files return path-like names
             (e.g. "loaders/edge-loader").
         """
-        tables = set()
-        for pattern in ("**/*.yaml", "**/*.yml"):
-            for path in self._directory.glob(pattern):
-                if path.is_file():
-                    tables.add(self._path_to_table(self._directory, path))
-        return sorted(tables)
+        return sorted(self._table_files())
 
     @property
     def directory(self) -> Path:
@@ -268,12 +274,14 @@ class DirectoryConfigStore:
         table = self._validate_table_name(table)
         file_path = self._table_path(table)
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        with self._write_lock(file_path):
-            data = self._load_for_write(file_path) if file_path.exists() else {}
-            self._set_nested(data, key, copy.deepcopy(value))
-            digest = self._write_yaml_locked(file_path, data)
+        with self._repo_lock:
+            with self._write_lock(file_path):
+                data = self._load_for_write(file_path) if file_path.exists() else {}
+                self._set_nested(data, key, copy.deepcopy(value))
+                digest = self._write_yaml_locked(file_path, data)
+            self._record_write(table, [file_path], (data, digest), message or f"config: set {table}.{key}", author)
 
-        self._after_write(table, file_path, (data, digest), message or f"config: set {table}.{key}", author)
+        self._publish(table, data)
 
     def delete(
         self,
@@ -304,14 +312,16 @@ class DirectoryConfigStore:
         file_path = self._table_path(table)
         if not file_path.parent.is_dir():
             raise KeyError(f"Table '{table}' does not exist")
-        with self._write_lock(file_path):
-            if not file_path.exists():
-                raise KeyError(f"Table '{table}' does not exist")
-            data = self._load_for_write(file_path)
-            self._delete_nested(data, key)
-            digest = self._write_yaml_locked(file_path, data)
+        with self._repo_lock:
+            with self._write_lock(file_path):
+                if not file_path.exists():
+                    raise KeyError(f"Table '{table}' does not exist")
+                data = self._load_for_write(file_path)
+                self._delete_nested(data, key)
+                digest = self._write_yaml_locked(file_path, data)
+            self._record_write(table, [file_path], (data, digest), message or f"config: delete {table}.{key}", author)
 
-        self._after_write(table, file_path, (data, digest), message or f"config: delete {table}.{key}", author)
+        self._publish(table, data)
 
     def put_table(
         self,
@@ -342,10 +352,12 @@ class DirectoryConfigStore:
         file_path = self._table_path(table)
         file_path.parent.mkdir(parents=True, exist_ok=True)
         document = copy.deepcopy(dict(data))
-        with self._write_lock(file_path):
-            digest = self._write_yaml_locked(file_path, document)
+        with self._repo_lock:
+            with self._write_lock(file_path):
+                digest = self._write_yaml_locked(file_path, document)
+            self._record_write(table, [file_path], (document, digest), message or f"config: put {table}", author)
 
-        self._after_write(table, file_path, (document, digest), message or f"config: put {table}", author)
+        self._publish(table, document)
 
     def delete_table(
         self,
@@ -354,7 +366,7 @@ class DirectoryConfigStore:
         message: str | None = None,
         author: str | None = None,
     ) -> bool:
-        """Delete a table's file. Its watchers get an empty mapping.
+        """Delete a table's file, both where it has a ``.yaml`` and a ``.yml``. Its watchers get an empty mapping.
 
         Args:
             table: Table name.
@@ -374,36 +386,45 @@ class DirectoryConfigStore:
         file_path = self._table_path(table)
         if not file_path.parent.is_dir():
             return False
-        with self._write_lock(file_path):
-            try:
-                file_path.unlink()
-            except FileNotFoundError:
-                return False
-            dir_fd = os.open(str(file_path.parent), os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+        with self._repo_lock:
+            with self._write_lock(file_path):
+                removed = []
+                for suffix in (".yaml", ".yml"):
+                    candidate = self._directory / f"{table}{suffix}"
+                    with suppress(FileNotFoundError):
+                        candidate.unlink()
+                        removed.append(candidate)
+                if not removed:
+                    return False
+                dir_fd = os.open(str(file_path.parent), os.O_RDONLY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+            self._record_write(table, removed, None, message or f"config: delete table {table}", author)
 
-        self._after_write(table, file_path, None, message or f"config: delete table {table}", author)
+        self._publish(table, {})
         return True
 
-    def _after_write(
-        self, table: str, file_path: Path, entry: tuple[dict, bytes] | None, message: str, author: str | None
+    def _record_write(
+        self, table: str, file_paths: list[Path], entry: tuple[dict, bytes] | None, message: str, author: str | None
     ) -> None:
-        """Cache the written table (None drops it), commit it where the store is a git repo, and notify watchers."""
+        """Cache the written table (None drops it) and commit it where the store is a git repo."""
         with self._lock:
+            self._writes[table] = self._writes.get(table, 0) + 1
             if entry is None:
                 self._cache.pop(table, None)
             else:
                 self._cache[table] = entry
 
         if self._is_git:
-            self._git_commit(file_path, message, author)
-            if self._git_push:
-                self._git_push_remote()
+            self._git_commit(file_paths, message, author)
 
-        self._notify_watchers(table, {} if entry is None else entry[0])
+    def _publish(self, table: str, data: dict) -> None:
+        """Push where asked and notify watchers, outside the repository lock as either may be slow."""
+        if self._is_git and self._git_push:
+            self._git_push_remote()
+        self._notify_watchers(table, data)
 
     # -- Git ------------------------------------------------------------
 
@@ -503,6 +524,15 @@ class DirectoryConfigStore:
 
     # -- Internal: Cache & Refresh --------------------------------------
 
+    def _table_files(self) -> dict[str, Path]:
+        """Return each table's file, the ``.yaml`` one where a table also has a ``.yml``, as writes choose."""
+        files: dict[str, Path] = {}
+        for pattern in ("**/*.yml", "**/*.yaml"):
+            for path in self._directory.glob(pattern):
+                if path.is_file():
+                    files[self._path_to_table(self._directory, path)] = path
+        return files
+
     def _refresh_loop(self) -> None:
         """Background polling loop."""
         while not self._shutdown_event.wait(timeout=self._refresh_interval):
@@ -513,21 +543,18 @@ class DirectoryConfigStore:
 
     def _refresh_all(self) -> None:
         """Re-read all YAML files (including subdirectories), detect changes, notify watchers."""
-        yaml_files = []
-        for pattern in ("**/*.yaml", "**/*.yml"):
-            yaml_files.extend(p for p in self._directory.glob(pattern) if p.is_file())
-
-        on_disk = {self._path_to_table(self._directory, path) for path in yaml_files}
+        files = self._table_files()
         with self._lock:
             # A table written since the glob has its file now, so it stays.
-            gone = [t for t in self._cache if t not in on_disk and not self._table_path(t).exists()]
+            gone = [t for t in self._cache if t not in files and not self._table_path(t).exists()]
             for table in gone:
                 del self._cache[table]
         for table in gone:
             self._notify_watchers(table, {})
 
-        for path in yaml_files:
-            table = self._path_to_table(self._directory, path)
+        for table, path in files.items():
+            with self._lock:
+                writes = self._writes.get(table, 0)
             try:
                 raw = path.read_bytes()
             except FileNotFoundError:
@@ -548,6 +575,8 @@ class DirectoryConfigStore:
                 continue
 
             with self._lock:
+                if self._writes.get(table, 0) != writes:
+                    continue
                 old_entry = self._cache.get(table)
                 self._cache[table] = (data, digest)
 
@@ -757,7 +786,10 @@ class DirectoryConfigStore:
         """
         keys = key.split(".")
         for k in keys[:-1]:
-            d = d.setdefault(k, {})
+            child = d.get(k)
+            if child is None:
+                child = d[k] = {}
+            d = child
         d[keys[-1]] = value
 
     @staticmethod
@@ -812,17 +844,17 @@ class DirectoryConfigStore:
         except Exception as e:
             logger.error(f"Failed to checkout HEAD: {e}")
 
-    def _git_commit(self, file_path: Path, message: str, author: str | None = None) -> None:
-        """Stage and commit a file using dulwich."""
+    def _git_commit(self, file_paths: list[Path], message: str, author: str | None = None) -> None:
+        """Stage and commit files using dulwich."""
         if self._repo is None:
             return
 
         try:
             repo_root = Path(self._repo.path)
-            rel_path = str(file_path.relative_to(repo_root))
+            rel_paths = [str(path.relative_to(repo_root)) for path in file_paths]
 
             # Stage and commit via porcelain
-            git.add(self._repo, paths=[rel_path])
+            git.add(self._repo, paths=rel_paths)
 
             author_bytes = author.encode("utf-8") if author else None
             commit_id = git.commit(
