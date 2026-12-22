@@ -3,6 +3,16 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.51](https://github.com/hyperi-io/scalo-py/compare/v2.32.50...v2.32.51) (2026-12-22)
+
+### Bug Fixes
+
+* **config:** parse an unchanged YAML file once per process ([2bb084d](https://github.com/hyperi-io/scalo-py/commit/2bb084d4ae7a11e836b3f584bc71a565a95b5b6a))
+* **kafka:** read a percent sign in an INI password as written ([34f7147](https://github.com/hyperi-io/scalo-py/commit/34f71472abbfa6c4176e02e932943255b9d08865))
+* read .env, registry text and cluster names as documented ([64e572f](https://github.com/hyperi-io/scalo-py/commit/64e572fea98fa50748db6ee420826b98b40c9532))
+* **security:** keep config values out of load_typed errors ([87d24b6](https://github.com/hyperi-io/scalo-py/commit/87d24b6a70d4fd374daa3bd4b01f7b71e09f8eb4))
+* **security:** keep config values out of YAML errors ([eefaa81](https://github.com/hyperi-io/scalo-py/commit/eefaa81a82fdca356a5174ffd7c50352ba4e274e))
+
 ## [2.32.50](https://github.com/hyperi-io/scalo-py/compare/v2.32.49...v2.32.50) (2026-12-22)
 
 ### Bug Fixes
