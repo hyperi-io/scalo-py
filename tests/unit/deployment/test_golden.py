@@ -17,24 +17,13 @@ from pathlib import Path
 
 import pytest
 
-from .support import py_contract
-
-try:
-    from scalo.deployment import (
-        DEPLOYMENT_AVAILABLE,
-        generate_builder_stage,
-        generate_container_manifest,
-        generate_runtime_stage,
-    )
-
-    deployment_importable = DEPLOYMENT_AVAILABLE
-except Exception:
-    deployment_importable = False
-
-pytestmark = pytest.mark.skipif(
-    not deployment_importable,
-    reason="scalo.deployment requires the [deployment] extra",
+from scalo.deployment import (
+    generate_builder_stage,
+    generate_container_manifest,
+    generate_runtime_stage,
 )
+
+from .support import py_contract
 
 GOLDEN = Path(__file__).parent.parent.parent / "fixtures" / "deployment"
 

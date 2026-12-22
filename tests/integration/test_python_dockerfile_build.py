@@ -24,19 +24,11 @@ from pathlib import Path
 
 import pytest
 
-try:
-    from scalo.deployment import (
-        DEPLOYMENT_AVAILABLE,
-        DeploymentContract,
-        HealthContract,
-        generate_dockerfile,
-    )
-
-    deployment_importable = DEPLOYMENT_AVAILABLE
-except Exception:
-    deployment_importable = False
-
-
+from scalo.deployment import (
+    DeploymentContract,
+    HealthContract,
+    generate_dockerfile,
+)
 from scalo.deployment.test_support import (
     docker_build_cmd,
     docker_empty_creds_json,
@@ -47,7 +39,6 @@ from scalo.deployment.test_support import (
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.full,
-    pytest.mark.skipif(not deployment_importable, reason="requires the [deployment] extra"),
     pytest.mark.skipif(shutil.which("uv") is None, reason="requires uv"),
 ]
 

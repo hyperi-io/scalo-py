@@ -13,25 +13,13 @@ from pathlib import Path
 
 import pytest
 
-try:
-    from scalo.deployment import (
-        DEPLOYMENT_AVAILABLE,
-        DeploymentContract,
-        HealthContract,
-        MemoryProfile,
-    )
-
-    deployment_importable = DEPLOYMENT_AVAILABLE
-except Exception:
-    deployment_importable = False
-
+from scalo.deployment import (
+    DeploymentContract,
+    HealthContract,
+    MemoryProfile,
+)
 
 from .support import memory_profile_json
-
-pytestmark = pytest.mark.skipif(
-    not deployment_importable,
-    reason="scalo.deployment requires the [deployment] extra",
-)
 
 
 def _build_app_class(contract_factory):

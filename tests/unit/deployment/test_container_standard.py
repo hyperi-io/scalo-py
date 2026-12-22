@@ -20,35 +20,23 @@ import json
 
 import pytest
 
-from .support import VENDOR_FINGERPRINT, deps_with_repo, py_contract
-
-try:
-    from scalo.deployment import (
-        DEFAULT_BASE_IMAGE,
-        DEFAULT_BUILDER_IMAGE,
-        DEFAULT_DISTRO_CODENAME,
-        DEFAULT_PYTHON_VERSION,
-        DEPLOYMENT_AVAILABLE,
-        DeploymentContract,
-        NativeDepsContract,
-        default_base_image,
-        default_builder_image,
-        generate_builder_stage,
-        generate_dockerignore,
-        generate_runtime_stage,
-        libgit2_runtime_package,
-        validate_base_image,
-    )
-
-    deployment_importable = DEPLOYMENT_AVAILABLE
-except Exception:
-    deployment_importable = False
-
-pytestmark = pytest.mark.skipif(
-    not deployment_importable,
-    reason="scalo.deployment requires the [deployment] extra",
+from scalo.deployment import (
+    DEFAULT_BASE_IMAGE,
+    DEFAULT_BUILDER_IMAGE,
+    DEFAULT_DISTRO_CODENAME,
+    DEFAULT_PYTHON_VERSION,
+    DeploymentContract,
+    NativeDepsContract,
+    default_base_image,
+    default_builder_image,
+    generate_builder_stage,
+    generate_dockerignore,
+    generate_runtime_stage,
+    libgit2_runtime_package,
+    validate_base_image,
 )
 
+from .support import VENDOR_FINGERPRINT, deps_with_repo, py_contract
 
 # Packages that do NOT exist in a given suite. Soname-versioned libraries are
 # the case where Debian's `Provides:` aliasing does not save you, so a wrong
