@@ -85,10 +85,11 @@ def _published_ports(contract: DeploymentContract) -> str:
             lines.append(f"      {entry}\n")
         else:
             lines.append(f"      # {entry}  # only when {condition_text(p.when)}; uncomment to publish\n")
-    if all(line.lstrip().startswith("#") for line in lines):
-        # A `ports:` key with nothing under it is null, which Compose refuses.
-        return "".join(lines)
-    return "    ports:\n" + "".join(lines)
+    if not lines:
+        return ""
+    # A `ports:` key with nothing under it is null, which Compose refuses, so it is commented out with its ports.
+    key = "    # ports:\n" if all(line.lstrip().startswith("#") for line in lines) else "    ports:\n"
+    return key + "".join(lines)
 
 
 def _label_line(key: str, value: str) -> str:

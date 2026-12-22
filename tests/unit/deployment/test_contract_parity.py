@@ -41,11 +41,13 @@ from scalo.deployment import (
     SecurityContract,
     ServiceAccount,
     WritablePath,
+    generate_compose_fragment,
 )
 
 from .support import memory_profile_json
 
 FIXTURE = Path(__file__).parents[2] / "fixtures" / "contract-parity" / "deployment-contract.json"
+COMPOSE = json.loads(FIXTURE.with_name("compose.json").read_text(encoding="utf-8"))
 
 # Keys scalo-py writes that scalo-rs neither writes nor reads.
 PYTHON_ONLY = {
@@ -650,3 +652,13 @@ def test_native_deps_constructors_record_the_distro() -> None:
         ["directory-config-git"], "ubuntu:26.04", distro_codename="resolute"
     )
     assert (resolute.distro, resolute.apt_packages) == (BaseDistro.RESOLUTE, ["libgit2-1.9"])
+
+
+@pytest.mark.parametrize("case", COMPOSE["cases"], ids=[case["name"] for case in COMPOSE["cases"]])
+def test_the_compose_fragment_is_scalo_rs_s_but_for_the_health_command(case):
+    changes = {"extra_ports": case["extra_ports"]} if "extra_ports" in case else {}
+    contract = DeploymentContract.model_validate(_raw() | changes)
+
+    lines = generate_compose_fragment(contract).splitlines()
+
+    assert [line for line in lines if not line.lstrip().startswith("test:")] == case["compose"]
