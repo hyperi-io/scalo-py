@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import logging
+from typing import Annotated
 
 import httpx2
 import pytest
@@ -41,11 +42,21 @@ from common.mcp_service import (
     mcp_client,
     running,
 )
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI, Header, Response
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
 
-from scalo.api import EXTENSION, assert_conformant, etag_of
+from scalo.api import (
+    EXTENSION,
+    DryRun,
+    Hierarchy,
+    McpHints,
+    PreconditionHeaders,
+    assert_conformant,
+    etag_of,
+    install,
+    scalo_extra,
+)
 from scalo.api.body_limits import ClientDisconnectedError, read_body_capped
 from scalo.logger import logger
 from scalo.mcp import CREATE_ETAG, DEFAULT_TOOLS_TTL_MS, PROTOCOL_VERSION, McpSpecError, mount
@@ -1015,6 +1026,70 @@ class TestArguments:
 
         assert failed
         assert "did not answer svc_delays_get within 0.2 seconds" in answer["error"]
+
+
+def _scoped_app() -> tuple[FastAPI, dict[tuple[str, str], int]]:
+    """A resource picked by a query argument and a header as well as its path."""
+    hierarchy = Hierarchy(base_path="/api/v1")
+    sizes = {("default", "none"): 1, ("team", "acme"): 100}
+    app = FastAPI(generate_unique_id_function=hierarchy.unique_id)
+    router = APIRouter(prefix="/api/v1/sources")
+
+    @router.get("/{source}", openapi_extra=scalo_extra(public=True, mcp=McpHints()))
+    def get_source(
+        source: str,
+        response: Response,
+        namespace: str = "default",
+        x_tenant: Annotated[str, Header()] = "none",
+    ) -> dict[str, int]:
+        size = sizes[namespace, x_tenant]
+        response.headers["ETag"] = etag_of({"size": size})
+        return {"size": size}
+
+    @router.put("/{source}", openapi_extra=scalo_extra(public=True, mcp=McpHints()))
+    def apply_source(
+        source: str,
+        body: dict[str, int],
+        dry_run: DryRun,
+        pre: PreconditionHeaders,
+        namespace: str = "default",
+        x_tenant: Annotated[str, Header()] = "none",
+    ) -> dict[str, int]:
+        pre.check(etag_of({"size": sizes[namespace, x_tenant]}))
+        if not dry_run:
+            sizes[namespace, x_tenant] = body["size"]
+        return body
+
+    app.include_router(router)
+    install(app, hierarchy)
+    mount(app)
+    return app, sizes
+
+
+class TestScopedResources:
+    async def test_a_preview_reads_the_resource_the_write_names(self):
+        app, sizes = _scoped_app()
+        arguments = {"source": "a", "namespace": "team", "x_tenant": "acme", "body": {"size": 101}}
+
+        async with running(app), mcp_client(app) as client:
+            preview, failed = await _call(client, "sources_apply", arguments)
+            assert not failed, preview
+            commit = {**arguments, "dry_run": False, "preview_token": preview["preview_token"]}
+            committed, failed = await _call(client, "sources_apply", commit)
+
+        assert preview["etag"] == etag_of({"size": 100})
+        assert not failed, committed
+        assert sizes == {("default", "none"): 1, ("team", "acme"): 101}
+
+    @pytest.mark.parametrize("value", ["caf\u00e9", "\u20ac"], ids=["latin-1", "beyond-latin-1"])
+    async def test_a_header_argument_outside_ascii_is_a_tool_error_naming_it(self, value):
+        app, _ = _scoped_app()
+
+        async with running(app), mcp_client(app) as client:
+            answer, failed = await _call(client, "sources_get", {"source": "a", "x_tenant": value})
+
+        assert failed
+        assert answer["error"] == "x_tenant may not hold characters outside ASCII"
 
 
 class TestStartup:
