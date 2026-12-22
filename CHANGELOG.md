@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.55](https://github.com/hyperi-io/scalo-py/compare/v2.32.54...v2.32.55) (2026-12-22)
+
+### Bug Fixes
+
+* **deployment:** pin the default base image by digest ([4a03d6c](https://github.com/hyperi-io/scalo-py/commit/4a03d6ce59027d43a2d88a0461681c0f05e1fdec))
+
 ## [2.32.54](https://github.com/hyperi-io/scalo-py/compare/v2.32.53...v2.32.54) (2026-12-22)
 
 ### Bug Fixes
