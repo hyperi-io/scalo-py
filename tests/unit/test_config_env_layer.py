@@ -225,6 +225,11 @@ def test_raw_keeps_the_text_across_a_reload(monkeypatch, settings_file):
         pytest.param({"P_STACKS": '["a"]'}, "stacks", ["a"], id="list-replaces-file-list"),
         pytest.param({"P_DATABASE__REPLICAS": '["b"]'}, "database.replicas", ["b"], id="nested-list-replaces"),
         pytest.param({"P_DATABASE__REPLICAS": '["b"]'}, "database.port", 5432, id="nested-list-keeps-siblings"),
+        pytest.param({"DYNACONF_STACKS": '["a"]'}, "stacks", ["a"], id="dynaconf-list-replaces"),
+        pytest.param({"DYNACONF_DATABASE__REPLICAS": '["b"]'}, "database.replicas", ["b"], id="dynaconf-nested-list"),
+        pytest.param({"DYNACONF_DATABASE__REPLICAS": '["b"]'}, "database.port", 5432, id="dynaconf-keeps-siblings"),
+        pytest.param({"DYNACONF_STACKS": '@merge ["a"]'}, "stacks", ["x", "y", "a"], id="dynaconf-merge-token-adds"),
+        pytest.param({"DYNACONF_STACKS": "[1]", "P_STACKS": "[2]"}, "stacks", [2], id="the-prefix-beats-dynaconf"),
     ],
 )
 def test_an_env_list_replaces_the_file_list(monkeypatch, tmp_path, env, key, expected):
