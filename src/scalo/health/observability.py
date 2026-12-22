@@ -21,8 +21,11 @@ the surface conditional on an extra, which is how it ends up inert. The
 metrics manager is injected, so a service with no metrics extra still serves
 health.
 
-It runs on its own daemon thread and so does not care whether the service
-itself is sync or async, and cannot block the event loop.
+It runs on its own daemon threads and so does not care whether the service
+itself is sync or async, and a blocked service loop still gets an answer. The
+listener owns two event loops, one for liveness and one for readiness, so a
+readiness check that blocks its loop leaves ``/livez`` answering. An async check
+needs its own client, not one the service's loop or the other probe uses.
 
 Paths served::
 
@@ -62,7 +65,9 @@ import asyncio
 import json
 import socket
 import threading
-from collections.abc import Coroutine, Mapping
+import time
+from collections.abc import Callable, Coroutine, Mapping
+from concurrent.futures import CancelledError
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -156,6 +161,64 @@ class _IPv6HTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+class _ProbeLoop:
+    """One probe's event loop on its own thread, where every run of that probe goes.
+
+    One loop for the life of the listener, so a connection an async check pools
+    is still usable on the next probe.
+    """
+
+    def __init__(self, probe_name: str) -> None:
+        self._thread_name = f"scalo-observability-{probe_name}"
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stopping: asyncio.Event | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        # Made here, so a loop that cannot be created raises in start() and not on the thread.
+        loop, stopping = asyncio.new_event_loop(), asyncio.Event()
+
+        def serve() -> None:
+            # A Runner cancels what is still running and closes the loop on the way out.
+            with asyncio.Runner(loop_factory=lambda: loop) as runner:
+                runner.run(stopping.wait())
+
+        self._loop, self._stopping = loop, stopping
+        self._thread = threading.Thread(target=serve, name=self._thread_name, daemon=True)
+        self._thread.start()
+
+    def run(self, probe: Callable[[], Coroutine[Any, Any, dict]]) -> dict | None:
+        """Return ``probe``'s answer, or None once the loop is stopping.
+
+        Only the ASYNC responses are passed here: they alone enforce ``per_check_timeout``,
+        and an unbounded check would pin the handler thread while the kubelet retries.
+        """
+        if self._loop is None or self._loop.is_closed():
+            return None
+        pending = probe()
+        try:
+            answer = asyncio.run_coroutine_threadsafe(pending, self._loop)
+        except RuntimeError:  # closed since the check above
+            pending.close()
+            return None
+        try:
+            return answer.result()
+        except CancelledError:
+            return None
+
+    def stop(self) -> None:
+        """Ask the loop to cancel what is still running and close, without waiting for it."""
+        if self._loop is None or self._stopping is None:
+            return
+        with suppress(RuntimeError):
+            self._loop.call_soon_threadsafe(self._stopping.set)
+
+    def join(self, timeout: float) -> None:
+        """Wait up to ``timeout`` seconds for the loop's thread to end."""
+        if self._thread is not None:
+            self._thread.join(timeout=timeout)
+
+
 class ObservabilityServer:
     """Small HTTP server answering health probes and metrics scrapes.
 
@@ -174,6 +237,7 @@ class ObservabilityServer:
         self.addr = addr
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
+        self._probes: tuple[_ProbeLoop, ...] = ()
 
     # ---- lifecycle ------------------------------------------------------
 
@@ -190,11 +254,14 @@ class ObservabilityServer:
             return self
 
         host, port = parse_addr(self.addr)
-        handler = _make_handler(self.health, self.metrics)
+        liveness, readiness = _ProbeLoop("liveness"), _ProbeLoop("readiness")
+        handler = _make_handler(self.health, self.metrics, liveness, readiness)
         server_class = _IPv6HTTPServer if ":" in host else ThreadingHTTPServer
         httpd = server_class((host, port), handler)
         httpd.daemon_threads = True
 
+        liveness.start()
+        readiness.start()
         thread = threading.Thread(
             target=httpd.serve_forever,
             name="scalo-observability",
@@ -204,18 +271,26 @@ class ObservabilityServer:
 
         self._httpd = httpd
         self._thread = thread
+        self._probes = (liveness, readiness)
         return self
 
     def stop(self, timeout: float = 5.0) -> None:
-        """Shut the listener down and join the serving thread. Idempotent."""
-        httpd, thread = self._httpd, self._thread
+        """Shut the listener down, close its probe loops and join its threads. Idempotent."""
+        httpd, thread, probes = self._httpd, self._thread, self._probes
         self._httpd = self._thread = None
+        self._probes = ()
         if httpd is None:
             return
+        deadline = time.monotonic() + timeout
         httpd.shutdown()
         httpd.server_close()
         if thread is not None:
             thread.join(timeout=timeout)
+        # Every loop is told to stop before any is joined, so a stuck one leaves the others their time.
+        for loop in probes:
+            loop.stop()
+        for loop in probes:
+            loop.join(max(0.0, deadline - time.monotonic()))
 
     @property
     def bound_address(self) -> tuple[str, int] | None:
@@ -254,22 +329,9 @@ def serve_observability(
     return ObservabilityServer(health=health, metrics=metrics, addr=addr).start()
 
 
-def _run(coro: Coroutine[Any, Any, dict]) -> dict:
-    """Run a probe coroutine to completion on this request's thread.
-
-    The probe responses have sync and async variants. We deliberately take
-    the ASYNC ones: only they enforce ``per_check_timeout``, and an
-    unbounded check is exactly what a probe endpoint must not have -- a
-    hung readiness check would otherwise pin this handler thread forever
-    while the kubelet keeps retrying.
-
-    Each request already gets its own thread (``ThreadingHTTPServer``), so a
-    fresh loop here is cheap and cannot touch the service's own loop.
-    """
-    return asyncio.run(coro)
-
-
-def _make_handler(health: HealthManager, metrics: Any | None) -> type[BaseHTTPRequestHandler]:
+def _make_handler(
+    health: HealthManager, metrics: Any | None, liveness: _ProbeLoop, readiness: _ProbeLoop
+) -> type[BaseHTTPRequestHandler]:
     """Build a handler class bound to this server's health + metrics."""
 
     class _Handler(BaseHTTPRequestHandler):
@@ -297,9 +359,9 @@ def _make_handler(health: HealthManager, metrics: Any | None) -> type[BaseHTTPRe
             if path == METRICS_PATH:
                 self._metrics()
             elif path == LIVENESS_PATH:
-                self._probe(_run(health.liveness_response_async()), "alive")
+                self._probe(liveness, health.liveness_response_async, "alive")
             elif path == READINESS_PATH:
-                self._probe(_run(health.readiness_response_async()), "ready")
+                self._probe(readiness, health.readiness_response_async, "ready")
             else:
                 self._send(404, b'{"error":"not found"}\n', _JSON)
 
@@ -323,7 +385,12 @@ def _make_handler(health: HealthManager, metrics: Any | None) -> type[BaseHTTPRe
                 body = body.encode("utf-8")
             self._send(200, body, content_type)
 
-        def _probe(self, payload: dict, ok_status: str) -> None:
+        def _probe(self, loop: _ProbeLoop, probe: Callable[[], Coroutine[Any, Any, dict]], ok_status: str) -> None:
+            payload = loop.run(probe)
+            if payload is None:
+                # stop() closed the loop under this request, so the caller sees the connection close.
+                self.close_connection = True
+                return
             code = 200 if payload.get("status") == ok_status else 503
             self._send(code, probe_body(payload), _JSON)
 
