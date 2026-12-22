@@ -13,12 +13,16 @@ import json
 import os
 import select
 import threading
+from pathlib import Path
 
 import pytest
 from loguru import logger
 
 from scalo.logger.buffer import LogWriter, WriterConfig, _chunks, cut_line, flush
 from scalo.logger.logger import _json_writer
+
+FIELDS_FIXTURE = Path(__file__).parents[1] / "fixtures" / "json_log_fields_parity.json"
+LINE_LIMIT = json.loads(FIELDS_FIXTURE.read_text("utf-8"))["line_limit"]
 
 
 class _Stream(io.StringIO):
@@ -210,6 +214,42 @@ def test_a_long_json_line_cuts_the_message_and_marks_it(add_writer, message):
     assert entry["fields"]["kept"] == "field"
     assert entry["fields"]["message"].startswith("mmm")
     assert entry["service"] == "svc"
+
+
+def _json_line_at(limit, message, **fields):
+    """Log one JSON line through a writer with that limit, and return it."""
+    stream = _Stream()
+    writer = _json_writer(stream, {}, WriterConfig(max_line_bytes=limit), threaded=False)
+    logger.remove()
+    logger.add(writer, format="", level="TRACE", enqueue=False)
+    logger.info(message, **fields)
+    logger.remove()
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("row", LINE_LIMIT, ids=[row["name"] for row in LINE_LIMIT])
+def test_a_long_json_line_is_cut_as_scalo_rs_cuts_it(add_writer, row):
+    fields = dict(row["fields"])
+    marked = len(_json_line_at(1_000_000, **fields).encode()) + len(',"truncated":true')
+
+    line = _json_line_at(marked - row["over"], **fields)
+
+    assert [[name, value] for name, value in json.loads(line)["fields"].items()] == row["want"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    ['"' * 900, "\u2028" * 900, "a\ud800" * 900],
+    ids=["quote", "line-separator", "surrogate"],
+)
+def test_a_json_line_is_cut_by_its_length_as_escaped(add_writer, body):
+    line = _json_line_at(900, "m" * 300, body=body)
+
+    written = json.loads(line)["fields"]
+    whole = json.loads(_json_line_at(1_000_000, "m" * 300, body=body))["fields"]
+    assert 900 - 14 < len(line.encode()) <= 900
+    assert written["message"] == "m" * 300
+    assert whole["body"].startswith(written["body"])
 
 
 def test_a_json_line_under_the_cap_is_not_marked():

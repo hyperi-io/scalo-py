@@ -27,8 +27,10 @@ ENV overrides:
 See docs/core-pillars/logging.md for examples and configuration details.
 """
 
+import bisect
 import contextlib
 import inspect
+import itertools
 import json
 import logging
 import os
@@ -363,7 +365,51 @@ def _utc_rfc3339(moment) -> str:
     return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _json_line(record, root: Mapping[str, str], over: int = 0) -> str:
+def _json_text(value: Any) -> str:
+    """Return ``value`` as the JSON line writes it."""
+    text = json.dumps(value, default=str, ensure_ascii=False, separators=(",", ":"))
+    # A doubled backslash: some JSON readers reject a lone \udXXX escape.
+    text = escape_surrogates(text, "\\\\u")
+    # JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
+    return escape_line_breaks(text)
+
+
+# A field is never cut below this many bytes.
+_MIN_CUT_BYTES = 64
+
+
+def _written_length(text: str) -> int:
+    """Return the bytes ``text`` takes inside its quotes in a JSON line."""
+    return utf8_length(_json_text(text)) - 2
+
+
+def _cut_fields(fields: dict[str, Any], over: int) -> None:
+    """Take ``over`` bytes out of ``fields``, from the longest top-level string first, the earlier of two equals."""
+    lengths = {key: _written_length(value) for key, value in fields.items() if isinstance(value, str)}
+    while over > 0 and lengths:
+        key = max(lengths, key=lengths.__getitem__)
+        length = lengths.pop(key)
+        if length <= _MIN_CUT_BYTES:
+            return
+        room = max(length - over, _MIN_CUT_BYTES)
+        # Every character takes a byte or more, so the cut is within the first `room` of them.
+        text = fields[key][:room]
+        written = _written_length(text)
+        if written > room:
+            kept = bisect.bisect_right(range(len(text)), room, key=lambda end: _written_length(text[:end])) - 1
+            text = text[:kept]
+            written = _written_length(text)
+        fields[key] = text
+        over -= length - written
+
+
+def _message_field(taken: Mapping[str, Any]) -> str:
+    """Return the name a caller's own ``message`` field is written under, beside the line's message."""
+    names = itertools.chain(["message_field"], (f"message_field_{number}" for number in itertools.count(2)))
+    return next(name for name in names if name not in taken)
+
+
+def _json_line(record, root: Mapping[str, str], limit: int | None = None) -> str:
     """Render one record as scalo-rs's JSON log line, followed by a newline.
 
     Keys, in order: ``timestamp``, ``level`` (tracing's names), ``fields`` (the
@@ -372,24 +418,17 @@ def _json_line(record, root: Mapping[str, str], over: int = 0) -> str:
     inside a :func:`span`, then ``root``: ``service``, ``version`` and the pod keys.
     tests/fixtures/json_log_line_parity.json pins it against scalo-rs.
 
-    ``over`` bytes are cut from the message, then the traceback, and
-    ``fields.truncated`` is set.
+    A field the caller named ``message`` is written as ``message_field``. A line over ``limit``
+    bytes has its longest strings in ``fields`` cut and ``fields.truncated`` set. It stays over
+    when every string is down to 64 bytes.
     """
     extra = record["extra"]
     message = getattr(extra, "message", None)
     fields = {"message": record["message"] if message is None else message}
-    fields.update((key, value) for key, value in extra.items() if key != "message")
+    fields.update((_message_field(extra) if key == "message" else key, value) for key, value in extra.items())
     exception_text = getattr(extra, "exception_text", "")
     if exception_text:
         fields["exception"] = exception_text
-    if over > 0:
-        for key in ("message", "exception"):
-            text = escape_surrogates(str(fields.get(key, ""))).encode("utf-8")
-            if key in fields and over > 0:
-                kept = max(len(text) - over, 0)
-                over -= len(text) - kept
-                fields[key] = text[:kept].decode("utf-8", "ignore")
-        fields["truncated"] = True
     entry: dict[str, Any] = {
         "timestamp": _utc_rfc3339(record["time"]),
         "level": tracing_level(record["level"].no),
@@ -403,11 +442,12 @@ def _json_line(record, root: Mapping[str, str], over: int = 0) -> str:
         entry["span"] = spans[-1]
         entry["spans"] = spans
     entry.update(root)
-    text = json.dumps(entry, default=str, ensure_ascii=False, separators=(",", ":"))
-    # A doubled backslash: some JSON readers reject a lone \udXXX escape.
-    text = escape_surrogates(text, "\\\\u")
-    # JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
-    return escape_line_breaks(text) + "\n"
+    line = _json_text(entry) + "\n"
+    if limit is not None and utf8_length(line) > limit:
+        fields["truncated"] = True
+        _cut_fields(fields, utf8_length(_json_text(entry)) + 1 - limit)
+        line = _json_text(entry) + "\n"
+    return line
 
 
 _SERVICE_ACCOUNT_NAMESPACE = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
@@ -540,22 +580,6 @@ def _fixed_format(template: str) -> Callable[[Mapping[str, object]], str]:
     return format_record
 
 
-def _bounded_json_line(record, root: Mapping[str, str], limit: int) -> str:
-    """Return :func:`_json_line` cut to ``limit`` bytes where the message and traceback allow.
-
-    Escaping makes the cut inexact, so it is retried a few times. A line whose
-    other fields alone pass ``limit`` is written over it.
-    """
-    line = _json_line(record, root)
-    over = utf8_length(line) - limit
-    for _attempt in range(4):
-        if over <= 0:
-            break
-        line = _json_line(record, root, over=over)
-        over += utf8_length(line) - limit
-    return line
-
-
 def _json_writer(stream, root: Mapping[str, str], config: WriterConfig, **kwargs: Any) -> LogWriter:
     """Return a :class:`LogWriter` for scalo-rs's JSON lines.
 
@@ -577,7 +601,7 @@ def _json_writer(stream, root: Mapping[str, str], config: WriterConfig, **kwargs
     return LogWriter(
         stream,
         config,
-        render=lambda message, limit: _bounded_json_line(message.record, root, limit),
+        render=lambda message, limit: _json_line(message.record, root, limit),
         report=report,
         **kwargs,
     )

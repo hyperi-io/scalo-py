@@ -88,7 +88,7 @@ The keys sit under `logger.` (`logging.` is a deprecated alias). A console log c
 | `queue_max_bytes` | `8388608` | Bytes the queue holds (8 MiB) |
 | `max_line_bytes` | `16000` | Longest line |
 
-With `buffer.enabled` false, the queue and drop rules stay. containerd and Docker split a line longer than `max_line_bytes`, so the message (then the traceback) is cut and JSON gets `fields.truncated: true`.
+With `buffer.enabled` false, the queue and drop rules stay. containerd and Docker split a line longer than `max_line_bytes`, so a text line is cut there. A JSON line has the longest strings in `fields` cut first, the message and traceback among them, and gets `fields.truncated: true`. No string is cut below 64 bytes, so a line of many short fields can stay over the limit.
 
 - A line that would pass either queue bound is dropped, but an empty queue takes a WARN or above line of any size. DEBUG and INFO drop first, once 20% or less of either bound would be left after the line, so WARN and above still fit. WARN and above wait up to 10 ms for room on a full queue.
 - A line from the `security` target or bound with an `audit` field (`logger.bind(audit=True)`), whatever its value, is never dropped by the queue. The throttle can still drop it, so leave `LOG_THROTTLE_ENABLED` unset (it is off by default) or pass `ThrottleConfig(enabled=False)` where audit lines must all arrive.

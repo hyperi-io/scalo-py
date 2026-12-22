@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.52 -- JSON log lines keep a `message` field and cut the longest string (BEHAVIOUR CHANGE)
+
+A JSON line writes a field the caller named `message` as `message_field`, or `message_field_2` and so on when that name is taken. The field was dropped before.
+
+A line over `max_line_bytes` has its longest string in `fields` cut first. The message was cut first before, then the traceback, and a long field made the line go over. No string is cut below 64 bytes.
+
+**Consumer adjustment** -- none, unless a log query expects a long message cut before a longer field.
+
 ## 2.32.51 -- Config errors leave out the values (BEHAVIOUR CHANGE)
 
 A `load_typed` error names each field and what is wrong with it. It printed the rejected value, and for a missing field the whole section around it, a password included. `errors()` gives `input` as `None`, no `url`, and only the message in `ctx`.

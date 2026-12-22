@@ -68,7 +68,7 @@ Each JSON key and what it holds:
 
 - `timestamp` -- RFC 3339 in UTC, microseconds
 - `level` -- tracing's names: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`. `SUCCESS` prints as `INFO`, `CRITICAL` as `ERROR`
-- `fields` -- The scrubbed message, then the record's fields, then `exception`: the traceback as the stdlib formats it, scrubbed, when one was logged
+- `fields` -- The scrubbed message, then the record's fields, then `exception`: the traceback as the stdlib formats it, scrubbed, when one was logged. A field named `message` is written as `message_field`
 - `target` -- Logger name: the calling module
 - `filename`, `line_number` -- Call site
 - `span`, `spans` -- Inside `span()`: the innermost span's fields and name, then every open span, outermost first. Absent outside one

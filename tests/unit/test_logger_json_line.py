@@ -20,7 +20,9 @@ from loguru import logger
 from scalo.logger.logger import _pod_fields, flush, log, setup, span
 
 LOGGER_MODULE = sys.modules["scalo.logger.logger"]
-FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "json_log_line_parity.json").read_text("utf-8"))
+FIXTURES = Path(__file__).parents[1] / "fixtures"
+FIXTURE = json.loads((FIXTURES / "json_log_line_parity.json").read_text("utf-8"))
+FIELDS = json.loads((FIXTURES / "json_log_fields_parity.json").read_text("utf-8"))
 
 # The fixture's tracing level names, as loguru names them.
 _LOGURU_LEVEL = {"WARN": "WARNING"}
@@ -213,6 +215,17 @@ def test_a_span_whose_fields_cannot_be_scrubbed_runs_its_block_and_exports_none(
     (finished,) = exporter.get_finished_spans()
     assert finished.name == f"<not recorded: {fault.__name__} while scrubbing it>"
     assert dict(finished.attributes or {}) == {"fields": f"<not recorded: {fault.__name__} while scrubbing them>"}
+
+
+@pytest.mark.parametrize("row", FIELDS["message_field"], ids=[row["name"] for row in FIELDS["message_field"]])
+def test_a_field_named_message_is_renamed_as_scalo_rs_does(monkeypatch, row):
+    stream = _setup(monkeypatch)
+    (_, text), *own = row["fields"]
+
+    logger.info(text, **dict(own))
+
+    (line,) = _lines(stream)
+    assert [[name, value] for name, value in line["fields"].items()] == row["want"]
 
 
 @pytest.mark.parametrize("message", ["server replied <html> {x}", "</fg red> <level>"])
