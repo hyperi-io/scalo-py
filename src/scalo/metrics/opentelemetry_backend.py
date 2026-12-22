@@ -41,6 +41,7 @@ from .._bools import read_bool
 from ..logger import logger
 from ..otel_backoff import DEFAULT_ENDPOINTS, append_signal_path, normalise_protocol, signal_env
 from .base import MetricsBackend, NoOpMetric
+from .prometheus import _utf8
 
 # Re-exported under the older name for consumers that import it from here.
 DEFAULT_OTLP_ENDPOINTS = DEFAULT_ENDPOINTS
@@ -597,6 +598,8 @@ class OpenTelemetryBackend(MetricsBackend):
 
             # Cache for created metrics
             self._metrics_cache: dict[str, Any] = {}
+            # A second create of an instrument gets the first one's, whose callbacks never read the second adapter.
+            self._lock = threading.RLock()
 
             self.enabled = True
             logger.info(
@@ -689,15 +692,11 @@ class OpenTelemetryBackend(MetricsBackend):
         Returns:
             OTEL-style attributes (e.g., {{"http.method": "GET", "http.status_code": "200"}})
         """
-        if not self.auto_convert_names or not labels:
-            return labels
-
-        converted = {}
-        for key, value in labels.items():
-            otel_key = self.LABEL_MAP.get(key, key)
-            converted[otel_key] = value
-
-        return converted
+        # As text, as Prometheus holds them: 1 and "1" are one series, and a lone surrogate fails every export.
+        text = {key: _utf8(str(value)) for key, value in labels.items()}
+        if not self.auto_convert_names:
+            return text
+        return {self.LABEL_MAP.get(key, key): value for key, value in text.items()}
 
     def counter(self, name: str, description: str, labels: list[str] | None = None) -> Any:
         """Create or get an OpenTelemetry Counter.
@@ -718,18 +717,19 @@ class OpenTelemetryBackend(MetricsBackend):
         otel_name = self._convert_metric_name(name)
 
         cache_key = f"counter:{otel_name}"
-        if cache_key in self._metrics_cache:
-            return self._metrics_cache[cache_key]
+        with self._lock:
+            if cache_key in self._metrics_cache:
+                return self._metrics_cache[cache_key]
 
-        counter = self._meter.create_counter(
-            name=otel_name,
-            description=description,
-            unit="1",
-        )
+            counter = self._meter.create_counter(
+                name=otel_name,
+                description=description,
+                unit="1",
+            )
 
-        adapter = OtelCounterAdapter(counter, self._convert_labels)
-        self._metrics_cache[cache_key] = adapter
-        return adapter
+            adapter = OtelCounterAdapter(counter, self._convert_labels)
+            self._metrics_cache[cache_key] = adapter
+            return adapter
 
     def gauge(self, name: str, description: str, labels: list[str] | None = None) -> Any:
         """Create or get an OpenTelemetry Gauge.
@@ -753,18 +753,19 @@ class OpenTelemetryBackend(MetricsBackend):
         otel_name = self._convert_metric_name(name)
 
         cache_key = f"gauge:{otel_name}"
-        if cache_key in self._metrics_cache:
-            return self._metrics_cache[cache_key]
+        with self._lock:
+            if cache_key in self._metrics_cache:
+                return self._metrics_cache[cache_key]
 
-        adapter = OtelGaugeAdapter(label_converter=self._convert_labels)
-        self._meter.create_observable_gauge(
-            callbacks=[adapter.observe],
-            description=description,
-            name=otel_name,
-            unit="1",
-        )
-        self._metrics_cache[cache_key] = adapter
-        return adapter
+            adapter = OtelGaugeAdapter(label_converter=self._convert_labels)
+            self._meter.create_observable_gauge(
+                callbacks=[adapter.observe],
+                description=description,
+                name=otel_name,
+                unit="1",
+            )
+            self._metrics_cache[cache_key] = adapter
+            return adapter
 
     def observable_gauge(self, name: str, description: str, callback: Callable[[], float | None]) -> bool:
         """Register an OpenTelemetry observable gauge read through *callback* at every collection.
@@ -781,20 +782,20 @@ class OpenTelemetryBackend(MetricsBackend):
             return False
 
         cache_key = f"observable_gauge:{name}"
-        if cache_key in self._metrics_cache:
-            return True
 
         def observe(options: Any) -> list[Any]:
             value = callback()
             return [] if value is None else [Observation(value=float(value))]
 
-        self._meter.create_observable_gauge(
-            callbacks=[observe],
-            description=description,
-            name=name,
-            unit="1",
-        )
-        self._metrics_cache[cache_key] = observe
+        with self._lock:
+            if cache_key not in self._metrics_cache:
+                self._meter.create_observable_gauge(
+                    callbacks=[observe],
+                    description=description,
+                    name=name,
+                    unit="1",
+                )
+                self._metrics_cache[cache_key] = observe
         return True
 
     def histogram(
@@ -827,19 +828,20 @@ class OpenTelemetryBackend(MetricsBackend):
         otel_name = self._convert_metric_name(name)
 
         cache_key = f"histogram:{otel_name}"
-        if cache_key in self._metrics_cache:
-            return self._metrics_cache[cache_key]
+        with self._lock:
+            if cache_key in self._metrics_cache:
+                return self._metrics_cache[cache_key]
 
-        histogram = self._meter.create_histogram(
-            description=description,
-            explicit_bucket_boundaries_advisory=_bucket_boundaries(name, buckets),
-            name=otel_name,
-            unit="s" if name.endswith("_seconds") else "1",
-        )
+            histogram = self._meter.create_histogram(
+                description=description,
+                explicit_bucket_boundaries_advisory=_bucket_boundaries(name, buckets),
+                name=otel_name,
+                unit="s" if name.endswith("_seconds") else "1",
+            )
 
-        adapter = OtelHistogramAdapter(histogram, self._convert_labels)
-        self._metrics_cache[cache_key] = adapter
-        return adapter
+            adapter = OtelHistogramAdapter(histogram, self._convert_labels)
+            self._metrics_cache[cache_key] = adapter
+            return adapter
 
     def get_metrics(self) -> bytes:
         """Get metrics in Prometheus exposition format.

@@ -3,6 +3,7 @@
 import time
 from unittest import mock
 
+import psutil
 import pytest
 
 # Check if prometheus_client is available
@@ -136,7 +137,12 @@ class TestContainerMetrics:
                 # Should return system memory
                 assert limit == 16 * 1024 * 1024 * 1024
 
-    def test_read_cgroup_cpu_quota(self):
+    @pytest.mark.parametrize(
+        ("content", "cores"),
+        [("200000 100000", 2.0), ("max 100000", None), ("max", None)],
+        ids=["quota", "unlimited-v2", "unlimited-bare"],
+    )
+    def test_read_cgroup_cpu_quota(self, content, cores):
         """Test reading CPU quota from cgroups."""
         from scalo.metrics.prometheus import ContainerMetrics
 
@@ -146,12 +152,12 @@ class TestContainerMetrics:
 
             metrics = ContainerMetrics(app_name="test-app")
 
-            # Mock CPU quota (2 cores = 200000/100000)
-            mock_open = mock.mock_open(read_data="200000 100000")
+            mock_open = mock.mock_open(read_data=content)
             with mock.patch("builtins.open", mock_open):
                 quota = metrics._read_cgroup_cpu_quota()
 
-                assert quota == 2.0
+                # No limit reads as every core the host has.
+                assert quota == (cores if cores is not None else float(psutil.cpu_count()))
 
 
 @pytest.mark.skipif(not PROMETHEUS_AVAILABLE, reason="prometheus_client not installed")

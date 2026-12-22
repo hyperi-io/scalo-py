@@ -13,7 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from scalo.metrics import MetricsManager, create_metrics
+from scalo.metrics.opentelemetry_backend import OpenTelemetryBackend
 from scalo.metrics.prometheus import PrometheusMetrics
+from scalo.metrics.prometheus_backend import PrometheusBackend
 
 
 class TestPrometheusBackend:
@@ -484,3 +486,59 @@ class TestBackendAbstraction:
             metrics.update()
             metrics.stop_auto_update()
             metrics.start_auto_update()
+
+
+def test_auto_update_runs_again_after_a_stop():
+    metrics = PrometheusMetrics(update_interval=0.01)
+    metrics.stop_auto_update()
+
+    metrics.start_auto_update()
+    try:
+        thread = metrics.update_thread
+        assert thread is not None
+        thread.join(timeout=0.3)
+        assert thread.is_alive()
+    finally:
+        metrics.stop_auto_update()
+
+
+@pytest.mark.parametrize("backend", ["prometheus", "opentelemetry"])
+def test_two_threads_creating_one_gauge_get_the_same_one(monkeypatch, backend):
+    metrics = create_metrics(
+        "create-race", backend=backend, enable_auto_update=False, backend_config={"otel": {"enabled": False}}
+    )
+    # Hold the first create open long enough for the second thread to reach the same look-up.
+    impl = metrics._backend
+    if isinstance(impl, PrometheusBackend):
+        target, name = impl._metrics, "_claim"
+    else:
+        assert isinstance(impl, OpenTelemetryBackend)
+        target, name = impl._meter, "create_observable_gauge"
+    real = getattr(target, name)
+
+    def slow(*args, **kwargs):
+        threading.Event().wait(0.1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, slow)
+    handles: list[object] = []
+    errors: list[BaseException] = []
+
+    def create() -> None:
+        try:
+            handles.append(metrics.gauge("create_race_depth", "Depth"))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=create) for _ in range(2)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert errors == []
+        assert len(handles) == 2
+        assert handles[0] is handles[1]
+    finally:
+        metrics.stop_auto_update()

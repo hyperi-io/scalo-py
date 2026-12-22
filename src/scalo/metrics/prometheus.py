@@ -477,7 +477,8 @@ class ContainerMetrics:
             with open("/sys/fs/cgroup/cpu.max", encoding="utf-8") as f:
                 cpu_max = f.read().strip()
 
-            if cpu_max == "max":
+            # cgroup v2 writes "max <period>" where there is no limit.
+            if cpu_max.split()[:1] == ["max"]:
                 return float(psutil.cpu_count())
 
             if " " in cpu_max:
@@ -728,6 +729,9 @@ class PrometheusMetrics:
 
         # Custom metrics storage
         self._custom_metrics: dict[str, Any] = {}
+        # prometheus_client refuses a second collector of one name, so look-up and create are one step.
+        # Re-entrant, for a log sink that creates a metric while this logs.
+        self._lock = threading.RLock()
 
         # Auto-update thread
         self.shutdown_event = threading.Event()
@@ -746,6 +750,9 @@ class PrometheusMetrics:
         if self.update_thread and self.update_thread.is_alive():
             logger.warning("Auto-update already running")
             return
+
+        # A stop leaves the event set, and the new thread would end at once.
+        self.shutdown_event.clear()
 
         def update_loop():
             while not self.shutdown_event.is_set():
@@ -858,19 +865,20 @@ class PrometheusMetrics:
         if not self.enabled:
             return NoOpMetric()
 
-        if name in self._custom_metrics:
-            return self._custom_metrics[name]
+        with self._lock:
+            if name in self._custom_metrics:
+                return self._custom_metrics[name]
 
-        metric = Counter(
-            name,
-            description,
-            labelnames=labels or [],
-            registry=self.registry,
-        )
-        self._claim(name, metric)
-        self._custom_metrics[name] = metric
-        logger.debug(f"Created counter metric: {name}")
-        return metric
+            metric = Counter(
+                name,
+                description,
+                labelnames=labels or [],
+                registry=self.registry,
+            )
+            self._claim(name, metric)
+            self._custom_metrics[name] = metric
+            logger.debug(f"Created counter metric: {name}")
+            return metric
 
     def gauge(self, name: str, description: str, labels: list[str] | None = None) -> Any:
         """Create or get a Gauge metric.
@@ -894,19 +902,20 @@ class PrometheusMetrics:
         if not self.enabled:
             return NoOpMetric()
 
-        if name in self._custom_metrics:
-            return self._custom_metrics[name]
+        with self._lock:
+            if name in self._custom_metrics:
+                return self._custom_metrics[name]
 
-        metric = Gauge(
-            name,
-            description,
-            labelnames=labels or [],
-            registry=self.registry,
-        )
-        self._claim(name, metric)
-        self._custom_metrics[name] = metric
-        logger.debug(f"Created gauge metric: {name}")
-        return metric
+            metric = Gauge(
+                name,
+                description,
+                labelnames=labels or [],
+                registry=self.registry,
+            )
+            self._claim(name, metric)
+            self._custom_metrics[name] = metric
+            logger.debug(f"Created gauge metric: {name}")
+            return metric
 
     def histogram(
         self,
@@ -946,17 +955,18 @@ class PrometheusMetrics:
         if not self.enabled:
             return NoOpMetric()
 
-        if name in self._custom_metrics:
-            return self._custom_metrics[name]
+        with self._lock:
+            if name in self._custom_metrics:
+                return self._custom_metrics[name]
 
-        if buckets is None:
-            metric = Histogram(name, description, labelnames=labels or [], registry=self.registry)
-        else:
-            metric = Histogram(name, description, labelnames=labels or [], registry=self.registry, buckets=buckets)
-        self._claim(name, metric)
-        self._custom_metrics[name] = metric
-        logger.debug(f"Created histogram metric: {name}")
-        return metric
+            if buckets is None:
+                metric = Histogram(name, description, labelnames=labels or [], registry=self.registry)
+            else:
+                metric = Histogram(name, description, labelnames=labels or [], registry=self.registry, buckets=buckets)
+            self._claim(name, metric)
+            self._custom_metrics[name] = metric
+            logger.debug(f"Created histogram metric: {name}")
+            return metric
 
     def summary(self, name: str, description: str, labels: list[str] | None = None) -> Any:
         """Create or get a Summary metric.
@@ -981,21 +991,22 @@ class PrometheusMetrics:
         if not self.enabled:
             return NoOpMetric()
 
-        if name in self._custom_metrics:
-            return self._custom_metrics[name]
+        with self._lock:
+            if name in self._custom_metrics:
+                return self._custom_metrics[name]
 
-        from prometheus_client import Summary
+            from prometheus_client import Summary
 
-        metric = Summary(
-            name,
-            description,
-            labelnames=labels or [],
-            registry=self.registry,
-        )
-        self._claim(name, metric)
-        self._custom_metrics[name] = metric
-        logger.debug(f"Created summary metric: {name}")
-        return metric
+            metric = Summary(
+                name,
+                description,
+                labelnames=labels or [],
+                registry=self.registry,
+            )
+            self._claim(name, metric)
+            self._custom_metrics[name] = metric
+            logger.debug(f"Created summary metric: {name}")
+            return metric
 
     def info(self, name: str, description: str) -> Any:
         """Create or get an Info metric.
@@ -1020,18 +1031,19 @@ class PrometheusMetrics:
         if not self.enabled:
             return NoOpMetric()
 
-        if name in self._custom_metrics:
-            return self._custom_metrics[name]
+        with self._lock:
+            if name in self._custom_metrics:
+                return self._custom_metrics[name]
 
-        metric = Info(
-            name,
-            description,
-            registry=self.registry,
-        )
-        self._claim(name, metric)
-        self._custom_metrics[name] = metric
-        logger.debug(f"Created info metric: {name}")
-        return metric
+            metric = Info(
+                name,
+                description,
+                registry=self.registry,
+            )
+            self._claim(name, metric)
+            self._custom_metrics[name] = metric
+            logger.debug(f"Created info metric: {name}")
+            return metric
 
     def get_custom_metric(self, name: str) -> Any | None:
         """Get a previously created custom metric by name.

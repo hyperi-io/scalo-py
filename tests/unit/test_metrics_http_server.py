@@ -244,6 +244,21 @@ async def test_the_server_root_path_stays_out_of_the_template():
     assert _count(metrics=metrics, endpoint="/api/accounts/{username}", method="GET", status_code="200") == 1.0
 
 
+async def test_a_probe_is_skipped_under_the_server_root_path():
+    app = FastAPI()
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        return {}
+
+    client, metrics = _instrumented(app=app, app_name="http-server-root-skip", root_path="/proxy")
+
+    async with client:
+        assert (await client.get("/proxy/healthz")).status_code == 200
+
+    assert "http_server_request_duration_seconds_count" not in metrics.metrics_text
+
+
 async def test_an_unrouted_path_under_a_prefix_stays_unmatched():
     app = FastAPI()
     app.include_router(_accounts_router(), prefix="/api")

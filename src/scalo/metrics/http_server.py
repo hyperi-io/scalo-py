@@ -225,7 +225,8 @@ class HttpServerMetricsMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Run the wrapped app, recording the request's duration unless its path is skipped."""
-        if (scope["type"] != "http") or (scope["path"] in self._skip_paths):
+        # Under a server root path the request path carries it, and the app's own path does not.
+        if (scope["type"] != "http") or not self._skip_paths.isdisjoint((scope["path"], _app_path(scope=scope))):
             await self._app(scope, receive, send)
             return
 
