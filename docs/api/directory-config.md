@@ -49,7 +49,7 @@ Each YAML file is one table. Names use forward-slash paths:
         └── thresholds.yaml      # table: "monitoring/alerts/thresholds"
 ```
 
-Both `.yaml` and `.yml` extensions are recognised.
+Both `.yaml` and `.yml` extensions are recognised. A table with both files is read from and written to the `.yaml` one, and `delete_table` removes both.
 
 ## Reading
 
@@ -89,6 +89,8 @@ store.delete_table("loaders/edge-loader")   # False when there was no table
 ```
 
 Writes hold an exclusive advisory lock (`fcntl.LOCK_EX`) on the table's directory from the read to the write. They write the YAML to a temporary sibling, rename it over the table, refresh the cache slot, commit to git if the directory is a repo, and fire change callbacks. Subdirectories are created automatically on first write to a new table. A write to a table whose file is not a YAML mapping raises `ValueError`, and one whose file cannot be read raises the `OSError`. Either leaves the file as it was.
+
+Within a process, stores on one repository write and commit in turn. Several processes writing one repository is not supported.
 
 Read-only stores raise `PermissionError` on writes. Writability is auto-detected from filesystem permissions, and `writable=True` or `writable=False` overrides it. `delete()` raises `KeyError` for a missing table or key. `put_table()` raises `TypeError` for a document that is not a mapping.
 

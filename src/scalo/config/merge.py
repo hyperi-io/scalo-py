@@ -26,8 +26,7 @@ Supported File Types
 
 **Flat Key-Value (Update):**
 - INI (.ini, .cfg) - Section-based
-- ENV (.env) - Environment variables
-- Properties (.properties) - Java-style
+- ENV (.env, .env.<name>) - Environment variables
 
 **Line-Based (Append + Deduplicate):**
 - .gitignore - Git ignore patterns
@@ -46,10 +45,15 @@ Files are detected by:
 Merge Strategies
 ================
 
-**Deep (default for structured):**
+**Deep (default for structured and key-value):**
 - Recursively merges nested structures
 - Arrays concatenated
 - Primitive values overridden
+- The result is written in the target's format
+- ``.env`` and ``.ini`` merge key by key, keeping the target's other lines,
+  comments and key order, with new keys at the end of their section
+
+Any other type, ``.properties`` included, is overwritten.
 
 **Append (default for line-based):**
 - Appends unique lines
@@ -79,16 +83,23 @@ Usage Examples
     merge_files(["base.yaml", "prod.yaml"], "merged.yaml")
 """
 
+import errno
 import json
 import os
+import re
 import shutil
+import stat
 import tempfile
 import tomllib
+from collections.abc import Callable
+from contextlib import suppress
+from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
 import tomli_w
 import yaml
+from dotenv.parser import parse_stream
 from mergedeep import Strategy
 from mergedeep import merge as deep_merge
 
@@ -96,6 +107,10 @@ from scalo._yaml import safe_load
 
 # Strategy types
 MergeStrategy = Literal["deep", "append", "overwrite", "auto"]
+
+_STRUCTURED = ("json", "yaml", "toml")
+_INI_SECTION = re.compile(r"\[(?P<name>.+)\]")
+_INI_DELIMITER = re.compile(r"[=:]")
 
 
 def detect_file_type(file_path: Path) -> str:
@@ -116,6 +131,10 @@ def detect_file_type(file_path: Path) -> str:
     # Extension-based detection (most reliable)
     ext = file_path.suffix.lower()
     name = file_path.name.lower()
+
+    # Ahead of the extensions, because .env.local and .env.production are dotenv files whatever follows.
+    if name.startswith(".env."):
+        return "env"
 
     # Structured formats
     if ext == ".json":
@@ -214,7 +233,7 @@ def merge_yaml(source: Path, target: Path) -> dict:
         raise UnicodeDecodeError(e.encoding, e.object, e.start, e.end, f"Encoding error in {source}") from e
 
     try:
-        target_data = safe_load(target.read_text(encoding="utf-8")) if target.exists() else {}
+        target_data = (safe_load(target.read_text(encoding="utf-8")) or {}) if target.exists() else {}
     except PermissionError as e:
         raise PermissionError(f"Cannot read target file {target}: {e}") from e
     except UnicodeDecodeError as e:
@@ -282,6 +301,177 @@ def merge_gitignore(source: Path, target: Path) -> list[str]:
     return merged
 
 
+def _merge_env(source: str, target: str) -> str:
+    """Return ``target`` with each key ``source`` sets taking its line, and the keys it lacks appended.
+
+    Raises:
+        ValueError: A line of ``source`` is not an assignment, a comment or blank.
+    """
+    updates: dict[str, str] = {}
+    for binding in parse_stream(StringIO(source)):
+        if binding.error:
+            raise ValueError(f"line {binding.original.line} is not a KEY=value line")
+        if binding.key is not None:
+            updates[binding.key] = binding.original.string.strip()
+
+    merged: list[str] = []
+    replaced: set[str] = set()
+    for binding in parse_stream(StringIO(target)):
+        text = binding.original.string
+        if binding.key in updates:
+            # The parser hands a binding the blank lines above it, which stay.
+            lead = text[: len(text) - len(text.lstrip())]
+            text = lead + updates[binding.key] + ("\n" if text.endswith("\n") else "")
+            replaced.add(binding.key)
+        merged.append(text)
+
+    added = [f"{line}\n" for key, line in updates.items() if key not in replaced]
+    if added and merged and not merged[-1].endswith("\n"):
+        merged.append("\n")
+    return "".join(merged + added)
+
+
+type _IniEntry = tuple[str | None, list[str]]
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _ini_blocks(text: str) -> list[tuple[str | None, list[str], list[_IniEntry]]]:
+    """Split INI text into (section, header lines, entries), a key's continuation lines kept with it."""
+    blocks: list[tuple[str | None, list[str], list[_IniEntry]]] = [(None, [], [])]
+    for line in text.splitlines():
+        stripped = line.strip()
+        entries = blocks[-1][2]
+        keyed = next((index for index in reversed(range(len(entries))) if entries[index][0] is not None), None)
+        comment = stripped.startswith(("#", ";"))
+        if keyed is not None and stripped and not comment and _indent(line) > _indent(entries[keyed][1][0]):
+            # A blank or comment line inside a value belongs to it, as configparser reads it.
+            for _, between in entries[keyed + 1 :]:
+                entries[keyed][1].extend(between)
+            del entries[keyed + 1 :]
+            entries[keyed][1].append(line)
+        elif section := _INI_SECTION.match(stripped):
+            blocks.append((section["name"], [line], []))
+        elif not stripped or comment:
+            entries.append((None, [line]))
+        else:
+            # configparser reads a key without regard to case.
+            entries.append((_INI_DELIMITER.split(stripped, maxsplit=1)[0].strip().lower(), [line]))
+    return blocks
+
+
+def _merge_ini(source: str, target: str) -> str:
+    """Return ``target`` with each key ``source`` sets taking its lines, section by section.
+
+    A key the target's section lacks follows that section's last key, and a section it lacks goes at the end.
+    """
+    updates: dict[str | None, dict[str, list[str]]] = {}
+    headers: dict[str | None, list[str]] = {}
+    for name, header, entries in _ini_blocks(source):
+        headers.setdefault(name, header)
+        updates.setdefault(name, {}).update((key, lines) for key, lines in entries if key is not None)
+
+    blocks = _ini_blocks(target)
+    last = {name: index for index, (name, _, _) in enumerate(blocks)}
+    present: dict[str | None, set[str]] = {}
+    for name, _, entries in blocks:
+        for index, (key, _lines) in enumerate(entries):
+            if key in updates.get(name, {}):
+                entries[index] = (key, updates[name][key])
+            if key is not None:
+                present.setdefault(name, set()).add(key)
+
+    for name, values in updates.items():
+        added: list[_IniEntry] = [(key, lines) for key, lines in values.items() if key not in present.get(name, set())]
+        if name in last:
+            entries = blocks[last[name]][2]
+            after = max((index + 1 for index, (key, _) in enumerate(entries) if key is not None), default=0)
+            entries[after:after] = added
+        else:
+            blocks.append((name, headers[name], added))
+
+    out: list[str] = []
+    for _, header, entries in blocks:
+        out.extend(header)
+        for _, lines in entries:
+            out.extend(lines)
+    return "".join(f"{line}\n" for line in out)
+
+
+def _load_structured(path: Path, kind: str) -> Any:
+    text = path.read_text(encoding="utf-8")
+    if kind == "json":
+        return json.loads(text)
+    if kind == "toml":
+        return tomllib.loads(text)
+    return safe_load(text) or {}
+
+
+def _merge_structured(source: Path, source_type: str, target: Path, target_type: str) -> str:
+    """Deep merge ``source`` into ``target``, each read in its own format, and return the target's format."""
+    if source_type == target_type:
+        merge = {"json": merge_json, "yaml": merge_yaml, "toml": merge_toml}[source_type]
+        merged = merge(source, target)
+    else:
+        source_data = _load_structured(source, source_type)
+        target_data = _load_structured(target, target_type) if target.exists() else {}
+        merged = {}
+        deep_merge(merged, target_data, source_data, strategy=Strategy.ADDITIVE)
+    if target_type == "json":
+        return json.dumps(merged, indent=2)
+    if target_type == "toml":
+        return tomli_w.dumps(merged)
+    return yaml.safe_dump(merged, default_flow_style=False)
+
+
+def _replace_file(target: Path, write: Callable[[Path], object]) -> None:
+    """Put a new file in ``target``'s place with one rename, so a failed write leaves the old one.
+
+    A symlinked target keeps its link, and an existing file keeps its mode and, where allowed, its owner.
+    An existing file is written in place where it is a mount point or its directory is not writable.
+
+    Raises:
+        PermissionError: The existing file is not writable.
+        OSError: The write or the rename failed.
+    """
+    real = target.resolve()
+    old = real.stat() if real.exists() else None
+    if old is not None:
+        if not stat.S_ISREG(old.st_mode):
+            write(real)
+            return
+        if not os.access(real, os.W_OK):
+            raise PermissionError(f"{real} is not writable")
+    staged = real.with_name(f".{real.name}.{os.urandom(4).hex()}")
+    # Created no wider than the file it replaces, which may hold secrets.
+    mode = 0o666 if old is None else stat.S_IMODE(old.st_mode)
+    try:
+        os.close(os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode))
+    except PermissionError:
+        if old is None:
+            raise
+        write(real)
+        return
+    try:
+        write(staged)
+        if old is not None:
+            os.chmod(staged, mode)
+            if hasattr(os, "chown"):
+                with suppress(PermissionError):
+                    os.chown(staged, old.st_uid, old.st_gid)
+        try:
+            os.replace(staged, real)
+        except OSError as error:
+            # A file mounted by itself into a container can be written but not replaced.
+            if error.errno != errno.EBUSY:
+                raise
+            write(real)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def merge_files(
     source: Path | str | list[Path | str],
     target: Path | str,
@@ -290,7 +480,8 @@ def merge_files(
 ) -> Any:
     """Intelligently merge configuration files.
 
-    Auto-detects file type and applies appropriate merge strategy.
+    Auto-detects file type and applies appropriate merge strategy. The target is replaced with one rename
+    where its directory allows it, so a failed write leaves it as it was.
 
     Args:
         source: Source file(s) to merge from. A list merges in order into a scratch
@@ -338,7 +529,7 @@ def merge_files(
         # Use target type for strategy selection (or source if target doesn't exist)
         file_type = target_type if target.exists() else source_type
 
-        if file_type in ["json", "yaml", "toml"]:
+        if file_type in (*_STRUCTURED, "env", "ini"):
             strategy = "deep"
         elif file_type in ["gitignore", "requirements", "gitattributes"]:
             strategy = "append"
@@ -348,22 +539,13 @@ def merge_files(
     # Execute merge based on type and strategy
     try:
         if strategy == "deep":
-            if source_type == "json":
-                merged = merge_json(source, target)
-                content = json.dumps(merged, indent=2)
-            elif source_type == "yaml":
-                merged = merge_yaml(source, target)
-                content = yaml.safe_dump(merged, default_flow_style=False)
-            elif source_type == "toml":
-                merged = merge_toml(source, target)
-                if dry_run:
-                    import io
-
-                    buf = io.BytesIO()
-                    tomli_w.dump(merged, buf)
-                    content = buf.getvalue().decode("utf-8")
-                else:
-                    content = None  # Will write binary
+            if target_type in ("env", "ini"):
+                merge_lines = _merge_env if target_type == "env" else _merge_ini
+                current = target.read_text(encoding="utf-8") if target.exists() else ""
+                content = merge_lines(source.read_text(encoding="utf-8"), current)
+            elif source_type in _STRUCTURED:
+                kind = target_type if target_type in _STRUCTURED else source_type
+                content = _merge_structured(source, source_type, target, kind)
             else:
                 raise ValueError(f"Deep merge not supported for file type: {source_type}")
 
@@ -389,7 +571,7 @@ def merge_files(
 
     # Return or write
     if dry_run:
-        return content if content is not None else merged
+        return content
 
     # Write merged content
     try:
@@ -398,12 +580,7 @@ def merge_files(
         raise OSError(f"Cannot create target directory {target.parent}: {e}") from e
 
     try:
-        if content is None:
-            # A deep TOML merge leaves no text content, because TOML requires a binary write
-            with open(target, "wb") as f:
-                tomli_w.dump(merged, f)
-        else:
-            target.write_text(content, encoding="utf-8")
+        _replace_file(target, lambda staged: staged.write_text(content, encoding="utf-8"))
     except PermissionError as e:
         raise PermissionError(f"Cannot write to {target}: {e}") from e
     except OSError as e:
@@ -432,16 +609,7 @@ def _merge_batch(sources: list[Path | str], target: Path, strategy: MergeStrateg
         if dry_run:
             return working.read_text(encoding="utf-8")
         target.parent.mkdir(parents=True, exist_ok=True)
-        # A sibling of the target, so the rename is atomic on its filesystem, created under the umask as a plain write is.
-        staged = target.with_name(f".{target.name}.{os.urandom(4).hex()}")
-        try:
-            shutil.copyfile(working, staged)
-            if target.exists():
-                shutil.copymode(target, staged)
-            os.replace(staged, target)
-        except BaseException:
-            Path(staged).unlink(missing_ok=True)
-            raise
+        _replace_file(target, lambda staged: shutil.copyfile(working, staged))
     return None
 
 
