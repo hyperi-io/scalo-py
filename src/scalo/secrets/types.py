@@ -194,7 +194,7 @@ class OpenBaoConfig:
     """Seconds one request may take, a login included. ``0`` sets no limit. 60 is the Vault CLI's default."""
 
     def __post_init__(self) -> None:
-        """Trim each credential.
+        """Trim each credential and the namespace, which goes out as a header.
 
         Raises:
             ValueError: One holds a control character.
@@ -202,6 +202,7 @@ class OpenBaoConfig:
         self.token = clean_credential(self.token, "OpenBao token")
         self.role_id = clean_credential(self.role_id, "OpenBao role_id")
         self.secret_id = clean_credential(self.secret_id, "OpenBao secret_id")
+        self.namespace = clean_credential(self.namespace, "OpenBao namespace")
 
     def validate(self, is_production: bool) -> None:
         """Refuse settings the deployment profile doesn't permit, as scalo-rs's ``OpenBaoConfig::validate`` does.
