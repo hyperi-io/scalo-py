@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.49 -- scalo needs grippo 0.5.10
+
+scalo needs `grippo>=0.5.10,<0.6`. Log lines are masked as in 2.32.48, and CEL expressions give the same answers.
+
+**Consumer adjustment** -- raise a grippo pin below 0.5.10.
+
 ## 2.32.48 -- scalo needs grippo 0.5.9, which masks more credentials (BEHAVIOUR CHANGE)
 
 scalo needs `grippo>=0.5.9,<0.6`. A secret under a quoted key ending in punctuation (`{"password!":...}`, `'api_key;'=`) is masked.
