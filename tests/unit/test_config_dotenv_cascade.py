@@ -246,6 +246,39 @@ class TestDotenvCascade:
         assert debug == "true"  # Overridden
         assert project_only == "yes"
 
+    @pytest.mark.parametrize(
+        ("home", "project", "exported", "want"),
+        [
+            pytest.param("BASE=/h\n", "FULL=${BASE}/x\n", {}, {"FULL": "/h/x"}, id="reads-home"),
+            pytest.param(
+                "BASE=/h\n", "BASE=/p\nFULL=${BASE}/x\n", {}, {"BASE": "/p", "FULL": "/p/x"}, id="own-value-first"
+            ),
+            pytest.param(
+                "BASE=/h\n",
+                "BASE=/p\nFULL=${BASE}/x\n",
+                {"BASE": "/e"},
+                {"BASE": "/e", "FULL": "/e/x"},
+                id="exported-first",
+            ),
+            pytest.param(
+                "BASE=/h\n", "BASE\nFULL=${NONE}x\n", {}, {"BASE": "/h", "FULL": "x"}, id="bare-name-sets-nothing"
+            ),
+        ],
+    )
+    def test_a_project_value_reads_a_home_one(self, tmp_path, monkeypatch, home, project, exported, want):
+        _clear_env(monkeypatch, "BASE", "FULL", "NONE")
+        for name, value in exported.items():
+            monkeypatch.setenv(name, value)
+        files = [tmp_path / "home.env", tmp_path / "project.env"]
+        for path, text in zip(files, (home, project), strict=True):
+            path.write_text(text, encoding="utf-8")
+
+        from scalo.config.config import _load_dotenv_cascade
+
+        _load_dotenv_cascade([str(path) for path in files])
+
+        assert {name: os.environ.get(name) for name in want} == want
+
     def test_load_dotenv_cascade_missing_files(self, tmp_path, monkeypatch):
         """Test cascade handles missing files gracefully."""
         project_dir = tmp_path / "project"

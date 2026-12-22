@@ -14,6 +14,7 @@ import pytest
 from dynaconf import Dynaconf, inspect_settings
 
 from scalo.config import ManagedSource, get_config
+from scalo.config.env_value import env_value
 from scalo.config.managed import (
     apply,
     plist_value,
@@ -69,6 +70,12 @@ MAPPING_CASES = [
         {"blob": (b"\x00", BINARY), "path": ("%TEMP%", EXPAND_SZ), "": ("x", SZ), "keep": (1, DWORD)},
         registry_value,
         {"keep": 1},
+    ),
+    (
+        "registry text types as an env var does",
+        {text: (text, SZ) for text in ("1_000", "True", "1979-05-27", "010", '"x"')} | {"at": ('@json {"a": 1}', SZ)},
+        registry_value,
+        {text: env_value(text) for text in ("1_000", "True", "1979-05-27", "010", '"x"')} | {"at": {"a": 1}},
     ),
     ("registry secret", {"sink": {"password": ("hunter2", SZ)}}, registry_value, "sink.password"),
     ("secret of a skipped type", {"api_key": (b"\x01", BINARY)}, registry_value, "api_key"),

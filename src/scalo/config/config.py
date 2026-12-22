@@ -119,6 +119,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from dotenv import dotenv_values
 from dotenv import load_dotenv as dotenv_load
 from dynaconf import Dynaconf
 
@@ -776,12 +777,15 @@ def _load_dotenv_cascade(dotenv_files: list[str] | None = None) -> None:
     if dotenv_files is None:
         dotenv_files = _default_dotenv_files(cascade=True)
 
-    # Higher-priority files are LATER in the list. Load in reverse with
-    # override=False so the higher-priority .env wins among the .env files,
-    # while a real exported ENV var (already in os.environ) beats them all.
-    for env_file in reversed(dotenv_files):
+    # Lowest priority first, so a later file's ${NAME} reads the files before it. A name an
+    # earlier file set makes way for this file's, and a name exported before the load never does.
+    exported = set(os.environ)
+    for env_file in dotenv_files:
         path = Path(env_file).expanduser()
         if path.exists():
+            for name, value in dotenv_values(path, interpolate=False).items():
+                if value is not None and name not in exported:
+                    os.environ.pop(name, None)
             dotenv_load(path, override=False)
             _debug_log(f"Loaded .env file: {path}")
 

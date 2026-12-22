@@ -216,6 +216,31 @@ def test_the_terminal_default_is_the_form_that_works_everywhere():
     assert resolved.origin == "default"
 
 
+def test_an_unreadable_cluster_name_stops_the_ddl():
+    """A replicated table with no ON CLUSTER would be created on one node only."""
+
+    class _NoClusterName(_FakeClient):
+        def query(self, sql: str, parameters: dict | None = None):
+            if "macro = 'cluster'" in sql:
+                raise ConnectionError("timeout")
+            return super().query(sql, parameters)
+
+    resolver = EngineResolver(client=_NoClusterName(db_engine="Atomic", macros=("shard", "replica")))
+    with pytest.raises(ConnectionError, match="timeout"):
+        resolver.resolve(EngineSpec("MergeTree"), "db")
+
+
+@pytest.mark.parametrize(
+    ("engine", "clause"),
+    [
+        ("ReplicatedMergeTree", "ReplicatedMergeTree"),
+        ("ReplicatedReplacingMergeTree(updated_at)", "ReplicatedReplacingMergeTree(updated_at)"),
+    ],
+)
+def test_an_engine_already_replicated_keeps_its_name(engine, clause):
+    assert EngineResolver(override="replicated").resolve(parse_engine(engine), "db").clause == clause
+
+
 def test_a_failed_sense_falls_through_rather_than_raising():
     """An unreachable server must not take the caller down with it."""
     resolver = EngineResolver(client=_ExplodingClient(), topology_setting="replicated")
