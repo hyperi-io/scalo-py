@@ -14,7 +14,8 @@ authentication, RBAC, preconditions, validation and audit run exactly as they
 would for the caller's direct request. A write runs in two calls:
 
 1. The preview (``dry_run`` true, the default) reads the resource's current
-   ETag with a GET on the same path, then sends the write with ``dry_run=true``
+   ETag with a GET on the same path, carrying the write's query and header
+   arguments, then sends the write with ``dry_run=true``
    and that ETag as ``If-Match``. It returns the API's answer and a preview
    token naming the ETag and the exact request, keyed with a server secret
    and the caller's ``Authorization`` header, so only this server can mint one.
@@ -260,10 +261,12 @@ def _path(tool: ToolSpec, arguments: Mapping[str, Any]) -> str:
 
 
 def _header(name: str, value: Any) -> str:
-    """``value`` as a header value, refusing the control characters that would end the header early."""
+    """``value`` as a header value, refusing what would end the header early or not encode into it."""
     text = _text(value)
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in text):
         raise ArgumentError(f"{name} may not hold control characters")
+    if not text.isascii():
+        raise ArgumentError(f"{name} may not hold characters outside ASCII")
     return text
 
 
@@ -353,7 +356,8 @@ async def _preview(tool: ToolSpec, client: AppClient, write: _Write) -> CallTool
     etag: str | None = None
     headers = write.headers
     if tool.if_match:
-        current = await client.send("GET", write.path)
+        # A query or header argument can pick which resource the write reaches, so the read takes them too.
+        current = await client.send("GET", write.path, params=write.params, headers=write.headers)
         if current.status == 404 and tool.if_none_match:
             etag = CREATE_ETAG
         elif current.status >= 400:

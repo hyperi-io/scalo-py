@@ -28,7 +28,7 @@ Opt-in is per operation, so a large API exposes a curated tool set. The tool nam
 
 How each OpenAPI element maps onto a tool:
 
-Path, query and header parameters -- Arguments of the same name. A header reads as snake_case: `X-Trace-Id` is `x_trace_id`
+Path, query and header parameters -- Arguments of the same name. A header reads as snake_case: `X-Trace-Id` is `x_trace_id`, and its value must be ASCII with no control characters
 
 `view` query parameter -- `response_format` (`basic` or `full`)
 
@@ -58,7 +58,7 @@ Every input schema is JSON Schema 2020-12 with `additionalProperties: false`, an
 
 A write tool changes nothing unless the call says `dry_run: false`. The preview returns a `preview_token` naming the ETag it read and the exact request it sent. The commit sends that token back with the same arguments, so it lands only as the change that was previewed, on the state the preview saw.
 
-The preview reads the resource's ETag first, then runs the write as a dry run with it.
+The preview reads the resource's ETag first, with a GET that carries the write's query and header arguments, then runs the write as a dry run with it.
 
 ```mermaid
 sequenceDiagram
@@ -99,7 +99,7 @@ sequenceDiagram
 
 Each case, the preview `etag` and what the commit sends:
 
-- The resource exists -- Preview `etag`: Its current ETag, read with a GET on the same path. Commit sends: `If-Match: <etag>`.
+- The resource exists -- Preview `etag`: Its current ETag, read with a GET on the same path with the same query and header arguments. Commit sends: `If-Match: <etag>`.
 - The GET answers 404 and the write takes `If-None-Match` -- Preview `etag`: `*`. Commit sends: `If-None-Match: *`, a create that answers 412 if someone created it first.
 - The write takes no `If-Match`, such as a POST action -- Preview `etag`: none. Commit sends: No precondition.
 
