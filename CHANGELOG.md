@@ -3,6 +3,15 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.53](https://github.com/hyperi-io/scalo-py/compare/v2.32.52...v2.32.53) (2026-12-22)
+
+### Bug Fixes
+
+* **cli:** name the settings files in config-check ([d749ef8](https://github.com/hyperi-io/scalo-py/commit/d749ef8a59c281dc23a7e4b4dba0746634927fce))
+* **config:** load dulwich, grippo and loguru at first use ([ee0e131](https://github.com/hyperi-io/scalo-py/commit/ee0e1313cbb9d995f71c84c1ab25f03d6dde3947))
+* **config:** parse settings files through libyaml ([e44ecbe](https://github.com/hyperi-io/scalo-py/commit/e44ecbe62e554b6db812e34755ff375fc724dc78))
+* **config:** replace a list set by a DYNACONF_ variable ([906e030](https://github.com/hyperi-io/scalo-py/commit/906e030b81bad2d2ac0b395a9801ec047aaa6198))
+
 ## [2.32.52](https://github.com/hyperi-io/scalo-py/compare/v2.32.51...v2.32.52) (2026-12-22)
 
 ### Bug Fixes
