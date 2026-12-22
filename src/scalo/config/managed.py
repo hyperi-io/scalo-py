@@ -22,8 +22,9 @@ from xml.parsers.expat import ExpatError
 
 import grippo
 from dynaconf.loaders.base import SourceMetadata
-from dynaconf.utils.parse_conf import boolean_fix, parse_conf_data
+from dynaconf.utils.parse_conf import parse_conf_data
 
+from scalo.config.env_value import env_value
 from scalo.config.file_layer import note_key, overlay
 
 logger = logging.getLogger(__name__)
@@ -149,7 +150,7 @@ def registry_value(raw: tuple[Any, int]) -> Any:
     """Map a registry ``(data, type)`` pair. A REG_SZ reads as the same text does in an env var."""
     data, kind = raw
     if kind == _REG_SZ:
-        return parse_conf_data(boolean_fix(data), tomlfy=True)
+        return parse_conf_data(data, tomlfy=True) if data.startswith("@") else env_value(data)
     if kind in (_REG_DWORD, _REG_QWORD):
         return data
     if kind == _REG_MULTI_SZ:

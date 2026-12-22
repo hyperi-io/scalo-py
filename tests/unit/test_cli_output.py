@@ -6,18 +6,19 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""scalo.cli.output: text in square brackets is text, not Rich markup."""
+"""scalo.cli.output: text in square brackets or between colons is text, not Rich markup."""
 
 import pytest
 
 from scalo.cli import output
 
-# A section name, a pydantic error tail, a path Rich reads as a closing tag, and a real tag.
+# A section name, a pydantic error tail, a path Rich reads as a closing tag, a real tag, and an emoji code.
 MESSAGES = [
     "missing [database] section",
     "Field required [type=missing, input_value={}, input_type=dict]",
     "failed, see [/var/log/svc]",
     "[bold]x[/bold]",
+    "no field :id: in arn:aws:key:1",
 ]
 
 

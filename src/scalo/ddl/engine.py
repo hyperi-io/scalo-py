@@ -127,9 +127,8 @@ def _engine_clause(spec: EngineSpec, topology: Topology) -> str:
     """
     if topology is Topology.SINGLE:
         return f"{spec.variant}({spec.params})"
-    if spec.params:
-        return f"Replicated{spec.variant}({spec.params})"
-    return f"Replicated{spec.variant}"
+    variant = spec.variant if spec.variant.startswith("Replicated") else f"Replicated{spec.variant}"
+    return f"{variant}({spec.params})" if spec.params else variant
 
 
 # What ClickHouse reads as a name without backticks.
@@ -199,11 +198,16 @@ class EngineResolver:
         self._sensed: dict[str, Topology] = {}
 
     def resolve(self, spec: EngineSpec, database: str) -> ResolvedEngine:
-        """Resolve ``spec`` against ``database``."""
+        """Resolve ``spec`` against ``database``.
+
+        Raises:
+            Exception: The client's own error when the cluster name can't be read. Without
+                ``ON CLUSTER`` the table would be created on one node only.
+        """
         topology, origin = self._cascade(database)
         on_cluster = ""
         if topology is Topology.REPLICATED_ON_CLUSTER:
-            cluster = self._cluster_name(database)
+            cluster = cluster_name(self._client)
             on_cluster = f" ON CLUSTER {_identifier(cluster)}" if cluster else ""
         clause = _engine_clause(spec, topology)
         logger.debug(
@@ -261,14 +265,6 @@ class EngineResolver:
             return self._cache(database, Topology.SINGLE)
         except Exception as exc:
             logger.warning(f"engine sensing failed for db={database}: {exc}; falling through cascade")
-            return None
-
-    def _cluster_name(self, database: str) -> str | None:
-        """The cluster to fan DDL over: the macro-declared one, else the first multi-host cluster the server reports."""
-        try:
-            return cluster_name(self._client)
-        except Exception as exc:
-            logger.warning(f"cluster-name sensing failed for db={database}: {exc}")
             return None
 
     def _cache(self, database: str, topology: Topology) -> Topology:

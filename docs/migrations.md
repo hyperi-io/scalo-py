@@ -4,6 +4,18 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.51 -- `.env` files, registry text, cluster DDL and CLI messages (BEHAVIOUR CHANGE)
+
+With the `.env` cascade on, a `${NAME}` in `./.env` reads a value set in `~/.env`, where it expanded to empty. An exported variable still wins.
+
+A `REG_SZ` policy value is typed as the same text is in an env var. `True` and `1979-05-27` stay text, and `010` is 10.
+
+`EngineResolver.resolve()` raises the client's error when the cluster name can't be read. It wrote a replicated table with no `ON CLUSTER`, which ClickHouse creates on one node only. An engine named `Replicated...` keeps its name, where it became `ReplicatedReplicated...`.
+
+`print_error`, `print_success`, `print_warning`, `print_info`, `print_dict` and `print_table` print `:id:` as written, where Rich made it an emoji.
+
+**Consumer adjustment** -- catch the client's error around `EngineResolver.resolve()` if a ClickHouse outage must not stop the caller. Write an emoji as the character, not as its `:name:`.
+
 ## 2.32.50 -- `KafkaAdmin` changes topic config, and a timestamp reset moves every partition (BEHAVIOUR CHANGE)
 
 `KafkaAdmin.alter_config()`, `set_retention()` and `set_cleanup_policy()` change the topic. They raised `ValueError` on every call.

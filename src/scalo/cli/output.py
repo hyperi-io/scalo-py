@@ -48,8 +48,9 @@ try:
     from rich.table import Table
 
     HAS_RICH = True
-    console = Console()
-    stderr_console = Console(stderr=True)
+    # Rich turns `:id:` in a message into an emoji unless told not to.
+    console = Console(emoji=False)
+    stderr_console = Console(stderr=True, emoji=False)
 except ImportError:
     HAS_RICH = False
     console = None
