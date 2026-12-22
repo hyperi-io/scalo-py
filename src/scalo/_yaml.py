@@ -12,6 +12,8 @@ which is what a directory of a few thousand files waits on at startup. A PyYAML 
 no libyaml falls back to the pure-Python loader.
 """
 
+import io
+import re
 from typing import IO, Any
 
 import yaml
@@ -24,6 +26,20 @@ MAX_ALIAS_REPLAY = 1_000_000
 """Most nodes alias references may add to one document, serde-saphyr's default in scalo-rs."""
 
 
+# The parts of a PyYAML or ruamel message that repeat text from the document.
+_QUOTED = re.compile(
+    r""" with value ".*" \(original value: ".*"\)|(?<=for the tag) '.*'|(?<=undefined alias) '.*'""", re.DOTALL
+)
+
+
+def hide_values(error: BaseException) -> None:
+    """Take the document's own text out of a YAML error: ``password: !abc`` reads as a tag, which the error names."""
+    problem = getattr(error, "problem", None)
+    if isinstance(problem, str):
+        error.problem = _QUOTED.sub("", problem)  # ty: ignore[missing-attribute]
+        error.args = ()
+
+
 def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """The first YAML document in *stream*, as ``yaml.safe_load`` reads it.
 
@@ -34,8 +50,13 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """
     # PyYAML's int constructor raises ValueError past 4,300 digits, and its
     # pure-Python loader recurses once per nesting level.
+    # Given text itself, the pure-Python loader quotes the failing line in its error.
+    source = io.StringIO(stream) if isinstance(stream, str) else stream
     try:
-        document = yaml.load(stream, Loader=SafeLoader)  # noqa: S506
+        document = yaml.load(source, Loader=SafeLoader)  # noqa: S506
+    except yaml.YAMLError as e:
+        hide_values(e)
+        raise
     except (ValueError, RecursionError) as e:
         raise yaml.YAMLError(str(e)) from None
     if _may_hold_alias(stream):
