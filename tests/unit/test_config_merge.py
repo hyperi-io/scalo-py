@@ -23,6 +23,7 @@ import pytest
 import yaml
 from dynaconf.utils.parse_conf import parse_conf_data
 
+from scalo.config import file_layer
 from scalo.config.file_layer import overlay, read_file
 from scalo.config.merge import (
     detect_file_type,
@@ -658,6 +659,34 @@ def test_read_file_refuses(tmp_path, name, text, error):
 
     with pytest.raises(ValueError, match=error):
         read_file(str(path))
+
+
+@pytest.mark.parametrize("text", ["password: 'Zq9xSECRETv7\n", "password: Zq9xSECRETv7: x\n", "k: [Zq9xSECRETv7\n"])
+def test_a_yaml_error_does_not_quote_the_file(tmp_path, text):
+    path = tmp_path / "a.yaml"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="does not parse") as caught:
+        read_file(str(path))
+    assert "Zq9xSECRETv7" not in str(caught.value)
+
+
+def test_read_file_parses_the_same_yaml_once(tmp_path, monkeypatch):
+    """Each caller gets a copy of its own, and a changed file is parsed again."""
+    parsed = []
+    safe_load = file_layer.yaml.safe_load
+    monkeypatch.setattr(file_layer.yaml, "safe_load", lambda stream: parsed.append(1) or safe_load(stream))
+    path = tmp_path / "once.yaml"
+    path.write_text("once: {hosts: [a]}\n", encoding="utf-8")
+
+    first = read_file(str(path))
+    first["once"]["hosts"].append("b")
+
+    assert read_file(str(path)) == {"once": {"hosts": ["a"]}}
+    assert len(parsed) == 1
+
+    path.write_text("once: {hosts: [c]}\n", encoding="utf-8")
+    assert read_file(str(path)) == {"once": {"hosts": ["c"]}}
 
 
 @pytest.mark.parametrize("sources", ["one", "list"])
