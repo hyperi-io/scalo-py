@@ -26,7 +26,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
 
-from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, KafkaException, TopicPartition
+from confluent_kafka import ConsumerGroupTopicPartitions, KafkaException, TopicPartition
 from confluent_kafka.admin import (
     AdminClient,
     AlterConfigOpType,
@@ -37,6 +37,7 @@ from confluent_kafka.admin import (
     ResourceType,
 )
 
+from scalo.kafka.offsets import offsets_for_times, watermarks
 from scalo.kafka.openssl_floor import build_client
 
 from .config import ADMIN_DEFAULTS, _topic_missing, broker_call, merge_config
@@ -418,30 +419,16 @@ class KafkaAdmin:
             raise KafkaAdminError(f"Topic {topic} not found")
         return len(metadata.topics[topic].partitions)
 
-    @staticmethod
-    def _watermarks(
-        consumer: Consumer, topic: str, partitions: list[int], timeout: float
-    ) -> dict[int, tuple[int, int]]:
-        """Return each partition's low and high watermark."""
-        return {
-            partition: broker_call(timeout, consumer.get_watermark_offsets, TopicPartition(topic, partition))
-            for partition in partitions
-        }
-
     def _reset_offsets(
         self,
         group_id: str,
         topic: str,
         timeout: float,
-        target: Callable[[Consumer, list[int]], dict[int, int]],
+        target: Callable[[list[int]], dict[int, int]],
     ) -> dict[int, int]:
         """Commit the offsets ``target`` finds for the topic's partitions to the group, and return them."""
         partitions = list(range(self._get_partition_count(topic, timeout)))
-        consumer = build_client(Consumer, {**self._config, "group.id": group_id, "enable.auto.commit": False})
-        try:
-            offsets = target(consumer, partitions)
-        finally:
-            consumer.close()
+        offsets = target(partitions)
         request = ConsumerGroupTopicPartitions(group_id, [TopicPartition(topic, p, o) for p, o in offsets.items()])
         try:
             self._admin.alter_consumer_group_offsets([request], request_timeout=timeout)[group_id].result()
@@ -483,12 +470,13 @@ class KafkaAdmin:
             )
         """
 
-        def at_time(consumer: Consumer, partitions: list[int]) -> dict[int, int]:
-            wanted = [TopicPartition(topic, partition, timestamp_ms) for partition in partitions]
-            found = {tp.partition: tp.offset for tp in broker_call(timeout, consumer.offsets_for_times, wanted)}
+        def at_time(partitions: list[int]) -> dict[int, int]:
+            wanted = dict.fromkeys(partitions, timestamp_ms)
+            found = offsets_for_times(self._admin, self._config, topic, wanted, timeout)
             if all(offset < 0 for offset in found.values()):
                 raise KafkaAdminError(f"No valid offsets found for timestamp {timestamp_ms} on {topic}")
-            ends = self._watermarks(consumer, topic, [p for p, offset in found.items() if offset < 0], timeout)
+            past_end = [p for p, offset in found.items() if offset < 0]
+            ends = watermarks(self._admin, self._config, topic, past_end, timeout)
             return found | {partition: high for partition, (_, high) in ends.items()}
 
         return self._reset_offsets(group_id, topic, timeout, at_time)
@@ -549,8 +537,9 @@ class KafkaAdmin:
             admin.reset_offsets_to_earliest("my-group", "my-topic")
         """
 
-        def earliest(consumer: Consumer, partitions: list[int]) -> dict[int, int]:
-            return {p: marks[0] for p, marks in self._watermarks(consumer, topic, partitions, timeout).items()}
+        def earliest(partitions: list[int]) -> dict[int, int]:
+            marks = watermarks(self._admin, self._config, topic, partitions, timeout)
+            return {p: low for p, (low, _) in marks.items()}
 
         return self._reset_offsets(group_id, topic, timeout, earliest)
 
@@ -578,7 +567,8 @@ class KafkaAdmin:
             admin.reset_offsets_to_latest("my-group", "my-topic")
         """
 
-        def latest(consumer: Consumer, partitions: list[int]) -> dict[int, int]:
-            return {p: marks[1] for p, marks in self._watermarks(consumer, topic, partitions, timeout).items()}
+        def latest(partitions: list[int]) -> dict[int, int]:
+            marks = watermarks(self._admin, self._config, topic, partitions, timeout)
+            return {p: high for p, (_, high) in marks.items()}
 
         return self._reset_offsets(group_id, topic, timeout, latest)

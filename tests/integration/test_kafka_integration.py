@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from functools import partial
 
 import pytest
+from confluent_kafka import KafkaException, Producer
 from faker import Faker
 
 pytestmark = pytest.mark.integration
@@ -165,6 +166,34 @@ class TestKafkaClientIntegration:
             assert client.get_offsets_for_times(topic, {0: base + 2000, 1: base + 3000}) == {0: 2, 1: 3}
             # No record that late.
             assert client.get_offsets_for_times(topic, {0: base + 3000}) == {0: -1}
+            assert client.get_offsets_for_times(topic, {}) == {}
+            # Partition 2 doesn't exist, and its timestamp must not come back as an offset.
+            with pytest.raises(KafkaException):
+                client.get_offsets_for_times(topic, {0: base, 2: base})
+
+    @pytest.mark.parametrize(
+        ("isolation", "high"),
+        [({}, 1), ({"isolation.level": "read_committed"}, 1), ({"isolation.level": "read_uncommitted"}, 2)],
+        ids=["unset", "committed", "uncommitted"],
+    )
+    @pytest.mark.parametrize("client_class", _READERS)
+    def test_an_open_transaction_counts_only_when_uncommitted_reads_are_on(
+        self, client_class, isolation, high, kafka_config, kafka_topics
+    ):
+        import scalo.kafka
+
+        topic = kafka_topics("open-transaction", partitions=1)
+        _produce_at(kafka_config, topic, [(0, None)])
+        producer = Producer({**kafka_config, "transactional.id": topic})
+        producer.init_transactions(30)
+        producer.begin_transaction()
+        producer.produce(topic, b"uncommitted", partition=0)
+        assert producer.flush(10) == 0
+        try:
+            with getattr(scalo.kafka, client_class)({**kafka_config, **isolation}) as client:
+                assert client.get_watermark_offsets(topic) == {0: (0, high)}
+        finally:
+            producer.abort_transaction(30)
 
     @pytest.mark.parametrize("client_class", _READERS)
     def test_a_missing_topic_is_named(self, client_class, kafka_config, shared_kafka, kafka_group):

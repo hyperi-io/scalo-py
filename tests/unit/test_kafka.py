@@ -628,7 +628,6 @@ def test_no_scalo_kafka_entry_point_takes_verify_ssl():
         config.merge_config,
         config.get_default_config,
         config.external_sasl_scram,
-        config._offset_query_consumer_config,
         providers.provider_config,
         KafkaAdmin,
         AsyncKafkaClient,

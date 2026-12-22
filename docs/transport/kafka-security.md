@@ -59,12 +59,8 @@ A TLS 1.2 broker needs `openssl_conf` in the deployment contract, or `extraEnv.O
 
 OpenSSL takes one floor per process. Where scalo holds it, a later client raises when its floor would change the TLS 1.3 `Ciphersuites`. Otherwise it keeps the first floor, with a warning when its own differs. Groups and signature algorithms don't count, because each client's `ssl.curves.list` and `ssl.sigalgs.list` override the file's, so a `cnsa2` client after a `cnsa2-strict` one still offers `cnsa2`'s groups. Any Kafka client built before the first TLS one, a plaintext one included, starts librdkafka's OpenSSL without the floor, so the TLS client then fails closed: build TLS clients first. A config from `merge_config` passed to confluent-kafka directly gets no floor.
 
-## Internal consumer groups and broker ACLs
+## Consumer groups and broker ACLs
 
-librdkafka will not build a consumer without a `group.id`, and a consumer asks the broker for its group's coordinator as soon as it connects, whether or not it ever subscribes. A broker that grants groups by prefix rejects that lookup for any group outside the prefix, and logs it as `GroupAuthorizationFailed`. Each read client therefore derives the group id of its offset-query consumer from the config you pass.
+Reading topics, watermarks and offsets for times needs no consumer group. `KafkaClient`, `AsyncKafkaClient`, `ReadOnlyKafkaClient` and `KafkaAdmin` ask through librdkafka's admin client, so the credentials need `Describe` on the topic and no group grant.
 
-The offset-query consumer is built by `describe_topic`, `get_watermark_offsets` and `get_topic_message_count` on `KafkaClient`, `AsyncKafkaClient` and `ReadOnlyKafkaClient`, and by `get_offsets_for_times` on `KafkaClient`. All three clients use the group id `<group.id>-admin`, or `<client.id>-admin` when `group.id` is unset or empty, and none ever joins or commits.
-
-A client given `group.id: orders-api` gets `orders-api-admin`, and one given `client.id: orders-api` alone gets the same, both inside an `orders-` grant. With neither set the anchor is `scalo`. `scalo-admin` sits outside any app prefix, so set one of the two on a client that talks to a broker enforcing group ACLs. The anchor order and the `-admin` suffix match scalo-rs's `KafkaAdmin`.
-
-The group you pass to `get_consumer_lag` or a `KafkaAdmin` offset reset is used as given, so the grant has to cover it as well. The lag read fetches that group's committed offsets, and the resets commit to it. librdkafka keeps retrying a refused coordinator lookup, so a group outside the grant ends a lag read in `KafkaTimeoutError`. A topic the credentials may not describe raises `KafkaException` with `TOPIC_AUTHORIZATION_FAILED`.
+The group you pass to `get_consumer_lag` or a `KafkaAdmin` offset reset is used as given, so the broker's grant has to cover it. The lag read fetches that group's committed offsets, and the resets commit to it. librdkafka keeps retrying a refused coordinator lookup, so a group outside the grant ends a lag read in `KafkaTimeoutError`. A topic the credentials may not describe raises `KafkaException` with `TOPIC_AUTHORIZATION_FAILED`.

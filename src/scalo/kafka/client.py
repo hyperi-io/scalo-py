@@ -19,12 +19,12 @@ from typing import Any
 from confluent_kafka import Consumer, TopicPartition
 from confluent_kafka.admin import AdminClient
 
+from scalo.kafka.offsets import offsets_for_times, watermarks
 from scalo.kafka.openssl_floor import build_client
 
 from .config import (
     ADMIN_DEFAULTS,
     CONSUMER_DEFAULTS,
-    _offset_query_consumer_config,
     _topic_missing,
     broker_call,
     call_timeout,
@@ -153,11 +153,11 @@ class KafkaClient:
         topic_meta = metadata.topics[topic]
 
         # Get watermarks for each partition
-        watermarks = self._get_watermarks_internal(topic, list(topic_meta.partitions.keys()))
+        marks = watermarks(self._admin, self._config, topic, topic_meta.partitions, self._timeout)
 
         partitions = []
         for partition_id, partition_meta in topic_meta.partitions.items():
-            low, high = watermarks.get(partition_id, (0, 0))
+            low, high = marks[partition_id]
             partitions.append(
                 PartitionInfo(
                     partition=partition_id,
@@ -196,7 +196,7 @@ class KafkaClient:
             raise TopicNotFoundError(topic)
 
         partition_ids = list(metadata.topics[topic].partitions.keys())
-        return self._get_watermarks_internal(topic, partition_ids)
+        return watermarks(self._admin, self._config, topic, partition_ids, self._timeout)
 
     def get_topic_message_count(self, topic: str) -> int:
         """Get estimated total message count for a topic.
@@ -227,16 +227,7 @@ class KafkaClient:
         Returns:
             Dict of partition -> offset
         """
-        consumer = build_client(Consumer, _offset_query_consumer_config(self._user_config))
-        try:
-            # Create TopicPartition list with timestamps
-            tps = [TopicPartition(topic, partition, timestamp) for partition, timestamp in timestamps.items()]
-
-            result = broker_call(self._timeout, consumer.offsets_for_times, tps)
-
-            return {tp.partition: tp.offset for tp in result}
-        finally:
-            consumer.close()
+        return offsets_for_times(self._admin, self._config, topic, timestamps, self._timeout)
 
     # =========================================================================
     # Consumer Group Operations
@@ -277,46 +268,14 @@ class KafkaClient:
             # Get committed offsets
             committed = broker_call(self._timeout, consumer.committed, tps)
             committed_map = {tp.partition: tp.offset for tp in committed}
-
-            watermarks = {}
-            for partition_id in partition_ids:
-                tp = TopicPartition(topic, partition_id)
-                low, high = broker_call(self._timeout, consumer.get_watermark_offsets, tp)
-                watermarks[partition_id] = (low, high)
-
-            # Calculate lag
-            lag = {}
-            for partition_id in partition_ids:
-                committed_offset = committed_map.get(partition_id, -1)
-                _, high_watermark = watermarks[partition_id]
-
-                if committed_offset < 0:
-                    # No committed offset, full lag
-                    lag[partition_id] = high_watermark
-                else:
-                    lag[partition_id] = high_watermark - committed_offset
-
-            return lag
         finally:
             consumer.close()
 
-    # =========================================================================
-    # Internal Helpers
-    # =========================================================================
-
-    def _get_watermarks_internal(
-        self,
-        topic: str,
-        partition_ids: list[int],
-    ) -> dict[int, tuple[int, int]]:
-        """Get watermarks using a temporary consumer."""
-        consumer = build_client(Consumer, _offset_query_consumer_config(self._user_config))
-        try:
-            watermarks = {}
-            for partition_id in partition_ids:
-                tp = TopicPartition(topic, partition_id)
-                low, high = broker_call(self._timeout, consumer.get_watermark_offsets, tp)
-                watermarks[partition_id] = (low, high)
-            return watermarks
-        finally:
-            consumer.close()
+        # Read after the commits, so a consumer committing meanwhile can't make the lag negative.
+        marks = watermarks(self._admin, self._config, topic, partition_ids, self._timeout)
+        lag = {}
+        for partition_id, (_, high_watermark) in marks.items():
+            committed_offset = committed_map.get(partition_id, -1)
+            # With no committed offset the lag is the whole partition.
+            lag[partition_id] = high_watermark - max(committed_offset, 0)
+        return lag

@@ -75,7 +75,7 @@ For seek-by-timestamp use `KafkaAdmin.reset_offsets_to_timestamp()` or `KafkaAdm
 
 ### KafkaClient and KafkaAdmin
 
-Two admin classes with different scopes. `KafkaClient` reads: it lists and describes topics, and reads watermarks, consumer-group lag and offsets for times. `KafkaAdmin` changes things: it creates and deletes topics, increases partitions, sets retention and cleanup policy, alters config, and resets consumer-group offsets to the earliest, the latest, a timestamp or a datetime. It also lists topic names, counts brokers, and reads each group's committed offsets on a topic and a group's state and member count. A `KafkaAdminError` keeps librdkafka's error name in `code`, such as `TOPIC_ALREADY_EXISTS`. For the group ids these read clients derive under broker group ACLs, see [Internal consumer groups and broker ACLs](kafka-security.md#internal-consumer-groups-and-broker-acls).
+Two admin classes with different scopes. `KafkaClient` reads: it lists and describes topics, and reads watermarks, consumer-group lag and offsets for times. `KafkaAdmin` changes things: it creates and deletes topics, increases partitions, sets retention and cleanup policy, alters config, and resets consumer-group offsets to the earliest, the latest, a timestamp or a datetime. It also lists topic names, counts brokers, and reads each group's committed offsets on a topic and a group's state and member count. A `KafkaAdminError` keeps librdkafka's error name in `code`, such as `TOPIC_ALREADY_EXISTS`. For the calls that need a group grant, see [Consumer groups and broker ACLs](kafka-security.md#consumer-groups-and-broker-acls).
 
 ```python
 from scalo.kafka import KafkaAdmin

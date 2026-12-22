@@ -4,6 +4,20 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.56 -- Kafka offset queries use no consumer group (BEHAVIOUR CHANGE)
+
+`describe_topic`, `get_watermark_offsets`, `get_topic_message_count` and `get_offsets_for_times` built a consumer in the group `<group.id>-admin` and closed it. On a TLS or SASL broker that could log `FAIL [thrd:GroupCoordinator]` on a healthy connection. They ask through the admin client. `KafkaAdmin`'s offset resets read the offsets the same way.
+
+`get_offsets_for_times` raises `KafkaException` for a partition the topic doesn't have. Asked for with one that exists, it returned the timestamp you passed as the offset.
+
+**Consumer adjustment** -- drop a broker grant for the `-admin` group, and any alert or log filter that hides these lines.
+
+## 2.32.56 -- A generated CLI command never starts with a hyphen (BEHAVIOUR CHANGE)
+
+A path segment that is a plural acronym, such as `CIDRs`, gives the command `cidrs`. It gave `-cidrs`, which ran only after `--`.
+
+**Consumer adjustment** -- drop the hyphen from a script that calls one.
+
 ## 2.32.55 -- The default base image is pinned by digest (BEHAVIOUR CHANGE)
 
 `DEFAULT_BASE_IMAGE` names `ubuntu:26.04` by tag and digest, as scalo-rs's does. An Ubuntu rebuild reaches a generated image with the next scalo release.
@@ -998,7 +1012,7 @@ scalo-rs's rows for `KafkaSource` consumer groups, the DLQ paths and topic, and 
 
 ## 2.30.2 -- Internal Kafka group ids derive from the client's config (BEHAVIOUR CHANGE)
 
-The consumer that `KafkaClient`, `AsyncKafkaClient` and `ReadOnlyKafkaClient` build for watermark and offset-for-time queries used fixed scalo group ids: `scalo-offset-lookup-<n>`, `scalo-watermark-<n>`, `scalo-async-<n>`, `scalo-async-wm-<n>` and `scalo-readonly-<n>`, where `<n>` was the Python object id of the client. A broker granting groups by prefix refused all five, logging `GroupAuthorizationFailed`. They are one id, `<group.id>-admin`, falling back to `<client.id>-admin` and then `scalo-admin`. See [Internal consumer groups and broker ACLs](transport/kafka-security.md#internal-consumer-groups-and-broker-acls).
+The consumer that `KafkaClient`, `AsyncKafkaClient` and `ReadOnlyKafkaClient` build for watermark and offset-for-time queries used fixed scalo group ids: `scalo-offset-lookup-<n>`, `scalo-watermark-<n>`, `scalo-async-<n>`, `scalo-async-wm-<n>` and `scalo-readonly-<n>`, where `<n>` was the Python object id of the client. A broker granting groups by prefix refused all five, logging `GroupAuthorizationFailed`. They are one id, `<group.id>-admin`, falling back to `<client.id>-admin` and then `scalo-admin`. See [Consumer groups and broker ACLs](transport/kafka-security.md#consumer-groups-and-broker-acls).
 
 None of those consumers ever joined its group or committed an offset, and `<n>` changed with every process, so no offsets are stranded under the old names.
 
