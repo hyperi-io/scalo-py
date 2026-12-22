@@ -1188,7 +1188,7 @@ class SecretsManager:
             self._metrics.record_cache_miss()
         provider = self._get_provider(provider_name)
         try:
-            value = provider.get_sync(path, key)
+            value = provider.get_sync(path, key or None)
             if self._metrics is not None:
                 self._metrics.record_fetch()
             self._store(cache_key, value, generation, fetched=True)

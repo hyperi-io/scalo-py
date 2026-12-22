@@ -522,6 +522,10 @@ class OpenBaoProvider(VersionedProvider):
         if self._client:
             await self._client.aclose()
             self._client = None
+        self._close_sync()
+
+    def _close_sync(self) -> None:
+        """Close the sync client."""
         if self._sync_client:
             self._sync_client.close()
             self._sync_client = None

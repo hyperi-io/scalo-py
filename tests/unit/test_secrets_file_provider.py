@@ -565,3 +565,24 @@ class TestFileProviderRoot:
         assert first.get_sync("db").decode() == "alpha"
         second = SecretsManager(providers={"file": FileProvider(root=tmp_path / "b")}, cache_config=cache)
         assert second.get_sync("db").decode() == "bravo"
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads through any mode")
+@pytest.mark.parametrize("locked", ["directory", "file"])
+@pytest.mark.parametrize("read", ["get_sync", "get_metadata_sync"])
+def test_a_secret_this_process_may_not_reach_is_refused_and_not_reported_missing(tmp_path, locked, read):
+    """A missing file and a denied one empty the cache for different reasons, and only one is a fault to fix."""
+    directory = tmp_path / "locked"
+    directory.mkdir()
+    secret = directory / "token"
+    secret.write_text("made-up", encoding="utf-8")
+    target = directory if locked == "directory" else secret
+    target.chmod(0)
+    try:
+        if locked == "file" and read == "get_metadata_sync":
+            assert FileProvider().get_metadata_sync(str(secret)).version
+            return
+        with pytest.raises(SecretPermissionError):
+            getattr(FileProvider(), read)(str(secret))
+    finally:
+        target.chmod(0o700)

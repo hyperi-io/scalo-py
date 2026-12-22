@@ -1,6 +1,7 @@
 """Credential specs resolve as scalo-rs's ``secrets::resolve`` does: one table per scheme, failures in the same table."""
 
 import socket
+import threading
 
 import pytest
 from common.fake_secret_backends import running_fake_aws, running_fake_vault
@@ -196,17 +197,20 @@ def test_vault_reads_the_token_file(vault_env, tmp_path):
 
 
 def test_vault_lookups_share_one_provider_per_connection(vault_env):
-    """Specs against one connection build one provider, and a changed token builds another."""
+    """Specs against one connection build one provider, and a changed token replaces it."""
     vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
     vault_env.setenv("VAULT_TOKEN", "first")
     for spec in ("vault:kv/a:k", "bao:kv/b:k", "openbao:kv/c:k"):
         with pytest.raises(VaultCredentialError):
             resolve_sync(spec)
     assert len(resolver._vault_providers) == 1
+    [first] = resolver._vault_providers.values()
     vault_env.setenv("VAULT_TOKEN", "second")
     with pytest.raises(VaultCredentialError):
         resolve_sync("vault:kv/a:k")
-    assert len(resolver._vault_providers) == 2
+    [second] = resolver._vault_providers.values()
+    assert second is not first
+    assert first._sync_client is None, "the replaced provider's client is closed"
 
 
 def test_aws_spec_attempts_the_lookup_through_one_provider(vault_env):
@@ -282,3 +286,34 @@ def test_a_changed_aws_credential_reads_as_the_new_principal(vault_env):
             }
             vault_env.setattr(resolver, "_secrets_section", lambda _error, section=section: {"aws": section})
             assert resolve_sync("aws:app") == key_id
+
+
+def test_a_replaced_vault_provider_is_closed_only_after_its_last_lookup(vault_env):
+    """A token rotating under a lookup in flight must not close the client that lookup is using."""
+    arrived, release = threading.Event(), threading.Event()
+
+    def answer(path, headers, body):
+        if headers["X-Vault-Token"] == "first":
+            arrived.set()
+            assert release.wait(10)
+        return 200, {"data": {"data": {"k": headers["X-Vault-Token"]}, "metadata": {"version": 1}}}
+
+    with running_fake_vault() as vault:
+        vault.answer = answer
+        vault_env.setenv("VAULT_ADDR", vault.url)
+        vault_env.setenv("VAULT_TOKEN", "first")
+        read: list[str] = []
+        slow = threading.Thread(target=lambda: read.append(resolve_sync("vault:secret/app:k")))
+        slow.start()
+        assert arrived.wait(10)
+        [first] = resolver._vault_providers.values()
+
+        vault_env.setenv("VAULT_TOKEN", "second")
+        assert resolve_sync("vault:secret/app:k") == "second"
+        assert first._sync_client is not None, "closed under a lookup in flight"
+
+        release.set()
+        slow.join(10)
+    assert read == ["first"]
+    assert first._sync_client is None
+    assert len(resolver._vault_providers) == 1

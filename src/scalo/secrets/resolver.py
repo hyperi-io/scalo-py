@@ -16,9 +16,10 @@ import hashlib
 import logging
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import astuple
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scalo._env_compat import env_var
 from scalo.secrets.exceptions import (
@@ -38,6 +39,10 @@ from scalo.secrets.providers.base import SecretProvider
 from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.types import AWSConfig, OpenBaoConfig, SecretValue
 
+if TYPE_CHECKING:
+    # Importing it loads httpx, which a lookup of any other scheme does not need.
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+
 logger = logging.getLogger(__name__)
 
 _VAULT_SCHEMES = frozenset({"vault", "bao", "openbao"})
@@ -51,8 +56,10 @@ _NO_OPENBAO = (
     "section in the config"
 )
 
-# One provider per connection, so it logs in once and later lookups reuse its client.
-_vault_providers: dict[bytes, SecretProvider] = {}
+# The current connection's provider, so it logs in once and later lookups reuse its client.
+_vault_providers: dict[bytes, OpenBaoProvider] = {}
+# Lookups using each provider, so a replaced one is closed only once none is.
+_vault_lookups: dict[OpenBaoProvider, int] = {}
 _aws_providers: dict[bytes, SecretProvider] = {}
 # Held across a provider build, so concurrent first lookups build it once.
 _providers_lock = threading.Lock()
@@ -185,11 +192,11 @@ def _resolve_vault(path: str, key: str) -> str:
 
     if not HTTPX_AVAILABLE:
         raise VaultUnsupportedError()
-    provider = _shared_vault_provider(_vault_lookup_config())
-    try:
-        value = provider.get_sync(path, key)
-    except SecretsError as exc:
-        raise VaultCredentialError(f"lookup failed for {path}:{key}: {exc}") from exc
+    with _shared_vault_provider(_vault_lookup_config()) as provider:
+        try:
+            value = provider.get_sync(path, key)
+        except SecretsError as exc:
+            raise VaultCredentialError(f"lookup failed for {path}:{key}: {exc}") from exc
     text = _text(value, lambda reason: VaultCredentialError(f"vault secret not valid UTF-8: {reason}"))
     logger.debug("Resolved vault credential", extra={"path": path, "key": key})
     return text
@@ -291,16 +298,34 @@ def _connection_digest(config: OpenBaoConfig) -> bytes:
     return digest.digest()
 
 
-def _shared_vault_provider(config: OpenBaoConfig) -> SecretProvider:
-    """Return the provider every lookup against this connection shares, building it on the first."""
+@contextmanager
+def _shared_vault_provider(config: OpenBaoConfig) -> Generator[OpenBaoProvider]:
+    """Lend the provider every lookup against this connection shares, building it on the first.
+
+    A changed connection replaces it, and the old one is closed when its last lookup returns.
+    """
     from scalo.secrets.providers.openbao import OpenBaoProvider
 
     digest = _connection_digest(config)
     with _providers_lock:
         provider = _vault_providers.get(digest)
         if provider is None:
-            provider = _vault_providers[digest] = OpenBaoProvider(config)
-    return provider
+            provider = OpenBaoProvider(config)
+            for old in list(_vault_providers):
+                replaced = _vault_providers.pop(old)
+                if replaced not in _vault_lookups:
+                    replaced._close_sync()
+            _vault_providers[digest] = provider
+        _vault_lookups[provider] = _vault_lookups.get(provider, 0) + 1
+    try:
+        yield provider
+    finally:
+        with _providers_lock:
+            _vault_lookups[provider] -= 1
+            if not _vault_lookups[provider]:
+                del _vault_lookups[provider]
+                if provider not in _vault_providers.values():
+                    provider._close_sync()
 
 
 def _shared_aws_provider(config: AWSConfig) -> SecretProvider:
