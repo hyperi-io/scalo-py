@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.53 -- A `DYNACONF_*` list replaces the file's (BEHAVIOUR CHANGE)
+
+A list set by a `DYNACONF_*` variable replaces the list in the settings file, as one under the app's prefix does. It was added to it before.
+
+**Consumer adjustment** -- write `@merge` in front of a `DYNACONF_*` list that has to add to the file's, as in `DYNACONF_ITEMS='@merge ["x"]'`.
+
 ## 2.32.52 -- JSON log lines keep a `message` field and cut the longest string (BEHAVIOUR CHANGE)
 
 A JSON line writes a field the caller named `message` as `message_field`, or `message_field_2` and so on when that name is taken. The field was dropped before.

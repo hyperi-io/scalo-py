@@ -25,14 +25,14 @@ import logging
 import os
 import sys
 import types
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from dynaconf.loaders import env_loader
 from dynaconf.loaders.base import SourceMetadata
+from dynaconf.loaders.env_loader import IDENTIFIER_PREFIX
 from dynaconf.utils import missing, upperfy
-from dynaconf.utils.parse_conf import parse_conf_data
+from dynaconf.utils.parse_conf import boolean_fix, parse_conf_data
 
 from scalo._env_compat import is_utf8
 from scalo.config.env_value import env_value
@@ -146,52 +146,63 @@ def _restore(node: Any) -> Any:
 def _load(
     layer: EnvLayer,
     obj: Any,
-    env: Any = None,
-    silent: bool = True,
+    *_args: Any,
     key: str | None = None,
     validate: bool = False,
     identifier: str = "global",
+    **_kwargs: Any,
 ) -> None:
     """Dynaconf loader entry point for ``layer``."""
-    # DYNACONF_* variables set Dynaconf's own options, as the stock loader reads them.
-    env_loader.load_from_env(
-        obj, "DYNACONF", key, silent, f"{env_loader.IDENTIFIER_PREFIX}_{identifier}", validate=validate
-    )
-    data = layer.items(os.environ)
+
+    def dynaconf_typed(value: str) -> Any:
+        return parse_conf_data(boolean_fix(value), tomlfy=True, box_settings=obj)
+
+    def typed(value: str) -> Any:
+        if layer.raw:
+            return _Literal(value)
+        return parse_conf_data(value, tomlfy=True, box_settings=obj) if value.startswith("@") else env_value(value)
+
+    # DYNACONF_* sets Dynaconf's own options, typed as Dynaconf types them, beneath the app's prefix.
+    head = "DYNACONF_"
+    options = {name.removeprefix(head): value for name, value in os.environ.items() if name.startswith(head)}
+    source = f"{IDENTIFIER_PREFIX}_{identifier}"
+    found = _set(obj, options, dynaconf_typed, key, SourceMetadata(source, "DYNACONF", "global"))
+    metadata = SourceMetadata(source, layer.prefix, "global")
+    found = _set(obj, layer.items(os.environ), typed, key, metadata) or found
+    if layer.raw:
+        _restore(obj.loaded_by_loaders.get(metadata))
+    if found and validate is True:
+        obj.validators.validate()
+    elif found and validate == "all":
+        obj.validators.validate_all()
+
+
+def _set(
+    obj: Any, data: Mapping[str, str], typed: Callable[[str], Any], key: str | None, metadata: SourceMetadata
+) -> bool:
+    """Lay each ``{KEY__PATH: text}`` over the settings in ``obj``, and return whether there was any."""
     if key is not None:
         wanted = key.upper().replace(".", "__")
         data = {name: value for name, value in data.items() if name.upper() == wanted}
     ignore_unknown = obj.get("IGNORE_UNKNOWN_ENVVARS_FOR_DYNACONF")
-    parsed: dict[str, Any] = {}
-    for name, value in data.items():
-        if ignore_unknown and obj.get(name, default=missing) is missing:
-            continue
-        if layer.raw:
-            parsed[name] = _Literal(value)
-        elif value.startswith("@"):
-            parsed[name] = parse_conf_data(value, tomlfy=True, box_settings=obj)
-        else:
-            parsed[name] = env_value(value)
-    if not parsed:
-        return
-    if obj.filter_strategy:
+    parsed = {
+        name: typed(value)
+        for name, value in data.items()
+        if not (ignore_unknown and obj.get(name, default=missing) is missing)
+    }
+    raw = any(isinstance(value, _Literal) for value in parsed.values())
+    if parsed and obj.filter_strategy:
         parsed = obj.filter_strategy(parsed)
-    metadata = SourceMetadata(f"{env_loader.IDENTIFIER_PREFIX}_{identifier}", layer.prefix, "global")
     for name, value in _nest(parsed).items():
         note_key(obj, name)
         # Dynaconf's set unsets a key for a top-level @del, which an overlay can't express.
         if not getattr(value, "_dynaconf_del", False):
             value = overlay(dict.get(obj.store, upperfy(name)), value)
         obj.set(name, value, loader_identifier=metadata, merge=False, dotted_lookup=False, validate=False)
-        if layer.raw:
-            stored = upperfy(name)
+        stored = upperfy(name)
+        if raw:
             dict.__setitem__(obj.store, stored, _restore(dict.__getitem__(obj.store, stored)))
-    if layer.raw:
-        _restore(obj.loaded_by_loaders.get(metadata))
-    if validate is True:
-        obj.validators.validate()
-    elif validate == "all":
-        obj.validators.validate_all()
+    return bool(parsed)
 
 
 def loader_module(layer: EnvLayer) -> str:
