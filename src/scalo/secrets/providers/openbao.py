@@ -107,7 +107,7 @@ class OpenBaoProvider(VersionedProvider):
         return "openbao"
 
     def cache_identity(self, salt: bytes) -> tuple[str, ...]:
-        """See base class."""
+        """See base class. The role id names the principal, and a secret id is often renewed at each deploy."""
         return (
             self.name,
             self._config.address,
@@ -118,7 +118,6 @@ class OpenBaoProvider(VersionedProvider):
             self._config.token_path,
             credential_digest(self._config.token, salt),
             credential_digest(self._config.role_id, salt),
-            credential_digest(self._config.secret_id, salt),
         )
 
     def _get_base_headers(self) -> dict[str, str]:
