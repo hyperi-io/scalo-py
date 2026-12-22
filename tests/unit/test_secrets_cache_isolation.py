@@ -170,8 +170,8 @@ def test_two_openbao_backends_named_alike_never_share_a_disk_entry(tmp_path, a, 
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-@pytest.mark.parametrize("change", ["update", "delete"])
-def test_an_update_or_delete_is_never_answered_from_either_cache_tier(tmp_path, change, mode):
+@pytest.mark.parametrize("change", ["update", "create", "delete"])
+def test_an_update_create_or_delete_is_never_answered_from_either_cache_tier(tmp_path, change, mode):
     """Both tiers hold the old value and a sub-key of it, and neither may answer once it changed."""
     import asyncio
 
@@ -184,7 +184,13 @@ def test_an_update_or_delete_is_never_answered_from_either_cache_tier(tmp_path, 
     assert manager.get_sync(str(secret)).data == b'{"password": "OLD"}'
     assert manager.get_sync(str(secret), key="password").data == b"OLD"
 
-    if change == "update" and mode == "sync":
+    if change == "create":
+        secret.unlink()  # another process removed it, so the manager still holds the old value
+    if change == "create" and mode == "sync":
+        manager.create_sync(str(secret), b'{"password": "NEW"}')
+    elif change == "create":
+        asyncio.run(manager.create(str(secret), b'{"password": "NEW"}'))
+    elif change == "update" and mode == "sync":
         manager.update_sync(str(secret), b'{"password": "NEW"}')
     elif change == "update":
         asyncio.run(manager.update(str(secret), b'{"password": "NEW"}'))
@@ -195,7 +201,7 @@ def test_an_update_or_delete_is_never_answered_from_either_cache_tier(tmp_path, 
 
     # A second manager on the same directory starts with an empty memory tier, so it reads the disk tier.
     for reader in (manager, SecretsManager(cache_config=cache)):
-        if change == "update":
+        if change != "delete":
             assert reader.get_sync(str(secret), key="password").data == b"NEW"
             assert reader.get_sync(str(secret)).data == b'{"password": "NEW"}'
         else:
@@ -300,9 +306,9 @@ class _Paused(FileProvider):
         return value
 
 
-@pytest.mark.parametrize("change", ["update", "delete"])
+@pytest.mark.parametrize("change", ["update", "delete", "clear"])
 def test_a_read_in_flight_across_a_change_never_caches_the_old_value(tmp_path, change):
-    """A read holds OLD from the provider while an update or delete lands, then tries to cache it."""
+    """A read holds OLD from the provider while an update, delete or cache clear lands, then tries to cache it."""
     import threading
 
     from scalo.secrets.exceptions import SecretNotFoundError
@@ -319,6 +325,9 @@ def test_a_read_in_flight_across_a_change_never_caches_the_old_value(tmp_path, c
     assert provider.read_done.wait(10)
     if change == "update":
         manager.update_sync(str(secret), b"NEW")
+    elif change == "clear":
+        _write(secret, b"NEW")
+        manager.clear_cache()
     else:
         manager.delete_sync(str(secret))
     provider.release.set()
@@ -327,7 +336,7 @@ def test_a_read_in_flight_across_a_change_never_caches_the_old_value(tmp_path, c
     assert in_flight == [b"OLD"], "the read in flight still answers with what it read"
     # Neither the reader's own manager nor a fresh one on the same disk may now see OLD.
     for later in (manager, SecretsManager(providers={"file": FileProvider()}, cache_config=cache)):
-        if change == "update":
+        if change != "delete":
             assert later.get_sync(str(secret)).data == b"NEW"
         else:
             with pytest.raises(SecretNotFoundError):

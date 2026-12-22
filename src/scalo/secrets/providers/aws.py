@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from typing import override
 
-from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, json_key
+from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, deadline, json_key
 
 from ...concurrency import run_blocking
 from ..exceptions import (
@@ -111,13 +111,12 @@ class AWSProvider(VersionedProvider):
             # Add timeout config for sync client
             from botocore.config import Config
 
-            kwargs["config"] = Config(
-                connect_timeout=self._config.timeout_secs,
-                read_timeout=self._config.timeout_secs,
-            )
+            limit = self._config.timeout_secs or None
+            kwargs["config"] = Config(connect_timeout=limit, read_timeout=limit)
             self._sync_client = boto3.client(**kwargs)
         return self._sync_client
 
+    @deadline
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from AWS Secrets Manager.
 
@@ -162,6 +161,7 @@ class AWSProvider(VersionedProvider):
                 raise
             raise ProviderError(self.name, f"request failed: {e}")
 
+    @deadline
     def get_sync(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from AWS Secrets Manager (sync).
 
@@ -223,12 +223,14 @@ class AWSProvider(VersionedProvider):
             source=self.name,
         )
 
+    @deadline
     async def _probe_async(self) -> None:
         session = get_aiobotocore_session()
         async with session.create_client(**self._get_client_kwargs()) as client:
             # List secrets with max 1 result to test connectivity
             await client.list_secrets(MaxResults=1)
 
+    @deadline
     def _probe_sync(self) -> None:
         self._get_sync_client().list_secrets(MaxResults=1)
 
@@ -313,6 +315,7 @@ class AWSProvider(VersionedProvider):
 
     # --- List ---
 
+    @deadline
     async def list_async(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names matching ``filter``.
 
@@ -346,6 +349,7 @@ class AWSProvider(VersionedProvider):
 
         return self._post_filter(names, filter)
 
+    @deadline
     def list_sync(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names (sync)."""
         client = self._get_sync_client()
@@ -390,6 +394,7 @@ class AWSProvider(VersionedProvider):
     # --- Metadata ---
 
     @override
+    @deadline
     async def get_metadata_async(self, path: str) -> SecretMetadata:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.get_metadata_sync, path)
@@ -405,6 +410,7 @@ class AWSProvider(VersionedProvider):
             raise self._map_client_error(e, "describe", path)
 
     @override
+    @deadline
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         client = self._get_sync_client()
         try:
@@ -426,6 +432,7 @@ class AWSProvider(VersionedProvider):
         return api_kwargs
 
     @override
+    @deadline
     async def create_async(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.create_sync, path, value, tags)
@@ -460,6 +467,7 @@ class AWSProvider(VersionedProvider):
 
     # --- Update ---
 
+    @deadline
     async def update_async(self, path: str, value: bytes) -> SecretMetadata:
         """Update an existing secret. Maps ResourceNotFoundException to SecretNotFoundError."""
         if not AIOBOTOCORE_AVAILABLE:
@@ -496,6 +504,7 @@ class AWSProvider(VersionedProvider):
             api_kwargs["RecoveryWindowInDays"] = window
         return api_kwargs
 
+    @deadline
     async def delete_async(self, path: str) -> None:
         """Delete a secret, applying ``AWSConfig.recovery_window_days``.
 
@@ -526,6 +535,7 @@ class AWSProvider(VersionedProvider):
     # --- Versioning ---
 
     @override
+    @deadline
     async def get_version_async(self, path: str, version: str, key: str | None = None) -> SecretValue:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.get_version_sync, path, version, key)
@@ -550,6 +560,7 @@ class AWSProvider(VersionedProvider):
             raise self._map_client_error(e, "GetSecretValue", path)
 
     @override
+    @deadline
     def get_version_sync(self, path: str, version: str, key: str | None = None) -> SecretValue:
         client = self._get_sync_client()
         try:
@@ -566,6 +577,7 @@ class AWSProvider(VersionedProvider):
             raise self._map_client_error(e, "GetSecretValue", path)
 
     @override
+    @deadline
     async def list_versions_async(self, path: str) -> list[SecretMetadata]:
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.list_versions_sync, path)
@@ -592,6 +604,7 @@ class AWSProvider(VersionedProvider):
         return self._build_version_list(items, path)
 
     @override
+    @deadline
     def list_versions_sync(self, path: str) -> list[SecretMetadata]:
         client = self._get_sync_client()
         items: list[dict] = []
@@ -631,6 +644,7 @@ class AWSProvider(VersionedProvider):
 
     # --- Native batch ---
 
+    @deadline
     async def batch_get_async(self, paths: list[str]) -> dict[str, SecretValue]:
         """Native AWS batch fetch via batch_get_secret_value.
 
@@ -655,6 +669,7 @@ class AWSProvider(VersionedProvider):
 
         return self._collect_batch(response)
 
+    @deadline
     def _batch_get_sync(self, paths: list[str]) -> dict[str, SecretValue]:
         """Sync sibling of batch_get_async, used as the fallback path."""
         if not paths:

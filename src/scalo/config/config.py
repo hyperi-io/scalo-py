@@ -122,7 +122,7 @@ from typing import Any, Literal
 from dotenv import load_dotenv as dotenv_load
 from dynaconf import Dynaconf
 
-from scalo._bools import TRUE_WORDS
+from scalo._bools import TRUE_WORDS, read_bool
 from scalo._env_compat import control_flag, control_var, env_prefix
 from scalo._loguru import logger as _loguru_logger
 from scalo.config.env_layer import EnvLayer, warn_no_prefix
@@ -1233,6 +1233,9 @@ def get_logging_config():
     ``max_line_bytes``, each present only when set. The remaining keys are
     resolved here and are not applied by it.
 
+    ``logging.color``, ``caller`` and ``console`` read as true/false, 1/0, yes/no
+    or on/off, and anything else raises ``ValueError``.
+
     - LOG_LEVEL: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
     - LOG_FORMAT: Output format (auto, json, text; console, pretty and human
       are aliases of text)
@@ -1283,10 +1286,8 @@ def get_logging_config():
         use_color = log_color.strip().lower() in TRUE_WORDS
     elif no_color is not None:
         use_color = False
-    elif isinstance(configured_color, str):
-        use_color = configured_color.strip().lower() in TRUE_WORDS
     elif configured_color is not None:
-        use_color = bool(configured_color)
+        use_color = read_bool(configured_color, "logging.color")
     else:
         isatty = getattr(sys.stderr, "isatty", None)
         use_color = bool(isatty()) if callable(isatty) else False
@@ -1301,7 +1302,7 @@ def get_logging_config():
     if log_caller is not None:
         include_caller = log_caller.strip().lower() in TRUE_WORDS
     else:
-        include_caller = logging_config.get("caller", True)
+        include_caller = read_bool(logging_config.get("caller"), "logging.caller", default=True)
 
     # LOG_STACKTRACE_LEVEL: Minimum level for stack traces
     stacktrace_level = os.getenv("LOG_STACKTRACE_LEVEL")
@@ -1337,7 +1338,7 @@ def get_logging_config():
         "timestamp_format": timestamp_format,
         "caller": include_caller,
         "stacktrace_level": stacktrace_level,
-        "console": logging_config.get("console", True),
+        "console": read_bool(logging_config.get("console"), "logging.console", default=True),
         "file": log_file,
         "intercept_stdlib": bool(intercept_stdlib),
     }

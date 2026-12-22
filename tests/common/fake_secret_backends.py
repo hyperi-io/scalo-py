@@ -17,7 +17,7 @@ an AWS JSON error a test sets. Both speak plain HTTP, which is what the provider
 import http.server
 import json
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -30,6 +30,8 @@ class FakeBackend:
     status: int = 200
     error_code: str = "AccessDeniedException"
     error_message: str = "the caller may not list secrets"
+    answer: Callable[[str, dict[str, str], dict], tuple[int, dict]] | None = None
+    """Answers any other request: (target or path, headers, body) -> (status, JSON body)."""
 
 
 @contextmanager
@@ -62,6 +64,10 @@ def running_fake_vault() -> Generator[FakeBackend]:
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self) -> None:
+            if backend.answer is not None and self.path != "/v1/sys/health":
+                status, payload = backend.answer(self.path, dict(self.headers), {})
+                _reply(self, status, "application/json", payload)
+                return
             sealed = backend.status == 503
             _reply(self, backend.status, "application/json", {"initialized": True, "sealed": sealed})
 
@@ -79,8 +85,13 @@ def running_fake_aws() -> Generator[FakeBackend]:
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_POST(self) -> None:
-            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             content_type = "application/x-amz-json-1.1"
+            if backend.answer is not None:
+                target = self.headers.get("X-Amz-Target", "").rpartition(".")[2]
+                status, payload = backend.answer(target, dict(self.headers), json.loads(body or b"{}"))
+                _reply(self, status, content_type, payload)
+                return
             if backend.status == 200:
                 _reply(self, 200, content_type, {"SecretList": []})
             else:

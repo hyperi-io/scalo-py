@@ -13,7 +13,7 @@ import logging
 from datetime import UTC, datetime
 from typing import override
 
-from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, json_key
+from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, deadline, json_key
 
 from ...concurrency import run_blocking
 from ..exceptions import (
@@ -114,9 +114,13 @@ class AzureProvider(VersionedProvider):
     def _get_sync_client(self):
         """Get or create sync Key Vault client."""
         if self._sync_client is None:
+            limit = self._config.timeout_secs
+            # azure-core waits 300 s by default, which would hold a thread the deadline has left behind.
+            timeouts = {"connection_timeout": limit, "read_timeout": limit} if limit else {}
             self._sync_client = SecretClient(
                 vault_url=self._config.vault_url,
                 credential=self._sync_credential(),
+                **timeouts,
             )
         return self._sync_client
 
@@ -138,6 +142,7 @@ class AzureProvider(VersionedProvider):
             return secret_value.encode("utf-8")
         return json_key(secret_value, path, key, self.name)
 
+    @deadline
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from Azure Key Vault.
 
@@ -166,11 +171,16 @@ class AzureProvider(VersionedProvider):
             raise SecretNotFoundError(path, self.name)
         except ClientAuthenticationError as e:
             raise ProviderError(self.name, f"authentication error: {e}")
+        except HttpResponseError as e:
+            if self._is_403(e):
+                raise SecretPermissionError(self.name, "get", path, self._azure_hint())
+            raise ProviderError(self.name, f"request failed: {e}")
         except SecretNotFoundError, ProviderError:
             raise
         except Exception as e:
             raise ProviderError(self.name, f"request failed: {e}")
 
+    @deadline
     def get_sync(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from Azure Key Vault (sync).
 
@@ -195,17 +205,23 @@ class AzureProvider(VersionedProvider):
             raise SecretNotFoundError(path, self.name)
         except ClientAuthenticationError as e:
             raise ProviderError(self.name, f"authentication error: {e}")
+        except HttpResponseError as e:
+            if self._is_403(e):
+                raise SecretPermissionError(self.name, "get", path, self._azure_hint())
+            raise ProviderError(self.name, f"request failed: {e}")
         except SecretNotFoundError, ProviderError:
             raise
         except Exception as e:
             raise ProviderError(self.name, f"request failed: {e}")
 
+    @deadline
     async def _probe_async(self) -> None:
         credential = self._async_credential()
         async with credential, AsyncSecretClient(vault_url=self._config.vault_url, credential=credential) as client:
             async for _ in client.list_properties_of_secrets(max_page_size=1):
                 break
 
+    @deadline
     def _probe_sync(self) -> None:
         for _ in self._get_sync_client().list_properties_of_secrets(max_page_size=1):
             break
@@ -287,6 +303,7 @@ class AzureProvider(VersionedProvider):
 
     # --- List ---
 
+    @deadline
     async def list_async(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names, filtering client-side.
 
@@ -318,6 +335,7 @@ class AzureProvider(VersionedProvider):
             raise ProviderError(self.name, f"list failed: {e}")
 
     @override
+    @deadline
     def list_sync(self, filter: SecretFilter | None = None) -> list[str]:
         try:
             client = self._get_sync_client()
@@ -348,6 +366,7 @@ class AzureProvider(VersionedProvider):
     # --- Metadata ---
 
     @override
+    @deadline
     async def get_metadata_async(self, path: str) -> SecretMetadata:
         if not AZURE_ASYNC_AVAILABLE:
             return await run_blocking(self.get_metadata_sync, path)
@@ -371,6 +390,7 @@ class AzureProvider(VersionedProvider):
             raise ProviderError(self.name, f"get_metadata {path} failed: {e}")
 
     @override
+    @deadline
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         try:
             client = self._get_sync_client()
@@ -391,6 +411,7 @@ class AzureProvider(VersionedProvider):
 
     # --- Create ---
 
+    @deadline
     async def create_async(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         """Create a new secret, raising ``SecretAlreadyExistsError`` if it already exists.
 
@@ -458,6 +479,7 @@ class AzureProvider(VersionedProvider):
 
     # --- Update ---
 
+    @deadline
     async def update_async(self, path: str, value: bytes) -> SecretMetadata:
         """Update by writing a new version (Azure ``set_secret`` is upsert).
 
@@ -476,6 +498,7 @@ class AzureProvider(VersionedProvider):
 
     # --- Delete ---
 
+    @deadline
     async def delete_async(self, path: str) -> None:
         """Soft-delete a secret. Azure schedules deletion with the vault's recovery period."""
         if not AZURE_ASYNC_AVAILABLE:
@@ -521,6 +544,7 @@ class AzureProvider(VersionedProvider):
     # --- Versioning ---
 
     @override
+    @deadline
     async def get_version_async(self, path: str, version: str, key: str | None = None) -> SecretValue:
         if not AZURE_ASYNC_AVAILABLE:
             return await run_blocking(self.get_version_sync, path, version, key)
@@ -550,6 +574,7 @@ class AzureProvider(VersionedProvider):
             raise ProviderError(self.name, f"get_version {path}@{version} failed: {e}")
 
     @override
+    @deadline
     def get_version_sync(self, path: str, version: str, key: str | None = None) -> SecretValue:
         try:
             client = self._get_sync_client()
@@ -574,6 +599,7 @@ class AzureProvider(VersionedProvider):
             raise ProviderError(self.name, f"get_version {path}@{version} failed: {e}")
 
     @override
+    @deadline
     async def list_versions_async(self, path: str) -> list[SecretMetadata]:
         if not AZURE_ASYNC_AVAILABLE:
             return await run_blocking(self.list_versions_sync, path)
@@ -602,6 +628,7 @@ class AzureProvider(VersionedProvider):
             raise ProviderError(self.name, f"list_versions {path} failed: {e}")
 
     @override
+    @deadline
     def list_versions_sync(self, path: str) -> list[SecretMetadata]:
         try:
             client = self._get_sync_client()

@@ -1,8 +1,16 @@
 """Abstract base classes for secret providers, and the ``scalo.health.transitions`` health log they share."""
 
+import asyncio
+import contextvars
+import functools
 import hashlib
+import inspect
 import json
+import threading
 from abc import ABC, abstractmethod
+from collections.abc import Callable
+from concurrent.futures import Future
+from typing import Any, cast
 
 from scalo.health.transitions import HealthLog, mask_fault, mask_fault_off_loop
 from scalo.secrets.exceptions import ProviderError, SecretNotFoundError
@@ -30,6 +38,56 @@ def credential_digest(value: str | bytes | None, salt: bytes) -> str:
         return ""
     raw = value.encode("utf-8") if isinstance(value, str) else value
     return hashlib.scrypt(raw, salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=1, dklen=16).hex()
+
+
+def deadline[F: Callable[..., Any]](method: F) -> F:
+    """Bound a provider method, its retries included, to the ``timeout_secs`` of the provider's config.
+
+    A sync call that overruns is left on its thread for the SDK to end, so a sync write never takes this:
+    it could change the secret after its caller was told it failed. ``0`` sets no limit.
+
+    Raises:
+        ProviderError: The method did not return in time.
+    """
+    if inspect.iscoroutinefunction(method):
+
+        @functools.wraps(method)
+        async def run_async(self: Any, *args: Any, **kwargs: Any) -> Any:
+            limit = self._config.timeout_secs or None
+            try:
+                async with asyncio.timeout(limit) as scope:
+                    return await method(self, *args, **kwargs)
+            except TimeoutError:
+                if not scope.expired():
+                    raise
+                raise ProviderError(self.name, f"no answer within {limit}s") from None
+
+        return cast("F", run_async)
+
+    @functools.wraps(method)
+    def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+        limit = self._config.timeout_secs
+        if not limit:
+            return method(self, *args, **kwargs)
+        outcome: Future[Any] = Future()
+        context = contextvars.copy_context()
+
+        def work() -> None:
+            try:
+                outcome.set_result(context.run(method, self, *args, **kwargs))
+            except BaseException as e:
+                outcome.set_exception(e)
+
+        threading.Thread(target=work, name=f"secrets-{self.name}", daemon=True).start()
+        try:
+            return outcome.result(limit)
+        except TimeoutError:
+            # The call's own TimeoutError, or one that finished as the wait ran out.
+            if outcome.done():
+                return outcome.result()
+            raise ProviderError(self.name, f"no answer within {limit}s") from None
+
+    return cast("F", run)
 
 
 def json_key(data: bytes | str, path: str, key: str, provider: str) -> bytes:

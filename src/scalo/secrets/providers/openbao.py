@@ -18,7 +18,7 @@ from ..exceptions import (
     SecretPermissionError,
     SecretVersionNotFoundError,
 )
-from ..types import OpenBaoConfig, SecretFilter, SecretMetadata, SecretValue
+from ..types import OpenBaoConfig, SecretFilter, SecretMetadata, SecretValue, clean_credential
 from .base import HealthLog, VersionedProvider, credential_digest
 
 logger = logging.getLogger(__name__)
@@ -244,16 +244,26 @@ class OpenBaoProvider(VersionedProvider):
             raise self._login_error("AppRole", e) from e
         self._set_token_from_auth(data)
 
+    def _service_account_jwt(self) -> str:
+        """Return the service account token Kubernetes login sends.
+
+        Raises:
+            AuthenticationError: The file is missing, or the token holds a control character.
+        """
+        token_path = Path(self._config.token_path)
+        if not token_path.exists():
+            raise AuthenticationError(self.name, f"Service account token not found: {token_path}")
+        try:
+            return clean_credential(token_path.read_text(encoding="utf-8"), "service account token") or ""
+        except ValueError as e:
+            raise AuthenticationError(self.name, str(e)) from None
+
     async def _auth_kubernetes_async(self, client: httpx.AsyncClient) -> None:
         """Authenticate with Kubernetes service account."""
         if not self._config.role:
             raise AuthenticationError(self.name, "Kubernetes auth requires role")
 
-        token_path = Path(self._config.token_path)
-        if not token_path.exists():
-            raise AuthenticationError(self.name, f"Service account token not found: {token_path}")
-
-        jwt = token_path.read_text(encoding="utf-8").strip()
+        jwt = self._service_account_jwt()
         mount = self._config.mount or "kubernetes"
         url = f"/v1/auth/{mount}/login"
 
@@ -270,11 +280,7 @@ class OpenBaoProvider(VersionedProvider):
         if not self._config.role:
             raise AuthenticationError(self.name, "Kubernetes auth requires role")
 
-        token_path = Path(self._config.token_path)
-        if not token_path.exists():
-            raise AuthenticationError(self.name, f"Service account token not found: {token_path}")
-
-        jwt = token_path.read_text(encoding="utf-8").strip()
+        jwt = self._service_account_jwt()
         mount = self._config.mount or "kubernetes"
         url = f"/v1/auth/{mount}/login"
 

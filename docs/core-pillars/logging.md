@@ -126,6 +126,6 @@ Libraries that log through the stdlib `logging` module -- uvicorn, clickhouse_co
 - uvicorn reattaches its handlers whenever a `uvicorn.Config` is built, so build it with `log_config=None` after `setup()`.
 - A handler a library attaches after `setup()` still writes unscrubbed, and `logging.basicConfig(force=True)` removes the bridge altogether.
 
-It is on by default. Turn it off with `logger.intercept_stdlib: false` or `setup(intercept_stdlib=False)`, which removes a handler an earlier `setup()` installed as well.
+It is on by default. Turn it off with `logger.intercept_stdlib: false` or `setup(intercept_stdlib=False)`, which removes a handler an earlier `setup()` installed as well. The `color`, `caller`, `console` and `intercept_stdlib` keys read as true/false, 1/0, yes/no or on/off. Any other value of `color`, `caller` or `console` raises `ValueError`. Any other value of `intercept_stdlib` warns and leaves it on, because it scrubs stdlib records.
 
 CI and emoji output, the throttle, the record path and the buffered writes are in [logging-output.md](logging-output.md).

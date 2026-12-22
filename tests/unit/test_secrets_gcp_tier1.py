@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from scalo.secrets.exceptions import ProviderError, SecretPermissionError
 from scalo.secrets.providers.gcp import GCP_AVAILABLE, GCPProvider
 from scalo.secrets.types import GCPConfig, SecretFilter
 
@@ -247,3 +248,29 @@ class TestParsePayload:
 
         with pytest.raises(ProviderError):
             provider._parse_payload(b"not json", "secret/foo", "key")
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize(
+    ("error", "refused"),
+    [("PermissionDenied", True), ("Unauthenticated", False), ("ServiceUnavailable", False)],
+)
+async def test_a_denied_read_is_a_permission_error_and_an_outage_is_not(provider, mode, error, refused):
+    """The manager drops a cached value on a permission error and serves it stale on any other failure."""
+    from google.api_core import exceptions
+
+    raised = getattr(exceptions, error)("made up")
+
+    class Client:
+        def access_secret_version(self, request):
+            raise raised
+
+    class AsyncClient:
+        async def access_secret_version(self, request):
+            raise raised
+
+    provider._sync_client = Client()
+    provider._async_client = AsyncClient()
+    with pytest.raises(ProviderError) as caught:
+        provider.get_sync("app") if mode == "sync" else await provider.get_async("app")
+    assert isinstance(caught.value, SecretPermissionError) is refused

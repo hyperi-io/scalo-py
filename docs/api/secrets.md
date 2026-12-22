@@ -61,7 +61,7 @@ OpenBao and HashiCorp Vault share the KV v2 protocol, so the same provider talks
 Three ways to call it:
 
 ```python
-# Named source (recommended)
+# Named source (recommended); sm.get("db_password", key="user") reads another key of it
 pw = await sm.get_string("db_password")
 
 # Direct provider + path

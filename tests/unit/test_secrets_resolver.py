@@ -3,6 +3,7 @@
 import socket
 
 import pytest
+from common.fake_secret_backends import running_fake_aws, running_fake_vault
 
 from scalo.secrets import (
     CREDENTIAL_SCHEMES,
@@ -236,3 +237,48 @@ def test_a_value_outside_the_listed_schemes_is_a_literal(spec):
     from scalo.secrets.resolver import resolve_sync
 
     assert resolve_sync(spec) == spec
+
+
+def test_a_token_ending_in_a_newline_is_sent_without_it(vault_env):
+    """VAULT_TOKEN made with `echo | base64` ends in a newline, which no HTTP header can hold."""
+    sent: list[str] = []
+
+    def answer(path, headers, body):
+        sent.append(headers["X-Vault-Token"])
+        return 200, {"data": {"data": {"k": "value\n"}, "metadata": {"version": 1}}}
+
+    with running_fake_vault() as vault:
+        vault.answer = answer
+        vault_env.setenv("VAULT_ADDR", vault.url)
+        vault_env.setenv("VAULT_TOKEN", "made-up-token\n")
+        assert resolve_sync("vault:secret/app:k") == "value\n", "a secret's value is left as it is"
+    assert sent == ["made-up-token"]
+
+
+def test_a_token_holding_a_control_character_fails_without_naming_it(vault_env):
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("VAULT_TOKEN", "made-up\ntoken")
+    with pytest.raises(VaultCredentialError, match="control character") as caught:
+        resolve_sync("vault:secret/app:k")
+    assert "made-up" not in str(caught.value)
+
+
+def test_a_changed_aws_credential_reads_as_the_new_principal(vault_env):
+    """The shared provider is keyed on the credentials, so a reloaded config does not keep the old ones."""
+    pytest.importorskip("boto3")
+
+    def answer(target, headers, body):
+        key_id = headers["Authorization"].split("Credential=")[1].split("/")[0]
+        return 200, {"Name": "app", "SecretString": key_id, "VersionId": "v" * 32}
+
+    with running_fake_aws() as aws:
+        aws.answer = answer
+        for key_id in ("made-up-old", "made-up-new"):
+            section = {
+                "region": "ap-southeast-2",
+                "endpoint_url": aws.url,
+                "access_key_id": key_id,
+                "secret_access_key": "made-up",
+            }
+            vault_env.setattr(resolver, "_secrets_section", lambda _error, section=section: {"aws": section})
+            assert resolve_sync("aws:app") == key_id
