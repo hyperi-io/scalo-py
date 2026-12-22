@@ -11,8 +11,10 @@
 TDD approach: Write failing tests first, then implement to make them pass.
 """
 
+import configparser
 import json
 import time
+import traceback
 from pathlib import Path
 
 import pytest
@@ -1984,6 +1986,31 @@ client.id = my-client
         assert config["bootstrap.servers"] == "kafka:9092"
         assert config["security.protocol"] == "PLAINTEXT"
         assert config["client.id"] == "my-client"
+
+    @pytest.mark.parametrize("password", ["a%b", "100%", "%(x)s", "a%%b"])
+    def test_an_ini_password_reads_as_written(self, tmp_path, password):
+        from scalo.kafka.config import config_from_file
+
+        ini_file = tmp_path / "kafka.ini"
+        ini_file.write_text(f"[kafka]\nsasl.password = {password}\n", encoding="utf-8")
+
+        assert config_from_file(str(ini_file)) == {"sasl.password": password}
+
+    @pytest.mark.parametrize(
+        ("text", "line"),
+        [("sasl.password=Zq9xSECRETv7\n", 1), ("[kafka]\nsasl.password=a\nZq9xSECRETv7\n", 3)],
+        ids=["no-section", "no-key"],
+    )
+    def test_an_ini_error_gives_the_line_number_and_not_the_line(self, tmp_path, text, line):
+        from scalo.kafka.config import config_from_file
+
+        ini_file = tmp_path / "kafka.ini"
+        ini_file.write_text(text, encoding="utf-8")
+
+        with pytest.raises(configparser.Error, match=f"on line {line}$") as caught:
+            config_from_file(str(ini_file))
+        assert "Zq9xSECRETv7" not in "".join(traceback.format_exception(caught.value))
+        assert caught.value.__context__ is None
 
     def test_config_from_file_unsupported_extension(self, tmp_path):
         """Should raise error for unsupported file extension."""
