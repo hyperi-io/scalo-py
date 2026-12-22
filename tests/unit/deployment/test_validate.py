@@ -12,23 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from .support import py_contract
-
-try:
-    from scalo.deployment import (
-        DEPLOYMENT_AVAILABLE,
-        generate_runtime_stage,
-        validate_dockerfile,
-    )
-
-    deployment_importable = DEPLOYMENT_AVAILABLE
-except Exception:
-    deployment_importable = False
-
-pytestmark = pytest.mark.skipif(
-    not deployment_importable,
-    reason="scalo.deployment requires the [deployment] extra",
+from scalo.deployment import (
+    generate_runtime_stage,
+    validate_dockerfile,
 )
+
+from .support import py_contract
 
 
 def test_validate_dockerfile_clean(tmp_path: Path):

@@ -18,44 +18,32 @@ import json
 import pytest
 import yaml
 
-try:
-    from scalo.deployment import (
-        DEPLOYMENT_AVAILABLE,
-        DeploymentContract,
-        EnabledCondition,
-        EqualsCondition,
-        HealthContract,
-        ImageProfile,
-        KedaConfig,
-        KedaContract,
-        MemoryProfile,
-        NativeDepsContract,
-        OciLabels,
-        OneOfCondition,
-        PortContract,
-        SecretEnvContract,
-        SecretGroupContract,
-        generate_compose_fragment,
-        generate_container_manifest,
-        generate_dockerfile,
-        generate_runtime_stage,
-    )
-
-    deployment_importable = DEPLOYMENT_AVAILABLE
-except Exception:
-    deployment_importable = False
+from scalo.deployment import (
+    DeploymentContract,
+    EnabledCondition,
+    EqualsCondition,
+    HealthContract,
+    ImageProfile,
+    KedaConfig,
+    KedaContract,
+    MemoryProfile,
+    NativeDepsContract,
+    OciLabels,
+    OneOfCondition,
+    PortContract,
+    SecretEnvContract,
+    SecretGroupContract,
+    generate_compose_fragment,
+    generate_container_manifest,
+    generate_dockerfile,
+    generate_runtime_stage,
+)
 
 from .support import deps_with_repo, memory_profile_json
 
 # Every C library these link is in the wheel or the static binary, so none installs a package.
 STATICALLY_LINKED_EXTRAS = ["kafka", "opentelemetry", "http", "secrets-aws", "secrets-vault", "expression", "metrics"]
 STATICALLY_LINKED_FEATURES = ["transport-kafka", "dlq-kafka", "spool", "tiered-sink", "http", "secrets", "otel"]
-
-
-pytestmark = pytest.mark.skipif(
-    not deployment_importable,
-    reason="scalo.deployment requires the [deployment] extra (pydantic)",
-)
 
 
 # -----------------------------------------------------------------------------
