@@ -54,7 +54,9 @@ def _run(directory: Path, code: str, **env: str) -> subprocess.CompletedProcess[
     clean = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("LOGURU_") and not key.endswith(("AUTO_LOGGER_CONFIG", "NO_LOGGER_CONFIG"))
+        # A debug level makes scalo.config log, and so load loguru, while it is being imported.
+        if not key.startswith("LOGURU_")
+        and not key.endswith(("AUTO_LOGGER_CONFIG", "NO_LOGGER_CONFIG", "DEBUG", "LOG_LEVEL"))
     }
     result = subprocess.run(
         [sys.executable, str(script)],
@@ -86,20 +88,22 @@ class TestDefaultSink:
         assert _SECRET in result.stderr
 
     @pytest.mark.parametrize(
-        ("module", "locals_shown"),
+        ("imports", "locals_shown"),
         [
-            ("scalo.logger.logger", False),
-            ("scalo.config", False),
-            ("scalo.otel_tracing", False),
+            ("import scalo.logger.logger", False),
+            ("import scalo.config", False),
+            ("import loguru, scalo.config", False),
+            ("import importlib.util, scalo.config; importlib.util.find_spec('loguru')", False),
+            ("import scalo.otel_tracing", False),
             # The scrubber loads no loguru, so loguru's sink is still the app's own to configure.
-            ("scalo.logger.scrub", True),
+            ("import scalo.logger.scrub", True),
         ],
     )
-    def test_any_scalo_module_that_loads_loguru_turns_diagnose_off(self, tmp_path, module, locals_shown):
+    def test_any_scalo_module_that_logs_turns_diagnose_off(self, tmp_path, imports, locals_shown):
         result = _run(
             tmp_path,
             f"""
-            import {module}
+            {imports}
             from loguru import logger
 
 

@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 from xml.parsers.expat import ExpatError
 
-import grippo
 from dynaconf.loaders.base import SourceMetadata
 from dynaconf.utils.parse_conf import parse_conf_data
 
@@ -226,6 +225,13 @@ def _refuse_secret(key: str, value: Any) -> None:
         raise ValueError(f"managed config key {key} holds a secret, and other users can read managed policy: {hint}")
 
 
+def _holds_userinfo(text: str) -> bool:
+    """Return True when a URL in ``text`` has a user name or password."""
+    import grippo
+
+    return bool(grippo.url_userinfos(text))
+
+
 def _secret_hint(key: str, value: Any) -> str | None:
     """Say where the secret in the leaf at dotted ``key`` belongs instead, or None when it holds none."""
     head, _, leaf = key.lower().rpartition(".")
@@ -234,7 +240,7 @@ def _secret_hint(key: str, value: Any) -> str | None:
         return f"use the key's file-path form, such as {leaf}_file"
     if parent == "headers" or (parent == "auth" and leaf == "key"):
         return "set it in a config file or the environment"
-    if isinstance(value, str) and grippo.url_userinfos(value):
+    if isinstance(value, str) and _holds_userinfo(value):
         return "the URL has a user name or password: set it in a config file or the environment"
     return None
 

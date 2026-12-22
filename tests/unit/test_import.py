@@ -80,7 +80,7 @@ def test_a_logger_name_is_the_logger_modules_object(name, private):
     assert getattr(scalo.logger, name) is getattr(sys.modules["scalo.logger.logger"], private)
 
 
-@pytest.mark.parametrize("package", ["scalo", "scalo.logger"])
+@pytest.mark.parametrize("package", ["scalo", "scalo.config", "scalo.logger"])
 def test_an_unknown_name_is_an_attribute_error(package):
     module = importlib.import_module(package)
 
@@ -89,12 +89,20 @@ def test_an_unknown_name_is_an_attribute_error(package):
     assert not hasattr(module, "no_such_name")
 
 
+@pytest.mark.parametrize("name", ["ConfigReloader", "DirectoryConfigStore", "ReloaderConfig"])
+def test_a_lazy_config_name_imports_as_before(name):
+    config = importlib.import_module("scalo.config")
+
+    assert name in dir(config)
+    assert getattr(config, name).__name__ == name
+
+
 _PROBE = """
 import json
 import sys
 
 {code}
-loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("scalo", "dynaconf", "typer", "loguru"))
+loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("scalo", "dynaconf", "typer", "loguru", "dulwich", "grippo"))
 print(json.dumps({{"loaded": loaded, "logger": type(sys.modules["scalo"].logger.logger).__name__}}))
 """
 
@@ -135,6 +143,14 @@ def test_a_fresh_import_loads_only_what_it_uses(code, loads):
         assert heavy == set()
     else:
         assert any(name.startswith(loads) for name in heavy)
+
+
+def test_reading_a_config_loads_no_git_scrubber_or_logger():
+    # A debug line is what brings loguru in, and this suite may run with debug logging on.
+    quiet = "import os; os.environ.pop('DEBUG', None); os.environ.pop('LOG_LEVEL', None)"
+    loaded = _probe(f"{quiet}; from scalo.config import get_config; get_config(managed=None)")["loaded"]
+
+    assert [name for name in loaded if name in ("dulwich", "grippo", "loguru", "scalo.logger")] == []
 
 
 def test_the_logger_submodule_does_not_shadow_the_logger():
