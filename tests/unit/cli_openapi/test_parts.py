@@ -8,6 +8,7 @@
 
 """Unit behaviour that the end-to-end commands do not reach on their own."""
 
+import datetime
 import json
 import os
 import stat
@@ -238,6 +239,45 @@ class TestErrors:
         report = report_for_response(Response(400, {}, body))
 
         assert report.text() == ("Error (400 bad_request): bad\\u001b[2J\\r\n  n\\u0007: x\\ny\\u2028z")
+
+
+class TestClientGuards:
+    """What the client refuses or cleans before anything is sent."""
+
+    @pytest.mark.parametrize(
+        ("credential", "sent"),
+        [
+            (Credential(account="a", token="FAKETOKEN\n"), {"Authorization": "Bearer FAKETOKEN"}),
+            (Credential(account="a", api_key="  FAKEKEY\r\n"), {"X-API-Key": "FAKEKEY"}),
+            (Credential(account="a", token=" \n"), {}),
+        ],
+        ids=["token-newline", "api-key-padded", "blank"],
+    )
+    def test_a_credential_loses_its_surrounding_white_space(self, credential, sent):
+        assert Client("https://s.test", credential, UrllibTransport()).credentials() == sent
+
+    @pytest.mark.parametrize("value", ["FAKE\nTOKEN", "FAKE\x00TOKEN", "FAKE\x7fTOKEN"])
+    @pytest.mark.parametrize("kind", ["token", "api_key"])
+    def test_a_credential_holding_a_control_character_is_refused_unshown(self, kind, value):
+        client = Client("https://s.test", Credential(account="ops", **{kind: value}), UrllibTransport())
+
+        with pytest.raises(CliConfigError, match="control character") as raised:
+            client.credentials()
+        assert "FAKE" not in f"{raised.value} {raised.value.suggestion}"
+
+    def test_a_date_in_the_input_still_reports_as_json(self):
+        report = report_for(CliUsageError("no", input={"since": datetime.date(2026, 1, 1)}))
+
+        assert report is not None
+        assert json.loads(report.render(as_json=True))["input"] == {"since": "2026-01-01"}
+
+    @pytest.mark.parametrize("url", ["https://s.test/a%20b", "https://s.test/%(x)s", "https://s.test/100%"])
+    def test_a_percent_in_a_profile_url_round_trips(self, tmp_path, url):
+        store = Store(tmp_path)
+
+        store.set_value("url", url)
+
+        assert store.get_value("url") == url
 
 
 class TestStore:

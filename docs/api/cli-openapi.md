@@ -61,7 +61,7 @@ Each option and what it does:
 
 `-v`, `--verbose` -- Each request and its answer's status on stderr. Credentials are never printed
 
-`-q`, `--quiet` -- No warnings, and a value or list of values printed bare, one per line, for piping
+`-q`, `--quiet` -- No warnings, and a value or list of values printed bare, one per line with control characters escaped, for piping
 
 `-d`, `--debug` -- Tracebacks instead of one-line errors
 

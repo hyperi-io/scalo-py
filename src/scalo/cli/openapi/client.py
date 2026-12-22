@@ -20,11 +20,14 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from scalo._openapi import wire_value
+from scalo._text import control_escapes
 
 from .config import Credential
-from .errors import ApiError, CliUsageError
+from .errors import ApiError, CliConfigError, CliUsageError
 from .spec import Operation
 from .transport import Response, Transport
+
+_CONTROL_ESCAPES = control_escapes()
 
 
 def _json_value(value: Any) -> str:
@@ -69,19 +72,33 @@ class Client:
         self._trace = trace
 
     def credentials(self) -> dict[str, str]:
-        """The authentication headers for this client's credential."""
+        """The authentication headers for this client's credential, its surrounding white space stripped.
+
+        Raises:
+            CliConfigError: When the credential holds a control character.
+        """
         credential = self.credential
         if credential is None or credential.value is None:
             return {}
+        value = credential.value.strip()
+        if not value:
+            return {}
+        # http.client names the whole header in its error, so it never sees one it would refuse.
+        if value.translate(_CONTROL_ESCAPES) != value:
+            kind = "API key" if credential.is_api_key else "token"
+            raise CliConfigError(
+                f"the {kind} of account {credential.account!r} holds a control character, so it cannot go in a header",
+                suggestion="set it again as one line",
+            )
         if credential.is_api_key:
-            return {self._api_key_header: credential.value}
-        return {"Authorization": f"Bearer {credential.value}"}
+            return {self._api_key_header: value}
+        return {"Authorization": f"Bearer {value}"}
 
     def url(self, operation: Operation, path: Mapping[str, Any], query: Mapping[str, Any]) -> str:
         """The operation's URL with its path parameters filled in and its query string.
 
         Raises:
-            CliUsageError: When a path parameter has no value.
+            CliUsageError: When a path parameter has no value, or one that is ``.`` or ``..``.
         """
         template = operation.path
         for field in operation.parameters:
@@ -90,6 +107,9 @@ class Client:
             value = path.get(field.name)
             if value is None or value == "":
                 raise CliUsageError(f"{operation.operation_id} needs a value for path parameter {field.name!r}")
+            # A client or server resolves a dot segment, so the call would reach another resource.
+            if str(value) in (".", ".."):
+                raise CliUsageError(f"path parameter {field.name!r} cannot be {str(value)!r}")
             template = template.replace("{" + field.name + "}", quote(str(value), safe=""))
         pairs = {name: wire_value(value) for name, value in query.items() if value is not None}
         suffix = f"?{urlencode(pairs, doseq=True)}" if pairs else ""

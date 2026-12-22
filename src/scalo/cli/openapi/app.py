@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 import typer
 
 from scalo._openapi import wire_value
+from scalo._text import control_escapes
 
 from .client import Client
 from .config import Resolved, Store, config_home, resolve
@@ -47,7 +48,20 @@ _ROOT_VALUE_FLAGS = frozenset({"--output", "-o", "--query", "--endpoint-url", "-
 # Enough pages for any real list, and an end to one whose server never stops handing out tokens.
 DEFAULT_MAX_PAGES = 10_000
 
+_CONTROL_ESCAPES = control_escapes()
+
 _CURRENT: contextvars.ContextVar[Invocation | None] = contextvars.ContextVar("scalo_cli_invocation", default=None)
+
+
+def _takes_next_word(arg: str) -> bool:
+    """Whether a root option word, single or clustered as ``-vo``, takes the next word as its value."""
+    if arg.startswith("--"):
+        return arg in _ROOT_VALUE_FLAGS
+    # In a cluster the first letter that takes a value takes the rest of the word, else the next word.
+    for index, letter in enumerate(arg[1:], start=1):
+        if f"-{letter}" in _ROOT_VALUE_FLAGS:
+            return index == len(arg) - 1
+    return False
 
 
 def _is_tty(stream: Any) -> bool:
@@ -178,7 +192,8 @@ def _bare_lines(data: Any) -> list[str] | None:
     values = data if isinstance(data, list) else [data]
     if any(isinstance(value, dict | list) for value in values):
         return None
-    return ["" if value is None else str(wire_value(value)) for value in values]
+    # As in every output format, a server's text can't send a terminal escape or split its line.
+    return ["" if value is None else str(wire_value(value)).translate(_CONTROL_ESCAPES) for value in values]
 
 
 def invocation(ctx: typer.Context | None = None) -> Invocation:
@@ -430,7 +445,7 @@ class SpecCli:
             if arg == "--":
                 break
             if arg.startswith("-"):
-                skip = not names and arg in _ROOT_VALUE_FLAGS
+                skip = not names and _takes_next_word(arg)
                 continue
             names.append(arg)
             node = node.groups.get(arg) if node is not None else None
@@ -722,7 +737,9 @@ def _confirm(run: Invocation, operation: Operation, request: Mapping[str, Any]) 
         CliUsageError: Off a terminal, or under ``--no-input``, without ``--yes``.
         typer.Abort: When the answer is no.
     """
-    if operation.method != "delete" or run.yes or request["query"].get("dry_run") is True:
+    # Only an operation that declares dry_run is known to honour it.
+    dry_run = any(field.location == "query" and field.name == "dry_run" for field in operation.parameters)
+    if operation.method != "delete" or run.yes or (dry_run and request["query"].get("dry_run") is True):
         return
     names = " ".join(f"{name}={value}" for name, value in request["path"].items())
     target = " ".join([*operation.hierarchy, names]).strip()

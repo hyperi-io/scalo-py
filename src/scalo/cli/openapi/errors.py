@@ -181,7 +181,8 @@ class ErrorReport:
 
     def render(self, as_json: bool) -> str:
         """The report in the chosen form."""
-        return json.dumps(self.as_dict()) if as_json else self.text()
+        # An input document read from YAML can hold a date.
+        return json.dumps(self.as_dict(), default=str) if as_json else self.text()
 
 
 def _phrase(status: int) -> str:

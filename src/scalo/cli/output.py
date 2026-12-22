@@ -44,6 +44,7 @@ __all__ = [
 try:
     from rich.console import Console
     from rich.json import JSON
+    from rich.markup import escape
     from rich.table import Table
 
     HAS_RICH = True
@@ -68,7 +69,7 @@ def print_success(message: str, **kwargs):
         # Output: ✓ File saved successfully! (in green)
     """
     if HAS_RICH and console:
-        console.print(f"[green]✓[/green] {message}", **kwargs)
+        console.print(f"[green]✓[/green] {escape(str(message))}", **kwargs)
     else:
         print(f"✓ {message}", **kwargs)
 
@@ -85,7 +86,7 @@ def print_error(message: str, **kwargs):
         # Output: ✗ File not found! (in red)
     """
     if HAS_RICH and stderr_console:
-        stderr_console.print(f"[red]✗[/red] {message}", **kwargs)
+        stderr_console.print(f"[red]✗[/red] {escape(str(message))}", **kwargs)
     else:
         print(f"✗ {message}", **kwargs, file=sys.stderr)
 
@@ -102,7 +103,7 @@ def print_warning(message: str, **kwargs):
         # Output: ⚠ This operation may take a while (in yellow)
     """
     if HAS_RICH and console:
-        console.print(f"[yellow]⚠[/yellow] {message}", **kwargs)
+        console.print(f"[yellow]⚠[/yellow] {escape(str(message))}", **kwargs)
     else:
         print(f"⚠ {message}", **kwargs)
 
@@ -119,7 +120,7 @@ def print_info(message: str, **kwargs):
         # Output: ℹ Processing 100 records (in blue)
     """
     if HAS_RICH and console:
-        console.print(f"[blue]ℹ[/blue] {message}", **kwargs)
+        console.print(f"[blue]ℹ[/blue] {escape(str(message))}", **kwargs)
     else:
         print(f"ℹ {message}", **kwargs)
 
@@ -155,28 +156,28 @@ def print_table(
         return
 
     if HAS_RICH and console:
-        table = Table(title=title, **kwargs)
+        table = Table(title=None if title is None else escape(title), **kwargs)
 
         # Auto-detect columns from first row
         if isinstance(data[0], dict):
             # List of dicts - keys are headers
             headers = list(data[0].keys())
             for header in headers:
-                table.add_column(header.replace("_", " ").title(), style="cyan")
+                table.add_column(escape(header.replace("_", " ").title()), style="cyan")
 
             for row in data:
                 # The first row's type sets the layout, so every row here is a dict.
-                table.add_row(*[str(row.get(h, "")) for h in headers])  # ty: ignore[missing-union-attribute]
+                table.add_row(*[escape(str(row.get(h, ""))) for h in headers])  # ty: ignore[missing-union-attribute]
         else:
             # List of lists - use provided headers or generic
             if not headers:
                 headers = [f"Column {i + 1}" for i in range(len(data[0]))]
 
             for header in headers:
-                table.add_column(header, style="cyan")
+                table.add_column(escape(str(header)), style="cyan")
 
             for row in data:
-                table.add_row(*[str(v) for v in row])
+                table.add_row(*[escape(str(v)) for v in row])
 
         console.print(table)
     else:
@@ -242,10 +243,10 @@ def print_dict(data: dict, title: str | None = None, **kwargs):
     """
     if HAS_RICH and console:
         if title:
-            console.print(f"\n[bold]{title}[/bold]")
+            console.print(f"\n[bold]{escape(title)}[/bold]")
 
         for key, value in data.items():
-            console.print(f"  [cyan]{key}[/cyan]: {value}", **kwargs)
+            console.print(f"  [cyan]{escape(str(key))}[/cyan]: {escape(str(value))}", **kwargs)
     else:
         if title:
             print(f"\n{title}")
