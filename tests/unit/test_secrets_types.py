@@ -348,7 +348,7 @@ class TestSecretFilter:
 @pytest.mark.parametrize(
     ("config_type", "fields"),
     [
-        (OpenBaoConfig, {"token": "t-1", "role_id": "r-1", "secret_id": "s-1"}),
+        (OpenBaoConfig, {"token": "t-1", "role_id": "r-1", "secret_id": "s-1", "namespace": "n-1"}),
         (AWSConfig, {"access_key_id": "made-up-id", "secret_access_key": "made-up-key"}),
         (AzureConfig, {"tenant_id": "made-up-tenant", "client_id": "made-up-client", "client_secret": "made-up-pw"}),
     ],
