@@ -21,6 +21,7 @@ import importlib
 import io
 import json
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 
@@ -662,3 +663,37 @@ def test_every_sink_gets_the_lines_the_throttle_lets_through(isolated_logger):
     for _ in range(5):
         logger.warning("disk full")
     assert [sink.getvalue().splitlines() for sink in sinks] == [["disk full"] * 2] * 2
+
+
+class _SlowCounts(dict):
+    """Suppression counts whose read takes long enough for a second thread to read the same count."""
+
+    def get(self, key, default=None):
+        value = super().get(key, default)
+        threading.Event().wait(0.05)
+        return value
+
+
+def test_two_threads_reporting_one_suppressed_message_do_not_raise(clock):
+    limit = RateLimitFilter(period_sec=30)
+    limit(_make_record("boom"))
+    assert limit(_make_record("boom")) is False
+    clock(31)
+    limit._skip_counts = _SlowCounts(limit._skip_counts)
+    allowed: list[bool] = []
+    errors: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            allowed.append(limit(_make_record("boom")))
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert errors == []
+    assert sorted(allowed) == [False, True]

@@ -10,10 +10,9 @@
 
 import grippo
 import pytest
-from common.grippo_panics import PanicError, PanicsOnBuild, RulesPanicOnScrub, clear_credential_caches
+from common.grippo_panics import PanicError, PanicsOnBuild, clear_credential_caches
 
 from scalo.logger.filters import credential_scrubber
-from scalo.logger.logger import span
 from scalo.logger.scrub import ScrubConfig, SecretsConfig
 from scalo.logger.scrub.chain import LayeredScrubber
 from scalo.rules import RuleSet, _compiler
@@ -41,12 +40,6 @@ def _scrub_value(scrubber: LayeredScrubber) -> object:
     return scrubber.scrub_value({"a": "b"}, max_depth=4, max_strings=8)
 
 
-def _open_span() -> None:
-    pytest.importorskip("opentelemetry")
-    with span("batch", rows=1):
-        pass
-
-
 @pytest.mark.parametrize(
     ("name", "stand_in", "call"),
     [
@@ -63,7 +56,6 @@ def _open_span() -> None:
         pytest.param(
             "ScrubRules", PanicsOnBuild, lambda: credential_scrubber(frozenset({"pin"})), id="credential-scrubber-build"
         ),
-        pytest.param("ScrubRules", RulesPanicOnScrub, _open_span, id="otel-span-scrub"),
     ],
 )
 def test_a_grippo_panic_outside_a_logged_scrub_reaches_the_caller(monkeypatch, name, stand_in, call):

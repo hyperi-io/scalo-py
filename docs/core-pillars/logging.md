@@ -75,7 +75,7 @@ Each JSON key and what it holds:
 - `service`, `version` -- `setup(service_name=, service_version=)`, absent when unset. `ServiceApp` sets both
 - `pod_name`, `namespace`, `node_name` -- `POD_NAME` (`HOSTNAME` in a container), `POD_NAMESPACE` (the service account's namespace file), `NODE_NAME`, each absent when unset
 
-`scalo.logger.span(name, **fields)` is scalo-py's tracing span. Every line logged inside the block has its fields, scrubbed as record fields are. With the `metrics` or `opentelemetry` extra installed it also opens an OpenTelemetry span of the same name with the fields as attributes, credential names masked:
+`scalo.logger.span(name, **fields)` is scalo-py's tracing span. Every line logged inside the block has its fields, scrubbed as record fields are. With the `metrics` or `opentelemetry` extra installed it also opens an OpenTelemetry span of the same name with the fields as attributes, scrubbed the same way:
 
 ```python
 from scalo.logger import logger, span

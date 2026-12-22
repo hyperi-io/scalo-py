@@ -123,7 +123,9 @@ class SensitiveDataFilter(logging.Filter):
     record fields: the value under a credential name becomes
     ``[CREDENTIAL_FIELD_REDACTED]``, and so do URL passwords, bearer tokens,
     signed URL parameters and a header value an HTTP client refused. Any other
-    argument is left as it is.
+    argument is left as it is. A record with arguments is also checked as the
+    line it formats to. It keeps its ``msg`` and masked ``args`` unless that
+    line needs masking, and then ``msg`` is the masked line and ``args`` is empty.
 
     Fields added with :meth:`add_sensitive_fields` count for every masking path
     in the process, the logger's scrub included.
@@ -171,7 +173,7 @@ class SensitiveDataFilter(logging.Filter):
         return value
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Mask the record's message and arguments in place.
+        """Mask the record's arguments, then whatever of the line they format to still needs it.
 
         Args:
             record: The log record to filter.
@@ -182,12 +184,20 @@ class SensitiveDataFilter(logging.Filter):
             fails the caller's log call.
         """
         try:
-            msg = self._mask(record.msg)
             args = record.args
             if isinstance(args, dict):
                 args = self._mask(args)
             elif isinstance(args, (tuple, list)):
                 args = tuple(self._mask(arg) for arg in args)
+            if args:
+                # Masking the template alone can eat a `%s`, and logging then prints the raw arguments.
+                msg = record.msg if isinstance(record.msg, str) else self._mask(record.msg)
+                line = str(msg) % args
+                masked = self._mask(line)
+                if masked != line:
+                    msg, args = masked, ()
+            else:
+                msg = self._mask(record.msg)
         except Exception as exc:
             record.msg = f"<message not logged: {type(exc).__name__} while scrubbing it>"
             record.args = ()
@@ -442,6 +452,7 @@ class RateLimitFilter:
         # Ordered by when each message was last let through, oldest first.
         self._last_seen: dict[tuple, float] = {}
         self._skip_counts: dict[tuple, int] = {}
+        self._lock = threading.Lock()
 
     def _normalise_message(self, message: str) -> str:
         """Return ``message`` normalised when ``normalise_numbers`` is set, else as it is."""
@@ -460,38 +471,40 @@ class RateLimitFilter:
         message = record["message"]
         normalised = self._normalise_message(message)
 
-        key = (
-            record.get("name", ""),
-            record["level"].no,
-            normalised,
-        )
+        with self._lock:
+            key = (
+                record.get("name", ""),
+                record["level"].no,
+                normalised,
+            )
 
-        now = time.time()
-        last_time = self._last_seen.get(key, 0.0)
+            now = time.time()
+            last_time = self._last_seen.get(key, 0.0)
 
-        # Check if within rate limit period
-        if last_time > 0 and (now - last_time) < self.period_sec:
-            self._skip_counts[key] = self._skip_counts.get(key, 0) + 1
-            return False  # Suppress this message
+            # Check if within rate limit period
+            if last_time > 0 and (now - last_time) < self.period_sec:
+                self._skip_counts[key] = self._skip_counts.get(key, 0) + 1
+                return False  # Suppress this message
 
-        # Message allowed - check if we need to add suppression summary
-        skip_count = self._skip_counts.get(key, 0)
-        if skip_count > 0 and self.summary_enabled:
-            record["message"] = f"{message} (suppressed {skip_count} similar)"
-            del self._skip_counts[key]
+            # Message allowed - check if we need to add suppression summary
+            skip_count = self._skip_counts.get(key, 0)
+            if skip_count > 0 and self.summary_enabled:
+                record["message"] = f"{message} (suppressed {skip_count} similar)"
+                del self._skip_counts[key]
 
-        self._last_seen.pop(key, None)
-        self._last_seen[key] = now
-        if len(self._last_seen) > self._max_keys:
-            oldest = next(iter(self._last_seen))
-            del self._last_seen[oldest]
-            self._skip_counts.pop(oldest, None)
-        return True
+            self._last_seen.pop(key, None)
+            self._last_seen[key] = now
+            if len(self._last_seen) > self._max_keys:
+                oldest = next(iter(self._last_seen))
+                del self._last_seen[oldest]
+                self._skip_counts.pop(oldest, None)
+            return True
 
     def reset(self) -> None:
         """Reset all rate limit state (useful for testing)."""
-        self._last_seen.clear()
-        self._skip_counts.clear()
+        with self._lock:
+            self._last_seen.clear()
+            self._skip_counts.clear()
 
     def get_suppressed_count(self, name: str = "", level: int = 0, message: str = "") -> int:
         """Get current suppressed count for a specific message.
