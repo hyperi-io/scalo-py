@@ -12,6 +12,7 @@ import asyncio
 import threading
 import time
 
+import anyio
 import pytest
 
 from scalo.concurrency import (
@@ -193,6 +194,27 @@ class TestRunBlockingNativeCancel:
             await first
 
 
+class TestCancelScope:
+    async def test_waiting_out_the_thread_does_not_spin(self):
+        cpu = time.process_time()
+        with anyio.move_on_after(0.05) as scope:
+            await run_blocking(time.sleep, 0.8)
+        assert scope.cancelled_caught
+        assert time.process_time() - cpu < 0.3
+
+    async def test_a_cancelled_scope_still_waits_for_the_thread(self):
+        ended = threading.Event()
+
+        def work() -> None:
+            time.sleep(0.2)
+            ended.set()
+
+        with anyio.move_on_after(0.02) as scope:
+            await run_blocking(work)
+        assert scope.cancelled_caught
+        assert ended.is_set()
+
+
 # ---------------------------------------------------------------------------
 # make_async
 # ---------------------------------------------------------------------------
@@ -251,6 +273,30 @@ class TestMakeAsync:
         # ty types a Callable class attribute as unbound, but the async def wrapper binds `self` at runtime.
         result = await p.get_async("x")  # ty: ignore[missing-argument, invalid-argument-type]
         assert result == "got x"
+
+    async def test_a_native_cancel_waits_for_the_thread(self):
+        started, release, ended = (threading.Event() for _ in range(3))
+
+        def work() -> None:
+            started.set()
+            release.wait(5)
+            ended.set()
+
+        task = asyncio.create_task(make_async(work)())
+        await _until(started)
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=0.2)
+        assert not done
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=5)
+        assert ended.is_set()
+
+    async def test_the_wrapped_functions_own_keywords_reach_it(self):
+        def call(limiter: str, abandon_on_cancel: int = 0) -> tuple[str, int]:
+            return limiter, abandon_on_cancel
+
+        assert await make_async(call)(limiter="x", abandon_on_cancel=2) == ("x", 2)
 
 
 # ---------------------------------------------------------------------------
@@ -392,3 +438,32 @@ class TestGatherWithTimeouts:
     async def test_empty_tasks(self):
         results = await gather_with_timeouts({}, per_task_timeout=1.0)
         assert results == {}
+
+    async def test_a_task_ending_cancelled_does_not_sink_the_others(self):
+        async def awaits_a_cancelled_future() -> str:
+            future = asyncio.get_running_loop().create_future()
+            future.cancel()
+            return await future
+
+        async def ok() -> str:
+            await asyncio.sleep(0.05)
+            return "ok"
+
+        results = await gather_with_timeouts({"gone": awaits_a_cancelled_future, "ok": ok}, per_task_timeout=1.0)
+
+        assert results["ok"] == "ok"
+        assert isinstance(results["gone"], RuntimeError)
+        assert isinstance(results["gone"].__cause__, asyncio.CancelledError)
+
+    async def test_a_cancel_of_the_whole_call_still_raises(self):
+        started = asyncio.Event()
+
+        async def slow() -> None:
+            started.set()
+            await asyncio.sleep(5)
+
+        task = asyncio.create_task(gather_with_timeouts({"slow": slow}, per_task_timeout=10))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
