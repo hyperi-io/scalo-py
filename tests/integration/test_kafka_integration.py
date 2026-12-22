@@ -14,9 +14,14 @@ refuses topic auto-create and other tests use it at the same time. The round
 trip runs in core, and the rest run in full.
 """
 
+import asyncio
+import itertools
 import time
 import uuid
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from functools import partial
 
 import pytest
 from faker import Faker
@@ -33,41 +38,150 @@ def _produce(kafka_config: dict, topic: str, events: list[dict]) -> None:
         assert producer.flush(timeout=10.0) == 0
 
 
+def _recent_ms() -> int:
+    """Return a record timestamp a minute old, well inside the broker's retention."""
+    return int(time.time() * 1000) - 60_000
+
+
+def _produce_at(kafka_config: dict, topic: str, records: list[tuple[int, int | None]]) -> None:
+    """Produce one record per (partition, timestamp in ms), stamped now where the timestamp is None."""
+    from confluent_kafka import Producer
+
+    producer = Producer(dict(kafka_config))
+    for n, (partition, timestamp) in enumerate(records):
+        producer.produce(topic, value=str(n).encode(), partition=partition, timestamp=timestamp or 0)
+    assert producer.flush(10) == 0
+
+
+def _commit(kafka_config: dict, group: str, topic: str, offsets: dict[int, int]) -> None:
+    from confluent_kafka import Consumer, TopicPartition
+
+    consumer = Consumer({**kafka_config, "group.id": group})
+    try:
+        consumer.commit(offsets=[TopicPartition(topic, p, o) for p, o in offsets.items()], asynchronous=False)
+    finally:
+        consumer.close()
+
+
+def _delete_before(kafka_config: dict, topic: str, partition: int, offset: int) -> None:
+    """Move the partition's low watermark up to ``offset``."""
+    from confluent_kafka import TopicPartition
+    from confluent_kafka.admin import AdminClient
+
+    # The client has to outlive its futures, or they never resolve.
+    admin = AdminClient(dict(kafka_config))
+    for future in admin.delete_records([TopicPartition(topic, partition, offset)]).values():
+        future.result(timeout=30)
+
+
+def _until(done: Callable[[], bool], seconds: float = 30.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline, "the broker never got there"
+        time.sleep(0.05)
+
+
+def _next(consumer):
+    """Poll until a message arrives."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        message = consumer.poll(timeout=1.0)
+        if message is not None:
+            return message
+    raise AssertionError("no message within 30s")
+
+
+def _read(consumer, count: int) -> list:
+    """Consume exactly ``count`` messages."""
+    messages: list = []
+    deadline = time.monotonic() + 30
+    while len(messages) < count and time.monotonic() < deadline:
+        messages += consumer.consume(num_messages=count - len(messages), timeout=1.0)
+    assert len(messages) == count
+    return messages
+
+
+def _iterate(consumer, count: int) -> list:
+    """Take ``count`` messages by iteration, which blocks for ever when none arrive."""
+    pool = ThreadPoolExecutor(max_workers=1)
+    taken = pool.submit(list, itertools.islice(consumer, count))
+    pool.shutdown(wait=False)
+    return taken.result(timeout=30)
+
+
+_READERS = ["KafkaClient", "ReadOnlyKafkaClient"]
+
+
 @pytest.mark.full
 class TestKafkaClientIntegration:
-    """KafkaClient's read calls against a topic this test made and filled."""
+    """The read calls of both admin clients against topics this test made and filled."""
 
-    def test_reads_of_a_filled_topic(self, kafka_config, kafka_topics, kafka_group):
-        from scalo.kafka.client import KafkaClient
+    @pytest.mark.parametrize("client_class", _READERS)
+    def test_reads_of_a_filled_topic(self, client_class, kafka_config, kafka_topics, kafka_group):
+        import scalo.kafka
 
         topic = kafka_topics("client-reads", partitions=3)
-        _produce(kafka_config, topic, [{"n": n} for n in range(6)])
+        _produce_at(kafka_config, topic, [(0, None)] * 3 + [(1, None)] * 2 + [(2, None)])
+        group = kafka_group("lag-part")
+        _commit(kafka_config, group, topic, {0: 1, 1: 2})
 
-        with KafkaClient(kafka_config) as client:
+        with getattr(scalo.kafka, client_class)(kafka_config) as client:
+            assert client.get_consumer_lag(group, topic) == {0: 2, 1: 0, 2: 1}
+            # A group that never committed lags by the whole partition.
+            assert client.get_consumer_lag(kafka_group("lag-none"), topic) == {0: 3, 1: 2, 2: 1}
+
             listed = {t.name: t for t in client.list_topics()}
             assert listed[topic].partition_count == 3
-            # Other tests drop their topics on the shared broker between calls.
-            assert topic in {t.name for t in client.list_topics(include_internal=True)}
+            # Reading a group's offsets above made the broker create __consumer_offsets.
+            assert "__consumer_offsets" not in listed
             assert not any(t.is_internal for t in listed.values())
+            everything = {t.name: t.is_internal for t in client.list_topics(include_internal=True)}
+            assert (everything[topic], everything["__consumer_offsets"]) == (False, True)
+
+            assert client.get_watermark_offsets(topic) == {0: (0, 3), 1: (0, 2), 2: (0, 1)}
+            _delete_before(kafka_config, topic, 0, 2)
+            assert client.get_watermark_offsets(topic) == {0: (2, 3), 1: (0, 2), 2: (0, 1)}
+            assert client.get_topic_message_count(topic) == 4
 
             metadata = client.describe_topic(topic)
-            assert metadata.name == topic
-            assert sorted(p.partition for p in metadata.partitions) == [0, 1, 2]
+            assert (metadata.name, metadata.partition_count, metadata.total_messages) == (topic, 3, 4)
+            partitions = sorted(metadata.partitions, key=lambda p: p.partition)
+            assert [(p.partition, p.low_watermark, p.high_watermark) for p in partitions] == [
+                (0, 2, 3),
+                (1, 0, 2),
+                (2, 0, 1),
+            ]
+            assert all(p.leader in p.isrs and p.isrs == p.replicas for p in partitions)
 
-            watermarks = client.get_watermark_offsets(topic)
-            assert sorted(watermarks) == [0, 1, 2]
-            assert client.get_topic_message_count(topic) == 6
+    def test_offsets_for_times_by_partition(self, kafka_config, kafka_topics):
+        from scalo.kafka import KafkaClient
 
-            # A group that never committed lags by the whole topic.
-            lag = client.get_consumer_lag(kafka_group("lag"), topic)
-            assert sum(lag.values()) == 6
+        topic = kafka_topics("offsets-for-times", partitions=2)
+        base = _recent_ms()
+        _produce_at(kafka_config, topic, [(p, base + n * 1000) for p in (0, 1) for n in range(3 + p)])
 
-    def test_a_missing_topic_is_named(self, kafka_config, shared_kafka):
-        from scalo.kafka.client import KafkaClient, TopicNotFoundError
+        with KafkaClient(kafka_config) as client:
+            assert client.get_offsets_for_times(topic, {0: base + 1000}) == {0: 1}
+            assert client.get_offsets_for_times(topic, {0: base + 2000, 1: base + 3000}) == {0: 2, 1: 3}
+            # No record that late.
+            assert client.get_offsets_for_times(topic, {0: base + 3000}) == {0: -1}
+
+    @pytest.mark.parametrize("client_class", _READERS)
+    def test_a_missing_topic_is_named(self, client_class, kafka_config, shared_kafka, kafka_group):
+        import scalo.kafka
 
         missing = shared_kafka.topic_name("absent")
-        with KafkaClient(kafka_config) as client, pytest.raises(TopicNotFoundError):
-            client.describe_topic(missing)
+        with getattr(scalo.kafka, client_class)(kafka_config) as client:
+            reads = (
+                client.describe_topic,
+                client.get_watermark_offsets,
+                client.get_topic_message_count,
+                partial(client.get_consumer_lag, kafka_group("absent")),
+            )
+            for read in reads:
+                with pytest.raises(scalo.kafka.TopicNotFoundError) as raised:
+                    read(missing)
+                assert raised.value.topic == missing
 
 
 @pytest.mark.full
@@ -561,6 +675,361 @@ class TestKafkaProducerConsumerIntegration:
         assert consumed == num_messages
 
 
+# value, key, headers, partition, then the value, key and headers the broker then holds.
+_SENDS = [
+    (
+        "hello world",
+        "my-key",
+        {"trace-id": "abc123", "source": "test"},
+        2,
+        b"hello world",
+        b"my-key",
+        [("trace-id", b"abc123"), ("source", b"test")],
+    ),
+    (b"raw bytes", b"bytes-key", None, 1, b"raw bytes", b"bytes-key", None),
+    ({"name": "test", "count": 42}, None, None, 0, b'{"name": "test", "count": 42}', None, None),
+    ([1, 2], None, None, 1, b"[1, 2]", None, None),
+]
+
+
+@pytest.mark.full
+class TestKafkaSendIntegration:
+    """What the producers put on the broker, and when their callbacks and retries run."""
+
+    @pytest.mark.parametrize("producer_class", ["KafkaProducer", "AsyncKafkaProducer"])
+    async def test_what_was_sent_is_what_the_broker_holds(
+        self, producer_class, kafka_config, kafka_topics, kafka_group
+    ):
+        from scalo.kafka import AsyncKafkaProducer, KafkaClient, KafkaConsumer, KafkaProducer
+
+        topic = kafka_topics("sends", partitions=3)
+        # Inside this linger nothing leaves before the flush on the way out of the block.
+        config = {**kafka_config, "linger.ms": 60000}
+        if producer_class == "KafkaProducer":
+            with KafkaProducer(config) as producer:
+                for value, key, headers, partition, *_ in _SENDS:
+                    producer.send(topic, value, key=key, partition=partition, headers=headers)
+        else:
+            async with AsyncKafkaProducer(config) as producer:
+                for value, key, headers, partition, *_ in _SENDS:
+                    await producer.send(topic, value, key=key, partition=partition, headers=headers)
+
+        with KafkaClient(kafka_config) as client:
+            assert client.get_topic_message_count(topic) == len(_SENDS)
+        with KafkaConsumer(kafka_config, kafka_group("sends")) as consumer:
+            consumer.assign(topic, [0, 1, 2])
+            read = _read(consumer, len(_SENDS))
+
+        assert {m.value: (m.partition, m.key, m.headers) for m in read} == {
+            value: (partition, key, headers) for _, _, _, partition, value, key, headers in _SENDS
+        }
+        assert sorted((m.partition, m.offset) for m in read) == [(0, 0), (1, 0), (1, 1), (2, 0)]
+        assert all(m.topic == topic and m.timestamp > 0 for m in read)
+
+    def test_send_and_poll_serve_delivery_reports(self, kafka_config, kafka_topics):
+        from scalo.kafka import KafkaProducer
+
+        topic = kafka_topics("callbacks", partitions=1)
+        reports: list = []
+
+        def report(err, msg) -> None:
+            reports.append((err, msg.value()))
+
+        # The linger holds a record back past the poll inside its own send().
+        with KafkaProducer({**kafka_config, "linger.ms": 200}) as producer:
+            producer.send(topic, "polled", on_delivery=report)
+            assert reports == []
+            served = 0
+            deadline = time.monotonic() + 30
+            while not reports and time.monotonic() < deadline:
+                served += producer.poll(0.1)
+            assert reports == [(None, b"polled")]
+            assert served >= 1
+
+            producer.send(topic, "sent", on_delivery=report)
+            deadline = time.monotonic() + 30
+            while len(reports) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+                producer.send(topic, "next")
+            assert reports[1:] == [(None, b"sent")]
+
+    async def test_send_and_wait_reports_where_the_record_landed(self, kafka_config, kafka_topics):
+        from scalo.kafka.async_producer import AsyncKafkaProducer, DeliveryReport
+
+        topic = kafka_topics("delivery", partitions=3)
+        async with AsyncKafkaProducer(kafka_config) as producer:
+            first = await producer.send_and_wait(topic, {"event": "hi"}, partition=2, timeout=30)
+            second = await producer.send_and_wait(topic, "again", partition=2, timeout=30)
+
+        assert first == DeliveryReport(topic=topic, partition=2, offset=0, error=None)
+        assert second == DeliveryReport(topic=topic, partition=2, offset=1, error=None)
+
+    async def test_send_and_wait_raises_what_the_broker_refused(self, kafka_config, shared_kafka):
+        from scalo.kafka import AsyncKafkaProducer, KafkaAdmin
+
+        topic = shared_kafka.topic_name("refused")
+        with KafkaAdmin(kafka_config) as admin:
+            admin.create_topic(topic, partitions=1, replication_factor=1, config={"max.message.bytes": "200"})
+            try:
+                _until(lambda: topic in admin.list_topic_names())
+                async with AsyncKafkaProducer({**kafka_config, "compression.type": "none"}) as producer:
+                    with pytest.raises(RuntimeError, match="Kafka delivery failed.*Message size too large"):
+                        await producer.send_and_wait(topic, b"x" * 2000, timeout=30)
+            finally:
+                admin.delete_topic(topic)
+
+    async def test_a_full_queue_is_drained_and_the_send_retried(self, kafka_config, kafka_topics, kafka_group):
+        from scalo.kafka import AsyncKafkaProducer, KafkaClient, KafkaConsumer
+
+        topic = kafka_topics("queue-full", partitions=1)
+        # A queue of one, and a linger that holds the record past the poll inside its own send().
+        config = {**kafka_config, "queue.buffering.max.messages": 1, "linger.ms": 100}
+        async with AsyncKafkaProducer(config) as producer:
+            with KafkaClient(kafka_config) as client:
+                await producer.send(topic, "queued")
+                # The broker holds it, and the queue counts it until a poll serves its delivery report.
+                _until(lambda: client.get_topic_message_count(topic) == 1)
+            # Not yet served, so the queue is still full. The length counts the record and its waiting report.
+            assert len(producer._producer) > 0
+            await producer.send(topic, "retried")
+
+        with KafkaConsumer(kafka_config, kafka_group("queue-full")) as consumer:
+            consumer.assign(topic, [0])
+            assert [m.value for m in _read(consumer, 2)] == [b"queued", b"retried"]
+
+
+@pytest.mark.full
+class TestKafkaConsumerIntegration:
+    """Each way the consumers read, move and commit, on records the broker holds."""
+
+    def test_assign_position_and_seek(self, kafka_config, kafka_topics, kafka_group):
+        from scalo.kafka import KafkaConsumer
+
+        topic = kafka_topics("seek", partitions=2)
+        _produce_at(kafka_config, topic, [(0, None)] * 6)
+
+        with KafkaConsumer(kafka_config, kafka_group("seek")) as consumer:
+            consumer.assign(topic, [0, 1])
+            assert sorted(consumer.assignment()) == [(topic, 0), (topic, 1)]
+            assert [m.offset for m in _iterate(consumer, 2)] == [0, 1]
+            assert consumer.position(topic, 0) == 2
+
+            consumer.seek(topic, 0, 4)
+            assert _next(consumer).offset == 4
+
+            _delete_before(kafka_config, topic, 0, 1)
+            consumer.seek_to_beginning(topic, 0)
+            assert _next(consumer).offset == 1
+
+            consumer.seek_to_end(topic, 0)
+            assert consumer.poll(timeout=1.0) is None
+            _produce_at(kafka_config, topic, [(0, None)])
+            assert _next(consumer).offset == 6
+
+    def test_subscribe_to_one_topic_or_several_and_unsubscribe(self, kafka_config, kafka_topics, kafka_group):
+        from scalo.kafka import KafkaConsumer
+
+        topics = [kafka_topics(label, partitions=1) for label in ("sub-one", "sub-two", "sub-three")]
+        for topic in topics:
+            _produce(kafka_config, topic, [{"topic": topic}])
+
+        with KafkaConsumer(kafka_config, kafka_group("sub-single")) as consumer:
+            consumer.subscribe(topics[0])
+            assert _next(consumer).topic == topics[0]
+            assert consumer.assignment() == [(topics[0], 0)]
+            consumer.unsubscribe()
+            _until(lambda: consumer.poll(timeout=0.2) is None and consumer.assignment() == [])
+
+        with KafkaConsumer(kafka_config, kafka_group("sub-list")) as consumer:
+            consumer.subscribe(topics)
+            assert sorted(m.topic for m in _read(consumer, 3)) == sorted(topics)
+
+    def test_commit_now_or_in_the_background(self, kafka_config, kafka_topics, kafka_group):
+        from confluent_kafka import KafkaError, KafkaException
+
+        from scalo.kafka import KafkaConsumer
+
+        topic = kafka_topics("commit", partitions=1)
+        _produce_at(kafka_config, topic, [(0, None)] * 4)
+
+        with KafkaConsumer(kafka_config, kafka_group("commit")) as consumer:
+            consumer.assign(topic, [0])
+            # A synchronous commit waits for the outcome, so it raises that there is nothing to commit.
+            with pytest.raises(KafkaException) as raised:
+                consumer.commit()
+            assert raised.value.args[0].code() == KafkaError._NO_OFFSET
+
+            _read(consumer, 2)
+            consumer.commit()
+            assert consumer.committed(topic, [0]) == {0: 2}
+
+            _read(consumer, 2)
+            consumer.commit(asynchronous=True)
+            _until(lambda: consumer.committed(topic, [0]) == {0: 4})
+
+    def test_a_timeout_and_the_end_of_a_partition_both_read_as_none(self, kafka_config, kafka_topics, kafka_group):
+        from scalo.kafka import KafkaConsumer
+
+        topic = kafka_topics("eof", partitions=1)
+        _produce_at(kafka_config, topic, [(0, None)])
+
+        with KafkaConsumer({**kafka_config, "enable.partition.eof": True}, kafka_group("eof")) as consumer:
+            consumer.assign(topic, [0])
+            assert _next(consumer).offset == 0
+            started = time.monotonic()
+            assert consumer.poll(timeout=20) is None
+            # The end of the partition arrives as an event, long before the timeout.
+            assert time.monotonic() - started < 10
+            assert consumer.poll(timeout=0.5) is None
+
+    @pytest.mark.parametrize("consumer_class", ["KafkaConsumer", "AsyncKafkaConsumer"])
+    async def test_a_missing_topic_fails_the_poll(self, consumer_class, kafka_config, shared_kafka, kafka_group):
+        from confluent_kafka import KafkaError
+
+        import scalo.kafka
+
+        consumer = getattr(scalo.kafka, consumer_class)(kafka_config, kafka_group("absent"))
+        consumer.subscribe(shared_kafka.topic_name("never-made"))
+        try:
+            with pytest.raises(scalo.kafka.KafkaConsumerError, match="Unknown topic") as raised:
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    polled = consumer.poll(timeout=1.0)
+                    if consumer_class == "AsyncKafkaConsumer":
+                        await polled
+            assert raised.value.error_code == KafkaError.UNKNOWN_TOPIC_OR_PART
+        finally:
+            closed = consumer.close()
+            if consumer_class == "AsyncKafkaConsumer":
+                await closed
+
+    async def test_the_async_consumer_polls_iterates_and_commits(self, kafka_config, kafka_topics, kafka_group):
+        from scalo.kafka import AsyncKafkaConsumer, KafkaAdmin
+
+        topic = kafka_topics("async-consume", partitions=1)
+        _produce_at(kafka_config, topic, [(0, None)] * 3)
+        group = kafka_group("async-consume")
+
+        values: list[bytes | None] = []
+        async with AsyncKafkaConsumer(kafka_config, group) as consumer:
+            consumer.subscribe(topic)
+            async with asyncio.timeout(30):
+                while not values:
+                    message = await consumer.poll(timeout=1.0)
+                    if message is not None:
+                        values.append(message.value)
+                async for message in consumer:
+                    values.append(message.value)
+                    if len(values) == 3:
+                        break
+            await consumer.commit()
+
+        assert values == [b"0", b"1", b"2"]
+        with KafkaAdmin(kafka_config) as admin:
+            assert admin.group_offsets(group, topic, [0]) == {0: 3}
+
+    def test_time_bounded_consume(self, kafka_config, kafka_topics, kafka_group):
+        from scalo.kafka import KafkaConsumer, time_bounded_consume
+
+        topic = kafka_topics("bounded", partitions=1)
+        base = _recent_ms()
+        _produce_at(kafka_config, topic, [(0, base + n * 1000) for n in range(5)])
+
+        # start and end relative to the first record, limit, the offsets returned
+        cases = [
+            (0, 4000, 3, [0, 1, 2]),
+            (0, 2500, None, [0, 1, 2]),
+            (2000, 4000, None, [2, 3, 4]),
+            (-5000, -1000, None, []),
+            (5000, 9000, None, []),
+        ]
+        for start, end, limit, expected in cases:
+            with KafkaConsumer(kafka_config, kafka_group("bounded")) as consumer:
+                consumer.assign(topic, [0])
+                found = time_bounded_consume(consumer, base + start, base + end, limit=limit, timeout=1.5)
+            assert [m.offset for m in found] == expected, (start, end, limit)
+
+
+@pytest.mark.full
+class TestKafkaHealthIntegration:
+    """KafkaConsumerHealth on the statistics librdkafka reports for a real group."""
+
+    def test_the_issues_of_a_real_group(self, kafka_config, kafka_topics, kafka_group):
+        from scalo.kafka import (
+            HealthIssue,
+            KafkaConsumer,
+            KafkaConsumerHealth,
+            KafkaMetricsCollector,
+            create_stats_callback,
+        )
+
+        topic = kafka_topics("health", partitions=2)
+        group = kafka_group("health")
+        _produce_at(kafka_config, topic, [(0, None)] * 3 + [(1, None)] * 3)
+        _commit(kafka_config, group, topic, {0: 0, 1: 3})
+
+        consumers: list[KafkaConsumer] = []
+        collectors: list[KafkaMetricsCollector] = []
+
+        def join() -> None:
+            collectors.append(KafkaMetricsCollector())
+            stats = {"statistics.interval.ms": 100, "stats_cb": create_stats_callback(collectors[-1])}
+            consumers.append(KafkaConsumer({**kafka_config, **stats}, group))
+            consumers[-1].subscribe(topic)
+
+        def held() -> list[int]:
+            return sorted(c.get_cgrp_metrics().get("assignment_size", 0) for c in collectors)
+
+        def poll_until(done: Callable[[], bool]) -> None:
+            deadline = time.monotonic() + 60
+            while not done():
+                assert time.monotonic() < deadline, f"held {held()}"
+                for consumer in consumers:
+                    consumer.poll(timeout=0.1)
+
+        try:
+            join()
+            first = collectors[0]
+            poll_until(lambda: held() == [2] and first.get_consumer_lag().get(topic) == {0: 3, 1: 0})
+            health = KafkaConsumerHealth(
+                collector=first,
+                consumer_count=5,
+                warning_rate_limit_sec=3600,
+                lag_threshold=2,
+                rebalance_threshold=2,
+            )
+
+            found = {result.issue: result for result in health.check_health()}
+            assert {HealthIssue.HIGH_LAG, HealthIssue.INSUFFICIENT_PARTITIONS} <= found.keys()
+            assert not {HealthIssue.NO_PARTITIONS, HealthIssue.FREQUENT_REBALANCES} & found.keys()
+            lagging = found[HealthIssue.HIGH_LAG].details
+            assert (lagging["topic"], lagging["partition"], lagging["lag"]) == (topic, 0, 3)
+
+            # The second pass finds the same issues, and the rate limit counts neither again.
+            assert HealthIssue.HIGH_LAG in {result.issue for result in health.check_health()}
+            reported = health.get_health_metrics()
+            assert reported["kafka_consumer_issue_high_consumer_lag_total"] == 1
+            assert reported["kafka_consumer_healthy"] == 0
+            assert reported["kafka_consumer_partitions_assigned"] == 2
+            assert reported["kafka_consumer_lag_total"] == 3
+            assert reported["kafka_consumer_rebalance_total"] >= 1
+            assert (reported["kafka_consumer_state"], reported["kafka_consumer_count_expected"]) == ("up", 5)
+
+            # Three members on two partitions: one is left with none, and the first has rebalanced again.
+            rebalances = first.get_cgrp_metrics()["rebalance_cnt"]
+            join()
+            join()
+            poll_until(lambda: held() == [0, 1, 1] and first.get_cgrp_metrics()["rebalance_cnt"] > rebalances)
+            assert HealthIssue.FREQUENT_REBALANCES in {result.issue for result in health.check_health()}
+
+            idle = next(c for c in collectors if c.get_cgrp_metrics()["assignment_size"] == 0)
+            starved = {r.issue: r.severity for r in KafkaConsumerHealth(collector=idle).check_health()}
+            assert starved[HealthIssue.NO_PARTITIONS] == "critical"
+        finally:
+            for consumer in consumers:
+                consumer.close()
+
+
 @pytest.mark.full
 class TestKafkaAdminIntegration:
     """Integration tests for KafkaAdmin operations."""
@@ -589,6 +1058,21 @@ class TestKafkaAdminIntegration:
 
             assert "retention.ms" in config
             assert "cleanup.policy" in config
+
+    def test_partitions_grow_and_never_shrink(self, kafka_config, kafka_topics, shared_kafka):
+        from scalo.kafka import KafkaAdmin, KafkaAdminError, KafkaClient
+
+        topic = kafka_topics("admin-grow", partitions=3)
+        with KafkaAdmin(kafka_config) as admin, KafkaClient(kafka_config) as client:
+            admin.increase_partitions(topic, 6)
+            # The listing reads metadata only, and a new partition may not have a leader to answer for its offsets yet.
+            _until(lambda: {t.name: t.partition_count for t in client.list_topics()}[topic] == 6)
+
+            for name, code in ((topic, "INVALID_PARTITIONS"), ("admin-absent", "UNKNOWN_TOPIC_OR_PART")):
+                target = name if name == topic else shared_kafka.topic_name(name)
+                with pytest.raises(KafkaAdminError) as raised:
+                    admin.increase_partitions(target, 2)
+                assert raised.value.code == code
 
     def test_create_describe_and_delete_a_topic(self, kafka_config, shared_kafka):
         from scalo.kafka import KafkaAdmin, KafkaAdminError
@@ -648,84 +1132,57 @@ class TestKafkaConsumerOffsetReset:
 
     @pytest.fixture
     def populated_topic(self, kafka_config, kafka_topics):
-        """Create a topic with test data and return its name."""
-        from scalo.kafka import KafkaProducer
-
+        """A topic of three partitions, with 7 records each a second apart from ``base``."""
         topic = kafka_topics("offset")
-
-        # Produce 20 messages with timestamps
-        with KafkaProducer(kafka_config) as producer:
-            for i in range(20):
-                event = {
-                    "index": i,
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "data": fake.sentence(),
-                }
-                producer.send(topic, value=event)
-                time.sleep(0.05)  # Small delay for timestamp variation
-            producer.flush(timeout=10.0)
-
-        print(f"\n  Created test topic {topic} with 20 messages")
-        return topic
+        base = _recent_ms()
+        _produce_at(kafka_config, topic, [(p, base + n * 1000) for n in range(7) for p in range(3)])
+        return topic, base
 
     def test_reset_offsets_to_earliest(self, kafka_config, populated_topic, kafka_group):
-        """Should reset consumer group offsets to earliest."""
+        """Should reset a group that has read on back to the low watermarks."""
         from scalo.kafka import KafkaAdmin, KafkaConsumer
 
+        topic, _ = populated_topic
         group_id = kafka_group("reset-earliest")
-
-        # First, consume some messages to create committed offsets
         with KafkaConsumer(kafka_config, group_id) as consumer:
-            consumer.subscribe([populated_topic])
-            consumed = 0
-            start = time.time()
-            while consumed < 10 and (time.time() - start) < 30:
-                msg = consumer.poll(timeout=1.0)
-                if msg:
-                    consumed += 1
-                    consumer.commit()
+            consumer.subscribe([topic])
+            _read(consumer, 10)
+            consumer.commit()
+        _delete_before(kafka_config, topic, 0, 2)
 
-        print("\n=== Reset Offsets to Earliest ===")
-        print(f"  Topic: {populated_topic}")
-        print(f"  Group: {group_id}")
-        print(f"  Consumed {consumed} messages before reset")
-
-        # Reset to earliest
         with KafkaAdmin(kafka_config) as admin:
-            new_offsets = admin.reset_offsets_to_earliest(group_id, populated_topic)
-            print(f"  New offsets: {new_offsets}")
-
-            # All offsets should be 0 (earliest)
-            for partition, offset in new_offsets.items():
-                assert offset == 0, f"Partition {partition} should be at 0"
-
-        print("  Offsets reset to earliest successfully")
+            assert admin.reset_offsets_to_earliest(group_id, topic) == {0: 2, 1: 0, 2: 0}
+            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 2, 1: 0, 2: 0}
 
     def test_reset_offsets_to_latest(self, kafka_config, populated_topic, kafka_group):
-        """Should reset consumer group offsets to latest."""
-        from scalo.kafka import KafkaAdmin, KafkaClient
+        """Should reset consumer group offsets to the high watermarks."""
+        from scalo.kafka import KafkaAdmin
 
+        topic, _ = populated_topic
         group_id = kafka_group("reset-latest")
 
-        # Get current high watermarks
-        with KafkaClient(kafka_config) as client:
-            watermarks = client.get_watermark_offsets(populated_topic)
+        with KafkaAdmin(kafka_config) as admin:
+            assert admin.reset_offsets_to_latest(group_id, topic) == {0: 7, 1: 7, 2: 7}
+            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 7, 1: 7, 2: 7}
 
-        print("\n=== Reset Offsets to Latest ===")
-        print(f"  Topic: {populated_topic}")
-        print(f"  Group: {group_id}")
-        print(f"  Current watermarks: {watermarks}")
+    def test_reset_offsets_to_a_time(self, kafka_config, populated_topic, kafka_group, shared_kafka):
+        from scalo.kafka import KafkaAdmin, KafkaAdminError
+
+        topic, base = populated_topic
+        group_id = kafka_group("reset-time")
 
         with KafkaAdmin(kafka_config) as admin:
-            new_offsets = admin.reset_offsets_to_latest(group_id, populated_topic)
-            print(f"  New offsets: {new_offsets}")
+            assert admin.reset_offsets_to_timestamp(group_id, topic, base + 2000) == {0: 2, 1: 2, 2: 2}
+            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 2, 1: 2, 2: 2}
+            when = datetime.fromtimestamp((base + 5000) / 1000, UTC)
+            assert admin.reset_offsets_to_time(group_id, topic, when) == {0: 5, 1: 5, 2: 5}
+            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 5, 1: 5, 2: 5}
 
-            # Offsets should match high watermarks
-            for partition, offset in new_offsets.items():
-                _, high = watermarks[partition]
-                assert offset == high, f"Partition {partition} should be at {high}"
-
-        print("  Offsets reset to latest successfully")
+            with pytest.raises(KafkaAdminError, match="No valid offsets"):
+                admin.reset_offsets_to_timestamp(group_id, topic, base + 120_000)
+            with pytest.raises(KafkaAdminError, match="not found"):
+                admin.reset_offsets_to_earliest(group_id, shared_kafka.topic_name("reset-absent"))
+            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 5, 1: 5, 2: 5}
 
 
 @pytest.mark.full
@@ -785,41 +1242,16 @@ class TestAsyncKafkaIntegration:
     """Integration tests for async Kafka clients."""
 
     @pytest.mark.asyncio
-    async def test_async_client_list_topics(self, kafka_config):
-        """Async client should list topics."""
+    async def test_async_client_list_topics(self, kafka_config, kafka_topics):
+        """Async client should list a topic with its partitions, and no internal ones."""
         from scalo.kafka import AsyncKafkaClient
 
-        print("\n=== Async Client List Topics ===")
-
+        topic = kafka_topics("async-list", partitions=3)
         async with AsyncKafkaClient(kafka_config) as client:
-            topics = await client.list_topics()
+            listed = {t.name: t for t in await client.list_topics()}
 
-            print(f"  Found {len(topics)} topics")
-            for topic in topics[:5]:
-                print(f"    - {topic.name}")
-
-            assert isinstance(topics, list)
-
-        print("  Async client works correctly")
-
-    @pytest.mark.asyncio
-    async def test_async_producer_send(self, kafka_config, kafka_topics):
-        """Async producer should send messages."""
-        from scalo.kafka import AsyncKafkaProducer
-
-        topic = kafka_topics("async")
-
-        print(f"\n=== Async Producer Send to {topic} ===")
-
-        async with AsyncKafkaProducer(kafka_config) as producer:
-            for i in range(5):
-                event = generate_user_event()
-                await producer.send(topic, value=event)
-                print(f"  Sent: {event['event_type']}")
-
-            await producer.flush()
-
-        print("  Async producer sent all messages")
+        assert (listed[topic].partition_count, listed[topic].is_internal) == (3, False)
+        assert not any(t.is_internal for t in listed.values())
 
 
 @pytest.mark.full

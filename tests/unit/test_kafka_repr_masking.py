@@ -10,18 +10,20 @@
 credential keys. Logs, exception traces, and debug dumps frequently
 embed repr() output -- raw passwords there leak to disk."""
 
-from unittest.mock import MagicMock, patch
-
 import pytest
 from common.fake_secrets import opaque_secret
+
+import scalo.kafka
 
 SECRET = opaque_secret("kafkapw")
 
 
 def _config_with_creds() -> dict:
+    # Nothing listens here. SASL_PLAINTEXT, because a TLS client would set this process's TLS floor.
     return {
-        "bootstrap.servers": "broker:9092",
-        "security.protocol": "SASL_SSL",
+        "bootstrap.servers": "127.0.0.1:1",
+        "log_level": 0,
+        "security.protocol": "SASL_PLAINTEXT",
         "sasl.mechanism": "SCRAM-SHA-512",
         "sasl.username": "service-account",
         "sasl.password": SECRET,
@@ -29,76 +31,24 @@ def _config_with_creds() -> dict:
     }
 
 
-@pytest.fixture
-def patched(monkeypatch):
-    """Patch all confluent_kafka client constructors so we can instantiate
-    without a real broker.
-
-    The TLS floor is stubbed out, and test_kafka_openssl_floor.py covers it.
-    """
-    import scalo.kafka.openssl_floor
-
-    monkeypatch.setattr(scalo.kafka.openssl_floor, "apply", lambda _floor: None)
-    with (
-        patch("scalo.kafka.client.AdminClient", return_value=MagicMock()),
-        patch("scalo.kafka.producer.Producer", return_value=MagicMock()),
-        patch("scalo.kafka.consumer.Consumer", return_value=MagicMock()),
-        patch("scalo.kafka.admin.AdminClient", return_value=MagicMock()),
-        patch("scalo.kafka.async_client.AdminClient", return_value=MagicMock()),
-        patch("scalo.kafka.async_consumer.Consumer", return_value=MagicMock()),
-        patch("scalo.kafka.async_producer.Producer", return_value=MagicMock()),
-    ):
-        yield
-
-
-def test_kafka_client_repr_masks_creds(patched):
-    from scalo.kafka.client import KafkaClient
-
-    r = repr(KafkaClient(_config_with_creds()))
+@pytest.mark.parametrize(
+    ("client_class", "extra"),
+    [
+        ("KafkaClient", ()),
+        ("KafkaAdmin", ()),
+        ("KafkaProducer", ()),
+        ("KafkaConsumer", ("g",)),
+        ("AsyncKafkaClient", ()),
+        ("AsyncKafkaProducer", ()),
+        ("AsyncKafkaConsumer", ("g",)),
+    ],
+)
+def test_a_client_repr_masks_creds(client_class, extra):
+    r = repr(getattr(scalo.kafka, client_class)(_config_with_creds(), *extra))
+    assert r.startswith(f"{client_class}(config=")
     assert SECRET not in r
-    assert "***" in r
-
-
-def test_kafka_producer_repr_masks_creds(patched):
-    from scalo.kafka.producer import KafkaProducer
-
-    r = repr(KafkaProducer(_config_with_creds()))
-    assert SECRET not in r
-
-
-def test_kafka_consumer_repr_masks_creds(patched):
-    from scalo.kafka.consumer import KafkaConsumer
-
-    r = repr(KafkaConsumer(_config_with_creds(), group_id="g"))
-    assert SECRET not in r
-
-
-def test_kafka_admin_repr_masks_creds(patched):
-    from scalo.kafka.admin import KafkaAdmin
-
-    r = repr(KafkaAdmin(_config_with_creds()))
-    assert SECRET not in r
-
-
-def test_async_kafka_client_repr_masks_creds(patched):
-    from scalo.kafka.async_client import AsyncKafkaClient
-
-    r = repr(AsyncKafkaClient(_config_with_creds()))
-    assert SECRET not in r
-
-
-def test_async_kafka_consumer_repr_masks_creds(patched):
-    from scalo.kafka.async_consumer import AsyncKafkaConsumer
-
-    r = repr(AsyncKafkaConsumer(_config_with_creds(), group_id="g"))
-    assert SECRET not in r
-
-
-def test_async_kafka_producer_repr_masks_creds(patched):
-    from scalo.kafka.async_producer import AsyncKafkaProducer
-
-    r = repr(AsyncKafkaProducer(_config_with_creds()))
-    assert SECRET not in r
+    assert "'sasl.password': '***'" in r
+    assert "'ssl.key.password': '***'" in r
 
 
 def test_mask_credentials_keeps_non_cred_keys():
