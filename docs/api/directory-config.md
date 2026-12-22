@@ -110,7 +110,7 @@ store.switch_branch("main") # switch + refresh cache
 store.switch_branch("experiments/new-rules", create=True)
 ```
 
-`switch_branch` refreshes the cache after switching, because files on the new branch may differ. `git_push` pushes the current branch to `origin` after every commit. A push that fails is logged at ERROR and the change stays in the local repo.
+`switch_branch` refreshes the cache after switching, because files on the new branch may differ. It raises `ValueError` and names the files when the directory has uncommitted or untracked changes, ignored files aside, so the working tree always holds the branch's own files. That applies to `git_branch` at construction too. `git_push` pushes the current branch to `origin` after every commit. A push that fails is logged at ERROR and the change stays in the local repo.
 
 | Property | Meaning |
 | --- | --- |

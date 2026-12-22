@@ -489,6 +489,30 @@ def get_default_mounts(environment: str, app_name: str, auto_detect: bool = True
 ENV_PREFIX = env_prefix()
 
 
+_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def _expand_env(value: Any) -> Any:
+    """Return ``value`` with each ``${VAR}`` in its strings, at any depth, taken from the environment.
+
+    Raises:
+        ValueError: A variable it names is not set.
+    """
+    if isinstance(value, dict):
+        return {key: _expand_env(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_expand_env(item) for item in value]
+    if not isinstance(value, str):
+        return value
+
+    def lookup(match: re.Match[str]) -> str:
+        if (found := os.environ.get(match[1])) is None:
+            raise ValueError(f"environment variable {match[1]!r} is not set")
+        return found
+
+    return _ENV_REFERENCE.sub(lookup, value)
+
+
 # Program names that say nothing about the application being run.
 _NON_APP_PROGRAM_NAMES = frozenset({"__main__", "pytest", "python"})
 
@@ -1359,7 +1383,8 @@ def get_target_config(target: str | None = None, targets_file: str | None = None
     """Get target-specific configuration for multi-environment setups.
 
     Loads configuration from a targets file (YAML) with environment-specific
-    settings. Supports environment variable overrides.
+    settings. Each ``${VAR}`` in the chosen target's strings is read from the
+    environment.
 
     Args:
         target: Target environment name (e.g., "production", "staging").
@@ -1369,6 +1394,11 @@ def get_target_config(target: str | None = None, targets_file: str | None = None
 
     Returns:
         Dictionary with target configuration
+
+    Raises:
+        FileNotFoundError: There is no targets file.
+        ValueError: No target is named, the file has no such target, or the
+            target names an unset environment variable.
 
     Example targets.yaml:
         default_target: development
@@ -1429,7 +1459,7 @@ def get_target_config(target: str | None = None, targets_file: str | None = None
         available = ", ".join(targets.keys())
         raise ValueError(f"Target '{target}' not found in configuration.\nAvailable targets: {available}")
 
-    target_config = targets[target].copy()
+    target_config = _expand_env(targets[target])
     target_config["target_name"] = target
 
     return target_config

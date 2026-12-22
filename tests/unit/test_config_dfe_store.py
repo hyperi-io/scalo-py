@@ -1023,3 +1023,77 @@ def test_writers_in_different_directories_all_commit(tmp_path):
     messages = [entry.commit.message for entry in Repo(str(tmp_path)).get_walker()]
     written = {f"config: put dir{number}/t{count}".encode() for number in range(8) for count in range(8)}
     assert sorted(messages) == sorted([b"init", *written]), "every write has its own commit"
+
+
+def _repository(directory: Path) -> DirectoryConfigStore:
+    """A store on a repository whose ``staging`` branch holds a table the first branch does not."""
+    from dulwich import porcelain
+
+    porcelain.init(str(directory))
+    (directory / "base.yaml").write_text("v: main\n", encoding="utf-8")
+    porcelain.add(str(directory), [str(directory / "base.yaml")])
+    porcelain.commit(str(directory), b"init", author=_AUTHOR, committer=_AUTHOR)
+    store = DirectoryConfigStore(directory, refresh_interval=0)
+    store.start()
+    main = store.current_branch
+    assert main is not None
+    store.switch_branch("staging", create=True)
+    store.put_table("extra/only-staging", {"v": 1}, author=_AUTHOR.decode())
+    store.set("base", "v", "staging", author=_AUTHOR.decode())
+    store.switch_branch(main)
+    return store
+
+
+def test_a_switched_branch_leaves_exactly_its_own_files(tmp_path):
+    store = _repository(tmp_path)
+
+    assert store.list_tables() == ["base"]
+    assert (store.get("base", "v"), store.get("extra/only-staging")) == ("main", None)
+    store.switch_branch("staging")
+    assert store.list_tables() == ["base", "extra/only-staging"]
+    assert store.get("base", "v") == "staging"
+
+
+@pytest.mark.parametrize("edit", ["modified", "untracked", "deleted"])
+@pytest.mark.parametrize(("branch", "create"), [("staging", False), ("brand-new", True)])
+def test_a_switch_over_uncommitted_edits_is_refused_and_names_the_file(tmp_path, edit, branch, create):
+    store = _repository(tmp_path)
+    before = store.current_branch
+    assert before is not None
+    name = "new.yaml" if edit == "untracked" else "base.yaml"
+    if edit == "deleted":
+        (tmp_path / name).unlink()
+    else:
+        (tmp_path / name).write_text("v: operator\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=name):
+        store.switch_branch(branch, create=create)
+
+    assert store.current_branch == before
+    assert (tmp_path / name).exists() is (edit != "deleted")
+    store.switch_branch(before)
+
+
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        ("${TARGET_KEY}", "made-up-key"),
+        ("a-${TARGET_KEY}-${TARGET_EMPTY}b", "a-made-up-key-b"),
+        ("$TARGET_KEY and ${}", "$TARGET_KEY and ${}"),
+    ],
+)
+def test_a_target_takes_each_reference_from_the_environment(tmp_path, monkeypatch, written, read):
+    from scalo.config import get_target_config
+
+    monkeypatch.setenv("TARGET_KEY", "made-up-key")
+    monkeypatch.setenv("TARGET_EMPTY", "")
+    monkeypatch.delenv("TARGET_UNSET", raising=False)
+    targets = tmp_path / "targets.yaml"
+    targets.write_text(
+        yaml.safe_dump({"targets": {"a": {"deep": [{"key": written}], "n": 1}, "b": {"key": "${TARGET_UNSET}"}}}),
+        encoding="utf-8",
+    )
+
+    assert get_target_config("a", str(targets)) == {"deep": [{"key": read}], "n": 1, "target_name": "a"}
+    with pytest.raises(ValueError, match="TARGET_UNSET"):
+        get_target_config("b", str(targets))
