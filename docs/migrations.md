@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.55 -- The default base image is pinned by digest (BEHAVIOUR CHANGE)
+
+`DEFAULT_BASE_IMAGE` names `ubuntu:26.04` by tag and digest, as scalo-rs's does. An Ubuntu rebuild reaches a generated image with the next scalo release.
+
+**Consumer adjustment** -- regenerate the artefacts. Set `base_image` to take a newer Ubuntu build sooner.
+
 ## 2.32.54 -- Kafka's `trust: native` keeps the system CAs beside `ca_paths` (BEHAVIOUR CHANGE)
 
 A Kafka client with `tls.trust: native` and `ca_paths` trusts the system CAs and those files. Under uv's Python on Debian and Ubuntu it trusted the files alone, because that Python has the system CAs as a directory and scalo read a bundle.

@@ -2,7 +2,7 @@
   "schema_version": "1",
   "app_name": "dfe-api",
   "binary_name": "dfe-api",
-  "base_image": "ubuntu:26.04",
+  "base_image": "${DEFAULT_BASE_IMAGE}",
   "image_registry": "ghcr.io/hyperi-io",
   "image_profile": "production",
   "runtime_packages": {

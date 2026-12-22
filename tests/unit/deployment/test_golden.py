@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 from scalo.deployment import (
+    DEFAULT_BASE_IMAGE,
+    DEFAULT_UV_IMAGE,
     generate_builder_stage,
     generate_container_manifest,
     generate_runtime_stage,
@@ -29,6 +31,8 @@ GOLDEN = Path(__file__).parent.parent.parent / "fixtures" / "deployment"
 
 
 def _check(name: str, text: str) -> None:
+    # A variable stands in for each pinned image, so a bump leaves the fixtures alone and no scan takes it for a real one.
+    text = text.replace(DEFAULT_BASE_IMAGE, "${DEFAULT_BASE_IMAGE}").replace(DEFAULT_UV_IMAGE, "${DEFAULT_UV_IMAGE}")
     expected = (GOLDEN / name).read_text(encoding="utf-8")
     assert text == expected, f"golden drift: {name} -- regenerate tests/fixtures/deployment/"
 

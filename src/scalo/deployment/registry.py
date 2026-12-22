@@ -17,7 +17,7 @@ Cascade keys::
 
     deployment:
       image_registry: registry.example.com/team          # no default -- required
-      base_image: ubuntu:26.04                           # default: ubuntu:26.04
+      base_image: ubuntu:26.04@sha256:<digest>           # default: DEFAULT_BASE_IMAGE
 
 There is no default registry: where an organisation pushes its images is not
 something a library can guess, and a guess sends images to someone else's.
@@ -29,7 +29,10 @@ DEFAULT_PYTHON_VERSION = "3.15"
 The single source for the version: ``DeploymentContract.python_version`` defaults to it.
 """
 
-DEFAULT_BASE_IMAGE = "ubuntu:26.04"
+# renovate: datasource=docker depName=ubuntu
+_UBUNTU_TAG = "26.04"
+_UBUNTU_DIGEST = "sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+DEFAULT_BASE_IMAGE = f"ubuntu:{_UBUNTU_TAG}@{_UBUNTU_DIGEST}"
 """Default image for the runtime and builder stages, scalo-rs's default as well.
 
 Both stages on one release keep the rule ``glibc(runtime) >= glibc(build)``. Break it and
