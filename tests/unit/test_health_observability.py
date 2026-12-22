@@ -13,11 +13,14 @@ and logged the address, but nothing ever bound it, so Prometheus scrapes and
 kubelet probes aimed at that port got connection-refused.
 """
 
+import asyncio
 import http.client
 import json
 import socket
 import threading
 import time
+from contextlib import suppress
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -195,6 +198,151 @@ class TestProbeSemantics:
         assert _get(port, "/livez")[0] == 200
 
 
+def _probe_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name.startswith("scalo-observability-")]
+
+
+class TestProbeLoops:
+    def test_a_pooled_async_client_survives_from_probe_to_probe(self):
+        httpx = pytest.importorskip("httpx")
+
+        class _Dependency(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        dependency = ThreadingHTTPServer(("127.0.0.1", 0), _Dependency)
+        dependency.daemon_threads = True
+        threading.Thread(target=dependency.serve_forever, daemon=True).start()
+        client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{dependency.server_port}", trust_env=False)
+
+        async def reachable() -> bool:
+            return (await client.get("/")).status_code == 200
+
+        health = HealthManager()
+        health.register_ready_check("dependency", reachable)
+        health.set_ready()
+        try:
+            with ObservabilityServer(health, None, LOCAL) as srv:
+                statuses = [_get(_port(srv), "/readyz")[0] for _ in range(4)]
+        finally:
+            dependency.shutdown()
+            dependency.server_close()
+        assert statuses == [200, 200, 200, 200]
+
+    def test_an_async_check_that_ignores_its_cancel_does_not_hold_the_next_probe(self):
+        release = threading.Event()
+
+        async def stubborn() -> bool:
+            # Bounded, so a probe that waits for the check fails the test rather than hanging it.
+            deadline = time.monotonic() + 3
+            while not release.is_set() and time.monotonic() < deadline:
+                with suppress(asyncio.CancelledError):
+                    await asyncio.sleep(0.01)
+            return True
+
+        health = HealthManager()
+        health.register_ready_check("stubborn", stubborn, per_check_timeout=0.1)
+        health.set_ready()
+        with ObservabilityServer(health, None, LOCAL) as srv:
+            try:
+                statuses = [_get(_port(srv), "/readyz")[0] for _ in range(3)]
+            finally:
+                release.set()
+            time.sleep(0.2)
+            recovered = _get(_port(srv), "/readyz")[0]
+        assert statuses == [503, 503, 503]
+        assert recovered == 200
+
+    def test_a_readiness_check_that_blocks_its_loop_leaves_liveness_answering(self):
+        blocking, finished = threading.Event(), threading.Event()
+
+        async def blocks() -> bool:
+            blocking.set()
+            time.sleep(2)  # no await, so its loop runs nothing else until it returns
+            finished.set()
+            return True
+
+        health = HealthManager()
+        health.register_ready_check("blocks", blocks, per_check_timeout=5)
+        health.set_ready()
+        with ObservabilityServer(health, None, LOCAL) as srv:
+            readiness = threading.Thread(target=_get, args=(_port(srv), "/readyz"))
+            readiness.start()
+            assert blocking.wait(5)
+            began = time.monotonic()
+            status = _get(_port(srv), "/livez")[0]
+            took = time.monotonic() - began
+            answered_while_blocked = not finished.is_set()
+            readiness.join(10)
+
+        assert status == 200
+        assert answered_while_blocked, "liveness waited for the readiness check"
+        assert took < 1.0
+
+    def test_stop_ends_both_probe_threads(self):
+        before = set(_probe_threads())
+        srv = serve_observability(HealthManager(), None, LOCAL)
+        started = sorted(t.name for t in set(_probe_threads()) - before)
+        assert started == ["scalo-observability-liveness", "scalo-observability-readiness"]
+        assert _get(_port(srv), "/livez")[0] == 200
+        srv.stop()
+        assert set(_probe_threads()) <= before
+
+    def test_two_stuck_loops_share_the_one_stop_timeout(self):
+        release = threading.Event()
+        blocking = [threading.Event(), threading.Event()]
+
+        def blocks(entered: threading.Event):
+            async def check() -> bool:
+                entered.set()
+                release.wait(10)  # blocks the loop, so it cannot be told to stop
+                return True
+
+            return check
+
+        health = HealthManager()
+        health.register_live_check("live", blocks(blocking[0]))
+        health.register_ready_check("ready", blocks(blocking[1]))
+        health.set_ready()
+        before = set(_probe_threads())
+        srv = serve_observability(health, None, LOCAL)
+        port = _port(srv)
+
+        def ask(path: str) -> None:
+            # stop() closes the connection with no answer.
+            with suppress(OSError, http.client.HTTPException):
+                _raw_get(port, path)
+
+        probes = [threading.Thread(target=ask, args=(path,), daemon=True) for path in ("/livez", "/readyz")]
+        try:
+            for probe in probes:
+                probe.start()
+            assert all(entered.wait(5) for entered in blocking)
+            began = time.monotonic()
+            srv.stop(timeout=2.0)
+            took = time.monotonic() - began
+        finally:
+            release.set()
+            for thread in (*probes, *(set(_probe_threads()) - before)):
+                thread.join(10)
+        # One timeout plus the accept loop's 0.5 s poll, where a timeout each would take 4 s.
+        assert 1.5 < took < 3.5
+
+    def test_a_bind_failure_leaves_no_probe_thread_behind(self):
+        with ObservabilityServer(HealthManager(), None, LOCAL) as first:
+            before = threading.active_count()
+            with pytest.raises(OSError):
+                serve_observability(HealthManager(), None, f"127.0.0.1:{_port(first)}")
+            assert threading.active_count() == before
+
+
 class TestCanonicalPaths:
     def test_liveness_path(self, server):
         _, _, port = server
@@ -320,9 +468,9 @@ class TestDoesNotLeakInternals:
 
     def test_handler_has_a_socket_timeout(self):
         # Without it a stalled client pins a thread for good.
-        from scalo.health.observability import REQUEST_TIMEOUT_SECONDS, _make_handler
+        from scalo.health.observability import REQUEST_TIMEOUT_SECONDS, _make_handler, _ProbeLoop
 
-        handler = _make_handler(HealthManager(), None)
+        handler = _make_handler(HealthManager(), None, _ProbeLoop("liveness"), _ProbeLoop("readiness"))
         assert handler.timeout == REQUEST_TIMEOUT_SECONDS
         assert REQUEST_TIMEOUT_SECONDS > 0
 

@@ -15,6 +15,8 @@
 
 import asyncio
 import threading
+import time
+from contextlib import suppress
 
 import pytest
 
@@ -159,3 +161,51 @@ def test_concurrent_registration_is_safe():
     assert len(mgr._ready_checks) == 200
     names = {check.name for check in mgr._ready_checks}
     assert len(names) == 200  # all unique
+
+
+@pytest.mark.parametrize("shape", ["sync", "async-that-ignores-its-cancel"])
+async def test_a_hung_check_is_not_started_again_until_it_ends(shape):
+    release, calls = threading.Event(), []
+
+    def hung() -> bool:
+        calls.append(1)
+        release.wait(5)
+        return True
+
+    async def stubborn() -> bool:
+        calls.append(1)
+        # Bounded, so a probe that waits for the check fails the test rather than hanging it.
+        deadline = time.monotonic() + 3
+        while not release.is_set() and time.monotonic() < deadline:
+            with suppress(asyncio.CancelledError):
+                await asyncio.sleep(0.01)
+        return True
+
+    mgr = HealthManager()
+    mgr.register_ready_check("db", hung if shape == "sync" else stubborn, per_check_timeout=0.05)
+    mgr.set_ready()
+
+    try:
+        answers = [await asyncio.wait_for(mgr.is_ready_async(), timeout=2) for _ in range(5)]
+        started_while_hung = len(calls)
+    finally:
+        release.set()
+    await asyncio.sleep(0.2)
+
+    assert answers == [False] * 5
+    assert started_while_hung == 1
+    assert await mgr.is_ready_async() is True
+    assert len(calls) == 2
+
+
+async def test_concurrent_probes_of_a_healthy_slow_check_all_pass():
+    mgr = HealthManager()
+
+    def slow() -> bool:
+        time.sleep(0.05)
+        return True
+
+    mgr.register_ready_check("db", slow)
+    mgr.set_ready()
+
+    assert await asyncio.gather(*(mgr.is_ready_async() for _ in range(5))) == [True] * 5

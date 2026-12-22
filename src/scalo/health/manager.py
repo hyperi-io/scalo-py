@@ -65,7 +65,7 @@ class HealthStatus(StrEnum):
     STARTING = "starting"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class _Check:
     """A registered check, and the log of its transitions."""
 
@@ -73,6 +73,8 @@ class _Check:
     fn: AnyCheck
     timeout: float
     log: HealthLog
+    # Set when a run times out, and returns True until that run ends.
+    overdue: Callable[[], bool] | None = None
 
 
 class HealthManager:
@@ -92,7 +94,8 @@ class HealthManager:
 
     Checks may be sync (``Callable[[], bool]``) or async
     (``Callable[[], Awaitable[bool]]``). A check that raises, times
-    out, or returns falsy is treated as failing. A check's first failure
+    out, or returns falsy is treated as failing. While a run that outlived its
+    timeout is still going, the check fails without starting another. A check's first failure
     logs one warning naming the check and the reason, with credentials
     masked, and its next pass logs one INFO line. A check gives its
     reason by raising with it.
@@ -225,17 +228,47 @@ class HealthManager:
     @staticmethod
     async def _run_check_async(check: _Check) -> bool:
         """Run one check within its timeout and log what changed. Sync checks go via run_blocking."""
+        if check.overdue is not None and check.overdue():
+            return await check.log.arecord("previous run still running after its timeout")
+        check.overdue = None
+        started, returned = threading.Event(), threading.Event()
+
+        def work() -> object:
+            started.set()
+            try:
+                return check.fn()
+            finally:
+                returned.set()
 
         async def call() -> object:
             if inspect.iscoroutinefunction(check.fn):
                 return await check.fn()
             from scalo.concurrency import run_blocking
 
-            result = await run_blocking(check.fn, abandon_on_cancel=True)
+            result = await run_blocking(work, abandon_on_cancel=True)
             # A lambda or an object with an async __call__ hands back its coroutine unrun.
             return await result if inspect.isawaitable(result) else result
 
-        return await check.log.arecord(await _within(call(), check.timeout))
+        run = asyncio.create_task(call())
+        # A run left behind by its timeout has no other reader for what it raises later.
+        run.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        try:
+            finished, _ = await asyncio.wait({run}, timeout=check.timeout)
+        except asyncio.CancelledError:
+            run.cancel()
+            raise
+        failure: Failure
+        if not finished:
+            run.cancel()
+            # Not awaited: a check that ignores the cancel must not hold the probe past its timeout.
+            check.overdue = lambda: not run.done() or (started.is_set() and not returned.is_set())
+            failure = f"timed out after {check.timeout:g}s"
+        else:
+            try:
+                failure = _verdict(run.result())
+            except Exception as fault:
+                failure = fault
+        return await check.log.arecord(failure)
 
     @staticmethod
     def _run_check_sync(check: _Check) -> bool:
