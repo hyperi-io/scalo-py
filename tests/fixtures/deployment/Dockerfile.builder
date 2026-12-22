@@ -1,10 +1,18 @@
 # --- Builder stage (reference; compose before the runtime stage) ---
-FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim AS builder
+FROM ubuntu:26.04 AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+# This pin picks the Python patch release and the OpenSSL compiled into it.
+COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /usr/local/bin/uv
 
 WORKDIR /app
 
+# uv's own directory for Python is under root's home, which the runtime user can't read.
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy
 # Compile bytecode at build time rather than on first import (startup).
 ENV UV_COMPILE_BYTECODE=1
+RUN uv python install --no-bin 3.15
 
 # Phase 1: dependency manifests only, so this layer caches independently
 # of source changes.

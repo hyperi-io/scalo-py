@@ -642,7 +642,7 @@ def test_a_gated_port_serialises_in_the_scalo_rs_shape() -> None:
 
 
 def test_native_deps_constructors_record_the_distro() -> None:
-    assert NativeDepsContract.for_scalo_extras(["kafka"], "ubuntu:24.04").distro is BaseDistro.TRIXIE
+    assert NativeDepsContract.for_scalo_extras(["kafka"], "ubuntu:26.04").distro is BaseDistro.RESOLUTE
     bookworm = NativeDepsContract.for_scalo_features(
         ["directory-config-git"], "debian:bookworm-slim", distro_codename="bookworm"
     )

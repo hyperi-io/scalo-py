@@ -152,14 +152,10 @@ class TestPythonRuntimeContract:
     def test_default_python_version(self):
         assert self._minimal().python_version == "3.15"
 
-    def test_base_image_defaults_to_python_slim(self):
+    def test_base_image_defaults_to_ubuntu(self):
         c = self._minimal()
         assert c.base_image == ""
-        assert c.effective_base_image() == "python:3.15-slim"
-
-    def test_python_version_drives_base_image(self):
-        c = self._minimal().model_copy(update={"python_version": "3.13"})
-        assert c.effective_base_image() == "python:3.13-slim"
+        assert c.effective_base_image() == "ubuntu:26.04"
 
     def test_explicit_base_image_wins(self):
         c = self._minimal().model_copy(update={"base_image": "python:3.12-bookworm"})
@@ -175,15 +171,14 @@ class TestGenerateDockerfile:
     def test_basic_shape(self):
         df = generate_dockerfile(_full_contract())
         # Python multi-stage: uv builder + venv runtime.
-        assert "FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim AS builder" in df
+        assert "FROM ubuntu:26.04 AS builder" in df
         assert "uv sync --frozen --no-dev" in df
-        assert "FROM python:3.15-slim AS runtime" in df
+        assert "FROM ubuntu:26.04 AS runtime" in df
         assert "COPY --from=builder /app /app" in df
         assert 'ENV PATH="/app/.venv/bin:$PATH"' in df
         # No Rust cargo layout.
         assert "/usr/local/bin/dfe-loader" not in df
         assert "/app/target/release" not in df
-        assert "userdel" not in df
         assert "EXPOSE 9090" in df
         assert "localhost:9090/livez" in df
         assert 'ENTRYPOINT ["dfe-loader"]' in df
@@ -376,7 +371,7 @@ class TestGenerateBuilderStage:
         from scalo.deployment import generate_builder_stage
 
         text = generate_builder_stage(_full_contract())
-        assert "FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim AS builder" in text
+        assert "FROM ubuntu:26.04 AS builder" in text
         assert "COPY pyproject.toml uv.lock ./" in text
         assert "COPY src/ src/" in text
         assert "uv sync --frozen --no-dev" in text
@@ -384,11 +379,15 @@ class TestGenerateBuilderStage:
         assert "ARTIFACTORY" not in text
         assert "TOKEN" not in text
 
-    def test_builder_image_tracks_python_version(self):
+    @pytest.mark.parametrize("builder_image", ["", "internal/uv:pinned"], ids=["default", "named"])
+    def test_uv_installs_the_contract_s_python(self, builder_image):
         from scalo.deployment import generate_builder_stage
 
-        c = _full_contract().model_copy(update={"python_version": "3.16"})
-        assert "uv:python3.16-trixie-slim AS builder" in generate_builder_stage(c)
+        c = _full_contract().model_copy(update={"python_version": "3.16", "builder_image": builder_image})
+        text = generate_builder_stage(c)
+        assert "RUN uv python install --no-bin 3.16\n" in text
+        assert text.index("UV_PYTHON_INSTALL_DIR=/opt/python") < text.index("uv python install")
+        assert text.index("uv python install") < text.index("uv sync")
 
 
 # -----------------------------------------------------------------------------
@@ -399,15 +398,16 @@ class TestGenerateBuilderStage:
 class TestGenerateRuntimeStage:
     def test_has_runtime_stage_marker(self):
         text = generate_runtime_stage(_full_contract())
-        assert "FROM python:3.15-slim AS runtime" in text
+        assert "FROM ubuntu:26.04 AS runtime" in text
         assert "COPY --from=builder /app /app" in text
         assert 'ENV PATH="/app/.venv/bin:$PATH"' in text
         assert "ARG OCI_SOURCE=" in text
         assert 'LABEL org.opencontainers.image.source="${OCI_SOURCE}"' in text
-        # No Rust cargo layout, no ubuntu-user removal.
+        # No Rust cargo layout.
         assert "/app/target/release" not in text
-        assert "userdel" not in text
-        assert "useradd --create-home --uid 1000 appuser" in text
+        assert "if id ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi && useradd --create-home --uid 1000" in text
+        assert "COPY --from=builder /opt/python /opt/python" in text
+        assert text.index("USER 1000") < text.index("RUN python --version")
 
 
 # -----------------------------------------------------------------------------
@@ -421,7 +421,7 @@ class TestGenerateContainerManifest:
         manifest = json.loads(text)
         assert manifest["app_name"] == "dfe-loader"
         assert manifest["binary_name"] == "dfe-loader"
-        assert manifest["base_image"] == "python:3.15-slim"
+        assert manifest["base_image"] == "ubuntu:26.04"
         assert manifest["image_profile"] == "production"
         assert manifest["expose_ports"] == [9090]
         assert manifest["healthcheck"]["path"] == "/livez"
@@ -649,7 +649,7 @@ class TestNativeDepsForPylibExtras:
     def test_no_extra_installs_a_package(self, extras):
         deps = NativeDepsContract.for_scalo_extras(extras, "ubuntu:24.04")
         assert deps.is_empty()
-        assert deps.distro_codename == "trixie"
+        assert deps.distro_codename == "resolute"
 
 
 class TestNativeDepsForRustlibFeatures:
@@ -816,9 +816,8 @@ class TestContractValidation:
         )
         # Defaults applied
         assert c.schema_version == 4
-        # base_image defaults empty; resolved to python:{python_version}-slim.
         assert c.base_image == ""
-        assert c.effective_base_image() == "python:3.15-slim"
+        assert c.effective_base_image() == "ubuntu:26.04"
         assert c.image_profile == ImageProfile.PRODUCTION
         assert c.health.liveness_path == "/livez"
         assert c.keda is None
@@ -852,8 +851,8 @@ class TestMinimalContractGenerators:
 
     def test_dockerfile_works_on_minimal(self):
         df = generate_dockerfile(self._minimal())
-        assert "FROM ghcr.io/astral-sh/uv:python3.15-trixie-slim AS builder" in df
-        assert "FROM python:3.15-slim AS runtime" in df
+        assert "FROM ubuntu:26.04 AS builder" in df
+        assert "FROM ubuntu:26.04 AS runtime" in df
         assert "COPY --from=builder /app /app" in df
         assert "EXPOSE 8080" in df
         # No CMD line when entrypoint_args is empty

@@ -19,7 +19,7 @@ from the serialised contract.
 The serialised JSON (``deployment-contract.json`` / ``container-manifest.json``)
 stays schema-compatible with scalo-rs's so CI tooling reads either uniformly;
 the *generation* is Python-specific (uv venv, console-script entrypoint,
-``python:*-slim`` base) -- it does not produce Rust artefacts.
+Ubuntu base with uv's Python) -- it does not produce Rust artefacts.
 """
 
 import json
@@ -39,7 +39,7 @@ from .contract_identity import DEFAULT_LABEL_NAMESPACE
 from .emit import DIAL_KEYWORD, DIAL_TIERS
 from .keda import KedaContract
 from .native_deps import NativeDepsContract
-from .registry import DEFAULT_PYTHON_VERSION, default_base_image, default_builder_image
+from .registry import DEFAULT_BASE_IMAGE, DEFAULT_BUILDER_IMAGE, DEFAULT_PYTHON_VERSION
 
 
 class ImageProfile(StrEnum):
@@ -708,29 +708,21 @@ class DeploymentContract(BaseModel):
     base_image: str = ""
     """Base container image for the runtime stage.
 
-    Leave empty (the default) to use the language-appropriate
-    ``python:{python_version}-slim``. Set explicitly to override. Read it via
+    Empty (the default) means :data:`~scalo.deployment.registry.DEFAULT_BASE_IMAGE`.
+    It needs no Python, because the stage copies uv's. Read it via
     :meth:`effective_base_image`.
     """
 
     builder_image: str = ""
-    """Builder-stage image (the uv image that produces ``/app/.venv``).
+    """Builder-stage image, which produces ``/app/.venv`` and the Python in ``/opt/python``.
 
-    Leave empty (the default) for the Astral uv image matching
-    ``python_version``. Set explicitly to override -- mirrors ``base_image``.
-    Read it via :meth:`effective_builder_image`.
-
-    The default deliberately trails the runtime by one Debian release; see
-    :func:`~scalo.deployment.registry.default_builder_image` for the
-    ``glibc(runtime) >= glibc(build)`` rule that pins the direction.
+    Empty (the default) means :data:`~scalo.deployment.registry.DEFAULT_BUILDER_IMAGE`,
+    with uv copied in. An image named here has to have uv and CA certificates in it. Read it
+    via :meth:`effective_builder_image`.
     """
 
     python_version: str = DEFAULT_PYTHON_VERSION
-    """Python version for the runtime/base image (e.g. ``"3.15"``).
-
-    Drives the default base image (``python:{python_version}-slim``) and the
-    uv builder image when ``base_image`` / ``builder_image`` are left empty.
-    """
+    """Python version the builder stage installs with uv (e.g. ``"3.15"``), whatever the images are."""
 
     native_deps: NativeDepsContract = Field(default_factory=NativeDepsContract)
     """Runtime native dependencies for the container image.
@@ -974,12 +966,12 @@ class DeploymentContract(BaseModel):
         return self.binary_name if self.binary_name else self.app_name
 
     def effective_base_image(self) -> str:
-        """Runtime base image -- explicit ``base_image`` or ``python:{python_version}-slim``."""
-        return self.base_image if self.base_image else default_base_image(self.python_version)
+        """Runtime base image -- explicit ``base_image`` or the default."""
+        return self.base_image if self.base_image else DEFAULT_BASE_IMAGE
 
     def effective_builder_image(self) -> str:
-        """Builder image -- explicit ``builder_image`` or the matching uv image."""
-        return self.builder_image if self.builder_image else default_builder_image(self.python_version)
+        """Builder image -- explicit ``builder_image`` or the default."""
+        return self.builder_image if self.builder_image else DEFAULT_BUILDER_IMAGE
 
     def config_filename(self) -> str:
         """Config file name from the mount path (e.g., ``loader.yaml``)."""

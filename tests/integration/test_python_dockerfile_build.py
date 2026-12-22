@@ -9,9 +9,8 @@
 """Build smoke test for the generated Python deployment Dockerfile.
 
 Lays down a minimal real ``uv`` app, writes the composed Dockerfile
-(``generate_dockerfile`` = Astral uv builder + venv runtime), runs
-``docker build``, and runs the entrypoint. Proves the generated artefact is
-buildable end to end.
+(``generate_dockerfile`` = uv builder + venv runtime), runs ``docker build``,
+and runs the entrypoint as a pod would: UID 1000 on a read-only root.
 
 Skipped unless docker + uv are available (release CI provides both).
 """
@@ -56,7 +55,13 @@ def _write_minimal_uv_app(root: Path, binary: str) -> None:
     pkg = binary.replace("-", "_")
     pkg_dir = root / "src" / pkg
     pkg_dir.mkdir(parents=True)
-    (pkg_dir / "__init__.py").write_text("def main() -> None:\n    print('ok')\n", encoding="utf-8", newline="\n")
+    (pkg_dir / "__init__.py").write_text(
+        "import os, ssl, sys\n\n\n"
+        "def main() -> None:\n"
+        "    print('ok', os.getuid(), sys.base_prefix, bool(os.listdir(ssl.get_default_verify_paths().capath)))\n",
+        encoding="utf-8",
+        newline="\n",
+    )
     (root / "pyproject.toml").write_text(
         f"[project]\n"
         f'name = "{binary}"\n'
@@ -114,7 +119,7 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
     try:
         assert build.returncode == 0, f"docker build failed:\n{build.stdout}\n{build.stderr}"
         run = subprocess.run(
-            ["docker", "run", "--rm", "--entrypoint", binary, tag],
+            ["docker", "run", "--rm", "--read-only", "--cap-drop", "ALL", "--entrypoint", binary, tag],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -123,6 +128,8 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
             env=env,
         )
         assert run.returncode == 0, f"entrypoint failed:\n{run.stdout}\n{run.stderr}"
-        assert "ok" in run.stdout
+        status, uid, python_dir, has_ca_certs = run.stdout.split()
+        assert (status, uid, has_ca_certs) == ("ok", "1000", "True")
+        assert python_dir.startswith("/opt/python/")
     finally:
         subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, env=env)

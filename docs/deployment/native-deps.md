@@ -25,7 +25,7 @@ The fields, with the type and default of each:
 | `distro` | `BaseDistro \| None` | `None`, left out when unset |
 | `unresolved_base_image` | `str \| None` | `None`, left out when unset |
 | `contradicted_base_image` | `str \| None` | `None`, left out when unset |
-| `distro_codename` | `str` | `trixie` |
+| `distro_codename` | `str` | `resolute` |
 
 Three fields mirror scalo-rs's audit record. `distro` holds the release the package names were resolved for (`resolute`, `trixie`, `bookworm`, `noble`, `jammy` or `focal`). `unresolved_base_image` records an image whose release could not be derived, and `contradicted_base_image` one that names a different release from the one config stated. Both factories set `distro` from `distro_codename` when scalo knows that release. A contract that names `distro` but not `distro_codename` takes `distro_codename` from it.
 
@@ -38,8 +38,8 @@ Three fields mirror scalo-rs's audit record. `distro` holds the release the pack
 
 `distro_codename` names the base-image suite the package names were
 selected for, and is recorded in the emitted contract so CI can audit
-which suite an image targets. It defaults to `trixie` (Debian 13),
-which is what `python:{python_version}-slim` resolves to. scalo-rs defaults to `resolute` (Ubuntu 26.04), and scalo-py reads a contract that names it.
+which suite an image targets. It defaults to `resolute` (Ubuntu 26.04),
+the release of the default base image. Set it when `base_image` is on another release.
 
 State it explicitly -- never sniff it out of the base-image string.
 `debian:13-slim`, `debian:stable-slim` and any digest-pinned reference
@@ -97,7 +97,7 @@ Check a package name by building the image on the target base, never by reading 
 
 ## No musl, no Alpine
 
-Application images use a glibc base -- Debian slim. `validate_base_image()` returns a mismatch for a base or builder image whose name contains `alpine` or `musl`.
+Application images use a glibc base -- Ubuntu by default. `validate_base_image()` returns a mismatch for a base or builder image whose name contains `alpine` or `musl`.
 
 `confluent-kafka`, scalo's C-linked dependency, publishes manylinux wheels and no musllinux ones. On Alpine, `uv` would build it from source, a much slower build that yields a slower runtime. The builder's `UV_NO_BUILD=1` on the dependency phase turns that into a build failure.
 
