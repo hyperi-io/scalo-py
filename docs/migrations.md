@@ -4,6 +4,22 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.50 -- `KafkaAdmin` changes topic config, and a timestamp reset moves every partition (BEHAVIOUR CHANGE)
+
+`KafkaAdmin.alter_config()`, `set_retention()` and `set_cleanup_policy()` change the topic. They raised `ValueError` on every call.
+
+`reset_offsets_to_timestamp()` and `reset_offsets_to_time()` move a partition whose messages are all older than the time to its end, as `kafka-consumer-groups` does. That partition kept its old offset and was missing from the returned dict. They still raise `KafkaAdminError` when every partition's messages are older.
+
+`KafkaConsumerHealth` counts the partitions this consumer holds in `kafka_consumer_partitions_assigned` and in the imbalance check, where it counted every partition of the topic. An unknown lag no longer lowers `kafka_consumer_lag_total`.
+
+**Consumer adjustment** -- none, unless code reads a missing partition in a reset's result as one left alone.
+
+## 2.32.50 -- Database query metrics (BEHAVIOUR CHANGE)
+
+`db_query`, `track_db_query` and `track_db_query_async` count a cancelled or interrupted query with `status="error"`, where it was `success`. Each `MetricsManager` counts its own queries, where one could be counted under an earlier manager that had been freed.
+
+**Consumer adjustment** -- check any alert on the `error` status, which now includes cancelled queries.
+
 ## 2.32.50 -- Generated artefacts follow a port's protocol and condition (BEHAVIOUR CHANGE)
 
 The Dockerfile, container manifest and Compose fragment write a UDP or SCTP port as `<port>/udp` or `<port>/sctp`, where they wrote it as TCP. A port with a `when` leaves `EXPOSE` and moves to the manifest's `conditional_ports`, and Compose publishes it only when `default_config` turns its listener on. See [`PortContract`](deployment/contract-models.md#portcontract).

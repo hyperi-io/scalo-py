@@ -22,6 +22,7 @@ Reference:
 https://docs.confluent.io/platform/current/clients/confluent-kafka-python/html/index.html
 """
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
 
@@ -417,6 +418,37 @@ class KafkaAdmin:
             raise KafkaAdminError(f"Topic {topic} not found")
         return len(metadata.topics[topic].partitions)
 
+    @staticmethod
+    def _watermarks(
+        consumer: Consumer, topic: str, partitions: list[int], timeout: float
+    ) -> dict[int, tuple[int, int]]:
+        """Return each partition's low and high watermark."""
+        return {
+            partition: broker_call(timeout, consumer.get_watermark_offsets, TopicPartition(topic, partition))
+            for partition in partitions
+        }
+
+    def _reset_offsets(
+        self,
+        group_id: str,
+        topic: str,
+        timeout: float,
+        target: Callable[[Consumer, list[int]], dict[int, int]],
+    ) -> dict[int, int]:
+        """Commit the offsets ``target`` finds for the topic's partitions to the group, and return them."""
+        partitions = list(range(self._get_partition_count(topic, timeout)))
+        consumer = build_client(Consumer, {**self._config, "group.id": group_id, "enable.auto.commit": False})
+        try:
+            offsets = target(consumer, partitions)
+        finally:
+            consumer.close()
+        request = ConsumerGroupTopicPartitions(group_id, [TopicPartition(topic, p, o) for p, o in offsets.items()])
+        try:
+            self._admin.alter_consumer_group_offsets([request], request_timeout=timeout)[group_id].result()
+        except Exception as e:
+            raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
+        return offsets
+
     def reset_offsets_to_timestamp(
         self,
         group_id: str,
@@ -426,8 +458,9 @@ class KafkaAdmin:
     ) -> dict[int, int]:
         """Reset consumer group offsets to a specific timestamp.
 
-        Finds the offset of the first message with timestamp >= timestamp_ms
-        for each partition and commits those offsets.
+        Each partition goes to its first message with timestamp >= timestamp_ms.
+        One whose messages are all older goes to its end, as Kafka's own
+        kafka-consumer-groups does.
 
         Args:
             group_id: Consumer group ID
@@ -439,7 +472,7 @@ class KafkaAdmin:
             Dict of partition -> new offset
 
         Raises:
-            KafkaAdminError: If operation fails
+            KafkaAdminError: The operation failed, or every partition's messages are older
 
         Example:
             # Reset to messages from Jan 1, 2024 00:00 UTC
@@ -449,46 +482,16 @@ class KafkaAdmin:
                 timestamp_ms=1704067200000,
             )
         """
-        partition_count = self._get_partition_count(topic, timeout)
 
-        # Create a temporary consumer to use offsets_for_times
-        consumer_config = self._config.copy()
-        consumer_config["group.id"] = group_id
-        consumer_config["enable.auto.commit"] = False
-        consumer = build_client(Consumer, consumer_config)
-
-        try:
-            # Create TopicPartitions with target timestamp
-            partitions = [TopicPartition(topic, p, timestamp_ms) for p in range(partition_count)]
-
-            # Get offsets for the timestamps
-            result_partitions = broker_call(timeout, consumer.offsets_for_times, partitions)
-
-            # Build new offsets
-            new_offsets = {}
-            commit_partitions = []
-            for tp in result_partitions:
-                if tp.offset >= 0:
-                    new_offsets[tp.partition] = tp.offset
-                    commit_partitions.append(TopicPartition(topic, tp.partition, tp.offset))
-
-            if not commit_partitions:
+        def at_time(consumer: Consumer, partitions: list[int]) -> dict[int, int]:
+            wanted = [TopicPartition(topic, partition, timestamp_ms) for partition in partitions]
+            found = {tp.partition: tp.offset for tp in broker_call(timeout, consumer.offsets_for_times, wanted)}
+            if all(offset < 0 for offset in found.values()):
                 raise KafkaAdminError(f"No valid offsets found for timestamp {timestamp_ms} on {topic}")
+            ends = self._watermarks(consumer, topic, [p for p, offset in found.items() if offset < 0], timeout)
+            return found | {partition: high for partition, (_, high) in ends.items()}
 
-            # Commit the new offsets via AdminClient
-            group_partitions = ConsumerGroupTopicPartitions(group_id, commit_partitions)
-            futures = self._admin.alter_consumer_group_offsets([group_partitions], request_timeout=timeout)
-
-            for group, future in futures.items():
-                try:
-                    future.result()
-                except Exception as e:
-                    raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
-
-            return new_offsets
-
-        finally:
-            consumer.close()
+        return self._reset_offsets(group_id, topic, timeout, at_time)
 
     def reset_offsets_to_time(
         self,
@@ -545,37 +548,11 @@ class KafkaAdmin:
             # Reprocess all messages from the beginning
             admin.reset_offsets_to_earliest("my-group", "my-topic")
         """
-        partition_count = self._get_partition_count(topic, timeout)
 
-        # Create a temporary consumer to get watermarks
-        consumer_config = self._config.copy()
-        consumer_config["group.id"] = group_id
-        consumer_config["enable.auto.commit"] = False
-        consumer = build_client(Consumer, consumer_config)
+        def earliest(consumer: Consumer, partitions: list[int]) -> dict[int, int]:
+            return {p: marks[0] for p, marks in self._watermarks(consumer, topic, partitions, timeout).items()}
 
-        try:
-            new_offsets = {}
-            commit_partitions = []
-
-            for p in range(partition_count):
-                low, high = broker_call(timeout, consumer.get_watermark_offsets, TopicPartition(topic, p))
-                new_offsets[p] = low
-                commit_partitions.append(TopicPartition(topic, p, low))
-
-            # Commit the new offsets via AdminClient
-            group_partitions = ConsumerGroupTopicPartitions(group_id, commit_partitions)
-            futures = self._admin.alter_consumer_group_offsets([group_partitions], request_timeout=timeout)
-
-            for group, future in futures.items():
-                try:
-                    future.result()
-                except Exception as e:
-                    raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
-
-            return new_offsets
-
-        finally:
-            consumer.close()
+        return self._reset_offsets(group_id, topic, timeout, earliest)
 
     def reset_offsets_to_latest(
         self,
@@ -600,34 +577,8 @@ class KafkaAdmin:
             # Skip all existing messages
             admin.reset_offsets_to_latest("my-group", "my-topic")
         """
-        partition_count = self._get_partition_count(topic, timeout)
 
-        # Create a temporary consumer to get watermarks
-        consumer_config = self._config.copy()
-        consumer_config["group.id"] = group_id
-        consumer_config["enable.auto.commit"] = False
-        consumer = build_client(Consumer, consumer_config)
+        def latest(consumer: Consumer, partitions: list[int]) -> dict[int, int]:
+            return {p: marks[1] for p, marks in self._watermarks(consumer, topic, partitions, timeout).items()}
 
-        try:
-            new_offsets = {}
-            commit_partitions = []
-
-            for p in range(partition_count):
-                low, high = broker_call(timeout, consumer.get_watermark_offsets, TopicPartition(topic, p))
-                new_offsets[p] = high
-                commit_partitions.append(TopicPartition(topic, p, high))
-
-            # Commit the new offsets via AdminClient
-            group_partitions = ConsumerGroupTopicPartitions(group_id, commit_partitions)
-            futures = self._admin.alter_consumer_group_offsets([group_partitions], request_timeout=timeout)
-
-            for group, future in futures.items():
-                try:
-                    future.result()
-                except Exception as e:
-                    raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
-
-            return new_offsets
-
-        finally:
-            consumer.close()
+        return self._reset_offsets(group_id, topic, timeout, latest)

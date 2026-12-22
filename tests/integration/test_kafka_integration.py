@@ -1210,11 +1210,16 @@ class TestKafkaConsumerOffsetReset:
             assert admin.reset_offsets_to_time(group_id, topic, when) == {0: 5, 1: 5, 2: 5}
             assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 5, 1: 5, 2: 5}
 
+            # Only partition 1 has a message this late, so the others go to their end.
+            _produce_at(kafka_config, topic, [(1, base + 30_000)])
+            assert admin.reset_offsets_to_timestamp(group_id, topic, base + 20_000) == {0: 7, 1: 7, 2: 7}
+            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 7, 1: 7, 2: 7}
+
             with pytest.raises(KafkaAdminError, match="No valid offsets"):
                 admin.reset_offsets_to_timestamp(group_id, topic, base + 120_000)
             with pytest.raises(KafkaAdminError, match="not found"):
                 admin.reset_offsets_to_earliest(group_id, shared_kafka.topic_name("reset-absent"))
-            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 5, 1: 5, 2: 5}
+            assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 7, 1: 7, 2: 7}
 
 
 @pytest.mark.full
