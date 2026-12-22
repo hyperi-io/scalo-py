@@ -3,6 +3,33 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.50](https://github.com/hyperi-io/scalo-py/compare/v2.32.49...v2.32.50) (2026-12-22)
+
+### Bug Fixes
+
+* **api:** settle tasks and fix responses ([2c84df6](https://github.com/hyperi-io/scalo-py/commit/2c84df6f82a869c202b39a1083128e81378cb319))
+* **cli:** print errors whole and guard spec calls ([ca8ff02](https://github.com/hyperi-io/scalo-py/commit/ca8ff028f292968f2eab454fbc269906fa98b3ef))
+* **concurrency:** stop spinning while waiting on cancellation ([37f1fdf](https://github.com/hyperi-io/scalo-py/commit/37f1fdf97db9e075dc791e68e7639ba9445fa454))
+* **config:** preserve data during merges and writes ([97a6c7f](https://github.com/hyperi-io/scalo-py/commit/97a6c7f58c4c309b03c65a12b3f984c9f68152b7))
+* **config:** switch branches cleanly and expand targets ([f040af4](https://github.com/hyperi-io/scalo-py/commit/f040af43c6adf72a5c26becf4a61236ccf9ecbeb))
+* **ddl:** quote a cluster name with a hyphen ([3dfe602](https://github.com/hyperi-io/scalo-py/commit/3dfe602535e56b76906fe7ce0b14e4e836d8c33d))
+* **deployment:** follow a port's protocol and condition ([7bd434e](https://github.com/hyperi-io/scalo-py/commit/7bd434e63414a5fa85c1838fd26d82f48694b46d))
+* **health:** keep one event loop for each probe ([af2d6de](https://github.com/hyperi-io/scalo-py/commit/af2d6de1226161037af8c80ae0c8daa5c667a295))
+* **http:** split origins and replace headers ([5320c14](https://github.com/hyperi-io/scalo-py/commit/5320c1497772e68aabf98951f038b4f195867d8e))
+* **kafka:** move every partition on a timestamp reset ([b482e42](https://github.com/hyperi-io/scalo-py/commit/b482e427d535d21913b0ede53f95b1f05a7ff0e5))
+* **kafka:** send topic config changes in the form librdkafka takes ([bb1df92](https://github.com/hyperi-io/scalo-py/commit/bb1df92a68d151f7cfce8778523c4aff1657d5bf))
+* **logger:** mask formatted records and traces ([5418c0b](https://github.com/hyperi-io/scalo-py/commit/5418c0bb76c9ce6d00d17c8e49c8000f65a25fcd))
+* **mcp:** preview the resource a write names ([87e15d3](https://github.com/hyperi-io/scalo-py/commit/87e15d38724579226048a6c14f04b5857529914d))
+* **metrics:** count each manager's database queries as its own ([128a2e6](https://github.com/hyperi-io/scalo-py/commit/128a2e6839beeb8b9aa4ccde57d76e53738b8628))
+* **metrics:** keep the scrape and handles intact ([a209867](https://github.com/hyperi-io/scalo-py/commit/a209867b5504b284757a78dc65ec4567cb6cd244))
+* **outbound:** reject encoded and metadata hosts ([18a701d](https://github.com/hyperi-io/scalo-py/commit/18a701dd6b6c19e72ce4c5c7d91c44dff391cffa))
+* **resilience:** share one outage between callers ([dbd7598](https://github.com/hyperi-io/scalo-py/commit/dbd75986d158a0a383fcd3a65e7a26d9ec486eba))
+* **secrets:** correct AWS, GCP and file provider results ([8749839](https://github.com/hyperi-io/scalo-py/commit/8749839041ab809ab2dc22914d6dde8798721174))
+* **secrets:** stop token leaks and stale denied reads ([8028a6a](https://github.com/hyperi-io/scalo-py/commit/8028a6a8573176da63e0faf0a630d1d08a17f324))
+* **secrets:** survive cache, loop and config faults ([d0ace9c](https://github.com/hyperi-io/scalo-py/commit/d0ace9c83ed18aa26901451ad728687a74e4d789))
+* **tracing:** honour OTEL_SERVICE_NAME ([cd6e59d](https://github.com/hyperi-io/scalo-py/commit/cd6e59dfa213bdb259fc031a345577969e6284b9))
+* **version-check:** default on a bad timeout ([405d6b2](https://github.com/hyperi-io/scalo-py/commit/405d6b2f6d9445e4327a461a5dc030d1d5611f50))
+
 ## [2.32.49](https://github.com/hyperi-io/scalo-py/compare/v2.32.48...v2.32.49) (2026-12-22)
 
 ### Bug Fixes
