@@ -310,9 +310,21 @@ class Page[T](BaseModel):
     total_size: int | None = None
 
 
+def _ordered(value: Any) -> Any:
+    """``value`` with every set as a sorted list, because a set's own order differs from process to process."""
+    if isinstance(value, set | frozenset):
+        items = [to_jsonable_python(_ordered(item)) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
+    if isinstance(value, Mapping):
+        return {key: _ordered(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_ordered(item) for item in value]
+    return value
+
+
 def _fingerprint(query: ListQuery, bound: Mapping[str, Any] | None) -> str:
     """Everything that shapes the list, which a token is bound to."""
-    shape = [query.path, query.filter, [str(key) for key in query.order_by], to_jsonable_python(bound or {})]
+    shape = [query.path, query.filter, [str(key) for key in query.order_by], to_jsonable_python(_ordered(bound or {}))]
     # Appended only when set, so a token issued before search existed still opens.
     if query.search is not None:
         shape.append(query.search)

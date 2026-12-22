@@ -78,6 +78,13 @@ def test_an_oversized_body_gets_a_413_naming_its_setting(client, send):
     assert "MYAPP_API__MAX_REQUEST_BODY_BYTES" in problem["detail"]
 
 
+def test_with_no_env_prefix_the_413_names_no_env_var(client, monkeypatch):
+    monkeypatch.setattr(_env_compat, "_prefix_override", "")
+    detail = client.post("/items", content=b"x" * 500).json()["detail"]
+    assert "Raise api.max_request_body_bytes to accept" in detail
+    assert "__" not in detail
+
+
 @pytest.mark.parametrize(("size", "status"), [(900, 200), (1_100, 413)])
 def test_a_route_with_its_own_limit_takes_that_limit(client, size, status):
     response = client.put("/uploads", content=b"x" * size)

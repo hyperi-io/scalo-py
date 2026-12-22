@@ -28,6 +28,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.constants import REF_TEMPLATE
 from fastapi.responses import JSONResponse
+from fastapi.utils import is_body_allowed_for_status_code
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
@@ -232,6 +233,9 @@ def install_problem_handlers(
     prefixes = sorted((envelopes or {}).items(), key=lambda item: len(item[0]), reverse=True)
 
     def respond(request: Request, problem: Problem, headers: Mapping[str, str] | None = None) -> Response:
+        # A 1xx, 204, 205 or 304 has no body, and writing one breaks the connection for the next request.
+        if not is_body_allowed_for_status_code(problem.status):
+            return Response(status_code=problem.status, headers=dict(headers or {}))
         path = request.url.path
         for prefix, render in prefixes:
             if path.startswith(prefix):

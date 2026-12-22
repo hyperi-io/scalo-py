@@ -56,6 +56,10 @@ def _app(*, catch_unhandled: bool = True) -> FastAPI:
     def create(body: Body, limit: int = 10) -> dict:
         return {}
 
+    @app.get("/status/{status}")
+    def bodyless(status: int) -> dict:
+        raise HTTPException(status_code=status, headers={"ETag": '"abc"'})
+
     @app.get("/boom")
     def boom() -> dict:
         raise RuntimeError("secret internals")
@@ -103,6 +107,12 @@ class TestResponses:
         body = client.get("/http-dict").json()
 
         assert (body["code"], body["detail"], body["context"]) == ("forbidden", "Denied", {"action": "a:b"})
+
+    @pytest.mark.parametrize("status", [204, 205, 304])
+    def test_a_status_with_no_body_sends_none(self, client, status):
+        response = client.get(f"/status/{status}")
+
+        assert (response.status_code, response.content, response.headers["etag"]) == (status, b"", '"abc"')
 
     def test_an_unknown_route_answers_a_problem(self, client):
         response = client.get("/nowhere")

@@ -59,7 +59,7 @@ class TestEtags:
         assert format_etag("3f2a", weak=True) == 'W/"3f2a"'
         assert format_etag('W/"x"') == 'W/"x"'
 
-    @pytest.mark.parametrize("value", ['a"b', "a b", "a\x01"])
+    @pytest.mark.parametrize("value", ['a"b', "a b", "a\x01", "3f2a\n"])
     def test_format_etag_refuses_what_a_header_cannot_carry(self, value):
         with pytest.raises(ValueError):
             format_etag(value)

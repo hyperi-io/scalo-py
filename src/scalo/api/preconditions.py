@@ -78,7 +78,7 @@ def format_etag(value: str, *, weak: bool = False) -> str:
     """
     if _ENTITY_TAG.fullmatch(value):
         return value.strip()
-    if not _OPAQUE.match(value):
+    if not _OPAQUE.fullmatch(value):
         raise ValueError(f"an entity-tag may not hold quotes, spaces or control characters: {value!r}")
     return str(EntityTag(value, weak=weak))
 

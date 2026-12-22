@@ -160,6 +160,23 @@ class TestPaginate:
         with pytest.raises(ProblemError, match="expired"):
             decode_page_token(ListQuery(page_size=2, page_token=old))
 
+    @pytest.mark.parametrize("wrap", [dict, lambda pair: {"by": [dict(pair)]}], ids=["flat", "nested"])
+    def test_a_bound_set_fingerprints_the_same_in_any_iteration_order(self, wrap):
+        # 0 and 8 collide in a small set, so each keeps the order it was added in, as two processes can.
+        first, second = set(), set()
+        for item in (0, 8):
+            first.add(item)
+        for item in (8, 0):
+            second.add(item)
+        assert list(first) != list(second)
+        query = ListQuery(page_size=2)
+        token = encode_page_token(2, query, bound=wrap({"ids": first}))
+
+        sent = ListQuery(page_size=2, page_token=token)
+        assert decode_page_token(sent, bound=wrap({"ids": second})) == 2
+        with pytest.raises(ProblemError, match="page_token"):
+            decode_page_token(sent, bound=wrap({"ids": {0, 9}}))
+
     def test_a_token_carries_no_ciphertext(self):
         token = encode_page_token(2, ListQuery(page_size=2))
 
