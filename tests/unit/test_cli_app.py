@@ -12,6 +12,7 @@ Tests CommonArgs, VersionInfo, error types, and ServiceApp lifecycle
 using Typer's CliRunner for CLI integration testing.
 """
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -508,6 +509,18 @@ class TestServiceApp:
             assert backend._provider._sdk_config.resource.attributes["service.version"] == "7.7.7"
         finally:
             backend.stop_auto_update()
+
+    @pytest.mark.parametrize("names", [[], ["settings.yaml"], ["defaults.yaml", "settings.yaml"]])
+    def test_config_check_names_the_settings_files_it_read(self, monkeypatch, tmp_path, names):
+        for name in names:
+            (tmp_path / name).write_text("currency: AUD\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        for name in ("TEST_SYNC_CONFIG", "CLI_CONFIG"):
+            monkeypatch.delenv(name, raising=False)
+        result = runner.invoke(_build_typer_app(_SyncApp()), ["config-check"])
+        assert result.exit_code == 0
+        shown = next(line for line in result.output.splitlines() if line.split()[:1] == ["config"])
+        assert [Path(part).name for part in shown.split(maxsplit=1)[1].split(", ")] == (names or ["(defaults)"])
 
     def test_check_config_can_fail_config_check(self):
         app = _RefusingApp()

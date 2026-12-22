@@ -224,7 +224,7 @@ The environment is a container only on container evidence: a K8s service-account
 
 ## Sensitive masking
 
-scalo has no `/config` endpoint, and `config-check` prints the service name, the config path, the log level and format, and the metrics address.
+scalo has no `/config` endpoint, and `config-check` prints the service name, the config files it read, the log level and format, and the metrics address.
 
 The config accessors return values as set, unmasked: `settings.database.password` is the password, and `get_container_config()` and `get_standard_env_vars()` include `POSTGRES_PASSWORD`, `MYSQL_PASSWORD`, `MONGO_PASSWORD` and `CLICKHOUSE_PASSWORD` when the environment sets them.
 
