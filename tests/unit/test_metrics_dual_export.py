@@ -383,3 +383,25 @@ class TestOTelNotInstalled:
 
         assert manager._actual_backend == "prometheus"
         assert manager._backend.enabled
+
+
+@pytest.mark.parametrize("convert", [True, False], ids=["converted", "as-written"])
+def test_label_values_are_the_text_prometheus_holds(convert):
+    """``1`` and ``"1"`` are one series, and a lone surrogate must not fail the scrape."""
+    config = {"otel": {"enabled": False, "auto_convert_names": convert}}
+    metrics = create_metrics("label-text", backend="opentelemetry", backend_config=config)
+    try:
+        gauge = metrics.gauge(f"label_text_up_{int(convert)}", "Shard up", ["shard"])
+        gauge.labels(shard=1).set(10)
+        gauge.labels(shard="1").set(20)
+        files = metrics.counter(f"label_text_files_{int(convert)}_total", "Files", ["file"])
+        files.labels(file="bad\udc80").inc()
+
+        lines = metrics.metrics_text.splitlines()
+
+        (series,) = [line for line in lines if line.startswith(f"label_text_up_{int(convert)}{{")]
+        assert series.endswith(" 20.0")
+        (counted,) = [line for line in lines if line.startswith(f"label_text_files_{int(convert)}_total{{")]
+        assert 'file="bad\\\\udc80"' in counted
+    finally:
+        metrics.stop_auto_update()
