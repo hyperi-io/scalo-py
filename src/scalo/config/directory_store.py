@@ -477,27 +477,28 @@ class DirectoryConfigStore:
 
         Raises:
             RuntimeError: If not a git repo.
-            ValueError: If branch doesn't exist and create=False.
+            ValueError: If branch doesn't exist and create=False, or a file has uncommitted changes.
         """
         if not self._is_git or self._repo is None:
             raise RuntimeError("Directory is not a git repository")
 
         ref_name = Ref(f"refs/heads/{branch}".encode())
-        existing = self.list_branches()
 
-        if branch in existing:
-            # Switch HEAD to point at existing branch
-            self._repo.refs.set_symbolic_ref(HEADREF, ref_name)
-            # Update working tree
-            self._checkout_head()
-        elif create:
-            # Create branch from current HEAD, then switch
-            head_sha = self._repo.head()
-            self._repo.refs[ref_name] = head_sha
-            self._repo.refs.set_symbolic_ref(HEADREF, ref_name)
-            # Working tree already matches HEAD, no checkout needed
-        else:
-            raise ValueError(f"Branch '{branch}' does not exist. Use create=True to create it.")
+        with self._repo_lock:
+            existing = self.list_branches()
+            if branch not in existing and not create:
+                raise ValueError(f"Branch '{branch}' does not exist. Use create=True to create it.")
+            if branch != self.current_branch:
+                if changed := self._uncommitted():
+                    raise ValueError(
+                        f"Cannot switch to branch '{branch}' with uncommitted changes to: {', '.join(changed)}"
+                    )
+                if branch in existing:
+                    git.checkout(self._repo, target=branch)
+                else:
+                    # A new branch starts at HEAD, so the working tree already matches it.
+                    self._repo.refs[ref_name] = self._repo.head()
+                    self._repo.refs.set_symbolic_ref(HEADREF, ref_name)
 
         logger.info(f"Switched to branch: {branch}")
 
@@ -823,26 +824,15 @@ class DirectoryConfigStore:
             self._repo = None
             return False
 
-    def _checkout_head(self) -> None:
-        """Update working tree to match HEAD (after branch switch)."""
+    def _uncommitted(self) -> list[str]:
+        """Return the files that differ from HEAD, untracked ones included and ignored ones not."""
         if self._repo is None:
-            return
-        try:
-            from dulwich.index import build_index_from_tree
-            from dulwich.objects import Commit
-
-            head_commit = self._repo[self._repo.head()]
-            if not isinstance(head_commit, Commit):
-                raise TypeError(f"HEAD names a {type(head_commit).__name__}, not a commit")
-            index_path = os.path.join(self._repo.controldir(), "index")
-            build_index_from_tree(
-                self._repo.path,
-                index_path,
-                self._repo.object_store,
-                head_commit.tree,
-            )
-        except Exception as e:
-            logger.error(f"Failed to checkout HEAD: {e}")
+            return []
+        status = git.status(self._repo, untracked_files="all")
+        paths = [*status.unstaged, *status.untracked]
+        for staged in status.staged.values():
+            paths.extend(staged)
+        return sorted({os.fsdecode(path) for path in paths})
 
     def _git_commit(self, file_paths: list[Path], message: str, author: str | None = None) -> None:
         """Stage and commit files using dulwich."""
