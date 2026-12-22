@@ -17,6 +17,7 @@ import logging
 import os
 import threading
 from collections.abc import Callable, Mapping
+from dataclasses import astuple
 from typing import Any
 
 from scalo._env_compat import env_var
@@ -52,7 +53,7 @@ _NO_OPENBAO = (
 
 # One provider per connection, so it logs in once and later lookups reuse its client.
 _vault_providers: dict[bytes, SecretProvider] = {}
-_aws_providers: dict[tuple[str | None, str | None], SecretProvider] = {}
+_aws_providers: dict[bytes, SecretProvider] = {}
 # Held across a provider build, so concurrent first lookups build it once.
 _providers_lock = threading.Lock()
 
@@ -195,7 +196,7 @@ def _resolve_vault(path: str, key: str) -> str:
 
 
 def _resolve_aws(secret_id: str, key: str | None) -> str:
-    """Look up an ``aws:`` spec through the shared provider for the configured region and endpoint."""
+    """Look up an ``aws:`` spec through the shared provider for the configured AWS settings."""
     from scalo.secrets.providers.aws import BOTO3_AVAILABLE
 
     if not BOTO3_AVAILABLE:
@@ -241,7 +242,10 @@ def _vault_lookup_config() -> OpenBaoConfig:
     if openbao is None and section.get("vault"):
         _deprecated("secrets.vault", "secrets.openbao")
         openbao = section["vault"]
-    config = _openbao_config(openbao) if openbao is not None else _openbao_config_from_env()
+    try:
+        config = _openbao_config(openbao) if openbao is not None else _openbao_config_from_env()
+    except ValueError as exc:
+        raise VaultCredentialError(str(exc)) from None
     if config is None:
         raise VaultCredentialError(_NO_OPENBAO)
     return config
@@ -253,7 +257,10 @@ def _aws_lookup_config() -> AWSConfig:
     ``AWS_ENDPOINT_URL`` is read here, not left to botocore, so it keys the shared provider.
     """
     section = _secrets_section(AwsCredentialError)
-    config = SecretsManager._parse_aws_config(section.get("aws") or {})
+    try:
+        config = SecretsManager._parse_aws_config(section.get("aws") or {})
+    except ValueError as exc:
+        raise AwsCredentialError(str(exc)) from None
     if config.endpoint_url is None:
         config.endpoint_url = os.environ.get("AWS_ENDPOINT_URL") or None
     return config
@@ -297,10 +304,10 @@ def _shared_vault_provider(config: OpenBaoConfig) -> SecretProvider:
 
 
 def _shared_aws_provider(config: AWSConfig) -> SecretProvider:
-    """Return the provider every lookup against this region and endpoint shares, building it on the first."""
+    """Return the provider every lookup with these settings shares, building it on the first."""
     from scalo.secrets.providers.aws import AWSProvider
 
-    key = (config.region, config.endpoint_url)
+    key = hashlib.sha256(repr(astuple(config)).encode("utf-8")).digest()
     with _providers_lock:
         provider = _aws_providers.get(key)
         if provider is None:

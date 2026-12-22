@@ -33,6 +33,10 @@ sm = SecretsManager.from_config({
 
 A configured provider falls back to the usual env vars for a key the dict leaves out: the `VAULT_*` names in [OpenBao connection](#openbao-connection), `AWS_REGION`, `AWS_DEFAULT_REGION`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_VAULT_URL`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. The cache and fallback settings read `SECRETS_CACHE_DIR`, `SECRETS_CACHE_TTL`, `SECRETS_CACHE_KEY` and `SECRETS_ENV_PREFIX`, as `<PREFIX>_SECRETS_CACHE_DIR` and so on under an env prefix.
 
+A token, role id, secret id, AWS key or Azure client secret is used without the white space around it. One that still holds a control character raises `ValueError`, which names the field and never the value. A secret a provider returns is not touched.
+
+For AWS, GCP and Azure, `timeout_secs` (default 30) bounds one whole call, the SDK's retries included, and a call that overruns raises `ProviderError`. `0` sets no limit. A sync create, update or delete waits for the SDK's own timeouts, so a write reported as failed does not land later.
+
 ## OpenBao connection
 
 Each key the `openbao` section leaves out is read from Vault's own env name, the one the `vault` and `bao` CLIs read:
@@ -122,4 +126,4 @@ When a named source's read fails -- a `ProviderError`, a provider left out of th
 2. else `{env_prefix}_{NAME.upper()}` when the manager has an `env_prefix` (the config's `env_prefix`, else `SECRETS_ENV_PREFIX`)
 3. else `NAME.upper()` (no prefix)
 
-An unset variable does not fall through to the next one. For `env_prefix="APP"` and source `db_password`, the manager reads `APP_DB_PASSWORD` only, so a set `DB_PASSWORD` is never used. The fallback is logged at WARNING, naming the source and the variable.
+The variable holds the value of the source's own `key`, so a `get` asking for another key raises the provider's error. An unset variable does not fall through to the next one. For `env_prefix="APP"` and source `db_password`, the manager reads `APP_DB_PASSWORD` only, so a set `DB_PASSWORD` is never used. The fallback is logged at WARNING, naming the source and the variable.

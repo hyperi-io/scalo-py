@@ -6,6 +6,7 @@ import pytest
 
 from scalo.secrets.types import (
     AWSConfig,
+    AzureConfig,
     CacheConfig,
     OpenBaoConfig,
     ProviderType,
@@ -342,3 +343,29 @@ class TestSecretFilter:
         assert f.prefix == "secret/"
         assert f.tags == {"team": "platform"}
         assert f.pattern == "*_key"
+
+
+@pytest.mark.parametrize(
+    ("config_type", "fields"),
+    [
+        (OpenBaoConfig, {"token": "t-1", "role_id": "r-1", "secret_id": "s-1"}),
+        (AWSConfig, {"access_key_id": "made-up-id", "secret_access_key": "made-up-key"}),
+        (AzureConfig, {"tenant_id": "made-up-tenant", "client_id": "made-up-client", "client_secret": "made-up-pw"}),
+    ],
+    ids=["openbao", "aws", "azure"],
+)
+def test_a_credential_is_trimmed_and_one_with_a_control_character_is_refused(config_type, fields):
+    """A newline left on a token by the file or env it came from must not reach a header, or an error."""
+    required = {OpenBaoConfig: {"address": "https://bao:8200"}, AzureConfig: {"vault_url": "https://v.invalid"}}
+    base = required.get(config_type, {})
+
+    trimmed = config_type(**base, **{name: f" \t{value}\r\n" for name, value in fields.items()})
+    assert {name: getattr(trimmed, name) for name in fields} == fields
+    blank = config_type(**base, **dict.fromkeys(fields, "\n"))
+    assert {getattr(blank, name) for name in fields} == {None}
+
+    for name, value in fields.items():
+        with pytest.raises(ValueError, match="control character") as caught:
+            config_type(**base, **{name: f"{value}\nsecond-line"})
+        assert value not in str(caught.value)
+        assert name in str(caught.value)

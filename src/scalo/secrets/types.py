@@ -22,6 +22,29 @@ class ProviderType(Enum):
     KUBERNETES = "kubernetes"
 
 
+def clean_credential(value: object, name: str) -> str | None:
+    """Return a credential without surrounding white space, or None when nothing is left.
+
+    For what a provider sends to authenticate, never for a secret's value, which callers get unchanged.
+
+    Args:
+        value: The credential as config, env or a file holds it.
+        name: What it is, for the error.
+
+    Returns:
+        The trimmed text, or None.
+
+    Raises:
+        ValueError: It still holds a control character. The message never carries the value.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if any(char < " " or "\x7f" <= char <= "\x9f" for char in text):
+        raise ValueError(f"{name} holds a control character")
+    return text or None
+
+
 @dataclass
 class SecretValue:
     """Represents a fetched secret with metadata."""
@@ -170,6 +193,16 @@ class OpenBaoConfig:
     timeout_secs: int = 60
     """Seconds one request may take, a login included. ``0`` sets no limit. 60 is the Vault CLI's default."""
 
+    def __post_init__(self) -> None:
+        """Trim each credential.
+
+        Raises:
+            ValueError: One holds a control character.
+        """
+        self.token = clean_credential(self.token, "OpenBao token")
+        self.role_id = clean_credential(self.role_id, "OpenBao role_id")
+        self.secret_id = clean_credential(self.secret_id, "OpenBao secret_id")
+
     def validate(self, is_production: bool) -> None:
         """Refuse settings the deployment profile doesn't permit, as scalo-rs's ``OpenBaoConfig::validate`` does.
 
@@ -205,7 +238,7 @@ class AWSConfig:
     """Custom endpoint URL (for LocalStack)."""
 
     timeout_secs: int = 30
-    """Request timeout in seconds."""
+    """Seconds one call may take, retries included. ``0`` sets no limit."""
 
     kms_key_id: str | None = None
     """KMS key ID, ARN or alias that encrypts secrets this provider creates. None = the AWS managed key."""
@@ -214,11 +247,13 @@ class AWSConfig:
     """Days a deleted secret stays recoverable: None = the AWS default (30), 0 = delete at once, or 7-30."""
 
     def __post_init__(self) -> None:
-        """Refuse a recovery window AWS would reject.
+        """Trim each credential and refuse a recovery window AWS would reject.
 
         Raises:
-            ValueError: ``recovery_window_days`` is not None, 0 or 7-30.
+            ValueError: A credential holds a control character, or ``recovery_window_days`` is not None, 0 or 7-30.
         """
+        self.access_key_id = clean_credential(self.access_key_id, "AWS access_key_id")
+        self.secret_access_key = clean_credential(self.secret_access_key, "AWS secret_access_key")
         window = self.recovery_window_days
         if window is None:
             return
@@ -238,7 +273,7 @@ class GCPConfig:
     """Path to service account JSON key file. None = Application Default Credentials."""
 
     timeout_secs: int = 30
-    """Request timeout in seconds."""
+    """Seconds one call may take, retries included. ``0`` sets no limit."""
 
 
 @dataclass
@@ -259,7 +294,17 @@ class AzureConfig:
     None = DefaultAzureCredential chain."""
 
     timeout_secs: int = 30
-    """Request timeout in seconds."""
+    """Seconds one call may take, retries included. ``0`` sets no limit."""
+
+    def __post_init__(self) -> None:
+        """Trim each credential.
+
+        Raises:
+            ValueError: One holds a control character.
+        """
+        self.tenant_id = clean_credential(self.tenant_id, "Azure tenant_id")
+        self.client_id = clean_credential(self.client_id, "Azure client_id")
+        self.client_secret = clean_credential(self.client_secret, "Azure client_secret")
 
 
 _SERVICE_ACCOUNT_DIR = "/var/run/secrets/kubernetes.io/serviceaccount"

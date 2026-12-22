@@ -608,6 +608,25 @@ def test_an_unrecognised_intercept_stdlib_value_keeps_the_bridge_on_and_says_so(
         assert config_module.get_logging_config()["intercept_stdlib"] is True
 
 
+@pytest.mark.parametrize("key", ["color", "caller", "console"])
+def test_a_logging_flag_that_is_no_boolean_is_refused_by_name(logging_settings, monkeypatch, key):
+    for name in ("LOG_COLOR", "NO_COLOR", "LOG_CALLER"):
+        monkeypatch.delenv(name, raising=False)
+    logging_settings.set(f"logging.{key}", "enabled")
+
+    with pytest.raises(ValueError, match=f"logging.{key}"):
+        config_module.get_logging_config()
+
+
+@pytest.mark.parametrize("key", ["color", "caller", "console"])
+def test_a_logging_flag_reads_an_off_word_as_off(logging_settings, monkeypatch, key):
+    for name in ("LOG_COLOR", "NO_COLOR", "LOG_CALLER"):
+        monkeypatch.delenv(name, raising=False)
+    logging_settings.set(f"logging.{key}", "False")
+
+    assert config_module.get_logging_config()[key] is False
+
+
 @pytest.mark.parametrize(
     ("caller", "config_format", "named"),
     [

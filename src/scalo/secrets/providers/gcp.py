@@ -13,7 +13,7 @@ import logging
 from datetime import UTC, datetime
 from typing import override
 
-from scalo.secrets.providers.base import HealthLog, VersionedProvider, json_key
+from scalo.secrets.providers.base import HealthLog, VersionedProvider, deadline, json_key
 
 from ..exceptions import (
     ProviderError,
@@ -133,6 +133,7 @@ class GCPProvider(VersionedProvider):
             return data
         return json_key(data, path, key, self.name)
 
+    @deadline
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from GCP Secret Manager.
 
@@ -156,13 +157,16 @@ class GCPProvider(VersionedProvider):
             return SecretValue(data=data, fetched_at=datetime.now(UTC), version=version, source=self.name)
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except (PermissionDenied, Unauthenticated) as e:
-            raise ProviderError(self.name, f"authentication/permission error: {e}")
+        except PermissionDenied:
+            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
+        except Unauthenticated as e:
+            raise ProviderError(self.name, f"authentication error: {e}")
         except SecretNotFoundError, ProviderError:
             raise
         except Exception as e:
             raise ProviderError(self.name, f"request failed: {e}")
 
+    @deadline
     def get_sync(self, path: str, key: str | None = None) -> SecretValue:
         """Get secret from GCP Secret Manager (sync).
 
@@ -186,16 +190,20 @@ class GCPProvider(VersionedProvider):
             return SecretValue(data=data, fetched_at=datetime.now(UTC), version=version, source=self.name)
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except (PermissionDenied, Unauthenticated) as e:
-            raise ProviderError(self.name, f"authentication/permission error: {e}")
+        except PermissionDenied:
+            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
+        except Unauthenticated as e:
+            raise ProviderError(self.name, f"authentication error: {e}")
         except SecretNotFoundError, ProviderError:
             raise
         except Exception as e:
             raise ProviderError(self.name, f"request failed: {e}")
 
+    @deadline
     async def _probe_async(self) -> None:
         await self._get_async_client().list_secrets(request={"parent": self._parent(), "page_size": 1})
 
+    @deadline
     def _probe_sync(self) -> None:
         self._get_sync_client().list_secrets(request={"parent": self._parent(), "page_size": 1})
 
@@ -313,6 +321,7 @@ class GCPProvider(VersionedProvider):
     # --- List ---
 
     @override
+    @deadline
     async def list_async(self, filter: SecretFilter | None = None) -> list[str]:
         try:
             async_client = self._get_async_client()
@@ -333,6 +342,7 @@ class GCPProvider(VersionedProvider):
             raise ProviderError(self.name, f"list failed: {e}")
 
     @override
+    @deadline
     def list_sync(self, filter: SecretFilter | None = None) -> list[str]:
         try:
             client = self._get_sync_client()
@@ -354,6 +364,7 @@ class GCPProvider(VersionedProvider):
     # --- Metadata ---
 
     @override
+    @deadline
     async def get_metadata_async(self, path: str) -> SecretMetadata:
         try:
             async_client = self._get_async_client()
@@ -381,6 +392,7 @@ class GCPProvider(VersionedProvider):
             raise ProviderError(self.name, f"get_metadata {path} failed: {e}")
 
     @override
+    @deadline
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         try:
             client = self._get_sync_client()
@@ -408,6 +420,7 @@ class GCPProvider(VersionedProvider):
     # --- Create ---
 
     @override
+    @deadline
     async def create_async(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         try:
             async_client = self._get_async_client()
@@ -454,6 +467,7 @@ class GCPProvider(VersionedProvider):
 
     # --- Update ---
 
+    @deadline
     async def update_async(self, path: str, value: bytes) -> SecretMetadata:
         """Update by adding a new SecretVersion.
 
@@ -498,6 +512,7 @@ class GCPProvider(VersionedProvider):
 
     # --- Delete ---
 
+    @deadline
     async def delete_async(self, path: str) -> None:
         """Delete the entire Secret resource (all versions)."""
         try:
@@ -529,6 +544,7 @@ class GCPProvider(VersionedProvider):
     # --- Versioning ---
 
     @override
+    @deadline
     async def get_version_async(self, path: str, version: str, key: str | None = None) -> SecretValue:
         try:
             async_client = self._get_async_client()
@@ -552,6 +568,7 @@ class GCPProvider(VersionedProvider):
             raise ProviderError(self.name, f"get_version {path}@{version} failed: {e}")
 
     @override
+    @deadline
     def get_version_sync(self, path: str, version: str, key: str | None = None) -> SecretValue:
         try:
             client = self._get_sync_client()
@@ -572,6 +589,7 @@ class GCPProvider(VersionedProvider):
             raise ProviderError(self.name, f"get_version {path}@{version} failed: {e}")
 
     @override
+    @deadline
     async def list_versions_async(self, path: str) -> list[SecretMetadata]:
         try:
             async_client = self._get_async_client()
@@ -592,6 +610,7 @@ class GCPProvider(VersionedProvider):
             raise ProviderError(self.name, f"list_versions {path} failed: {e}")
 
     @override
+    @deadline
     def list_versions_sync(self, path: str) -> list[SecretMetadata]:
         try:
             client = self._get_sync_client()

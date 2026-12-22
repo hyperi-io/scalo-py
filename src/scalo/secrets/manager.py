@@ -266,6 +266,8 @@ class SecretsManager:
         self._identities: dict[str, tuple[str, ...]] = {}
         # Bumped by every change to a path, so a read that began before the change caches nothing.
         self._generations: dict[tuple[str, str], int] = {}
+        # Bumped by clear_cache, so a read that began before it caches nothing.
+        self._clears = 0
         # Held across a generation check and the cache writes it allows, and across a change's eviction.
         self._store_lock = threading.Lock()
         # Provider name -> error type its health check last raised, so a probe loop logs one outage once.
@@ -379,7 +381,9 @@ class SecretsManager:
             refresh_interval_secs=cache_cfg.get("refresh_interval_secs", 1800),
             refresh_jitter_secs=cache_cfg.get("refresh_jitter_secs", 300),
             encryption_key=encryption_key,
-            allow_plaintext_disk_cache=cache_cfg.get("allow_plaintext_disk_cache", False),
+            allow_plaintext_disk_cache=read_bool(
+                cache_cfg.get("allow_plaintext_disk_cache"), "secrets.cache.allow_plaintext_disk_cache", default=False
+            ),
         )
 
         env_prefix = config.get("env_prefix") or control_var("SECRETS_ENV_PREFIX")
@@ -454,11 +458,12 @@ class SecretsManager:
             "timeout_secs",
             "conflict_retries",
         )
-        return KubernetesConfig(
-            secret_name=cfg["secret_name"],
-            tls_exception=_tls_exception(cfg),
-            **{name: cfg[name] for name in optional if name in cfg},
-        )
+        settings = {name: cfg[name] for name in optional if name in cfg}
+        if "allow_insecure_http" in settings:
+            settings["allow_insecure_http"] = read_bool(
+                settings["allow_insecure_http"], "secrets.kubernetes.allow_insecure_http", default=False
+            )
+        return KubernetesConfig(secret_name=cfg["secret_name"], tls_exception=_tls_exception(cfg), **settings)
 
     async def get(
         self,
@@ -468,7 +473,8 @@ class SecretsManager:
     ) -> SecretValue:
         """Get secret by name or file path.
 
-        If name matches a configured source, uses that source.
+        If name matches a configured source, uses that source, with ``key`` in place of the source's own.
+        The source's ENV fallback holds the value of its own key, so it answers no other.
         Otherwise treats as file path (backwards compatible).
 
         Args:
@@ -490,7 +496,7 @@ class SecretsManager:
 
         # Check if it's a named source
         if name_or_path in self._sources:
-            return await self._get_by_source(name_or_path)
+            return await self._get_by_source(name_or_path, key)
 
         # Treat as file path (backwards compatible)
         return await self._get_from_provider("file", name_or_path, key)
@@ -517,7 +523,7 @@ class SecretsManager:
 
         # Check if it's a named source
         if name_or_path in self._sources:
-            return self._get_by_source_sync(name_or_path)
+            return self._get_by_source_sync(name_or_path, key)
 
         # Treat as file path
         return self._get_from_provider_sync("file", name_or_path, key)
@@ -652,7 +658,10 @@ class SecretsManager:
         """
         provider_name = provider or "file"
         p = self._get_provider(provider_name)
-        return await p.create_async(path, value, tags)
+        try:
+            return await p.create_async(path, value, tags)
+        finally:
+            self._forget(provider_name, path)
 
     def create_sync(
         self,
@@ -664,7 +673,10 @@ class SecretsManager:
         """Create a new secret (sync)."""
         provider_name = provider or "file"
         p = self._get_provider(provider_name)
-        return p.create_sync(path, value, tags)
+        try:
+            return p.create_sync(path, value, tags)
+        finally:
+            self._forget(provider_name, path)
 
     async def update(
         self,
@@ -977,17 +989,17 @@ class SecretsManager:
             OSError: A disk entry could not be removed, so it could still be served.
         """
         with self._store_lock:
-            self._generations[(provider_name, path)] = self._generation(provider_name, path) + 1
+            self._generations[(provider_name, path)] = self._generations.get((provider_name, path), 0) + 1
             with self._memory_cache_lock:
                 for cache_key in [k for k in self._memory_cache if k.provider == provider_name and k.path == path]:
                     del self._memory_cache[cache_key]
             self._cache.delete_group(self._disk_group(provider_name, path))
 
-    def _generation(self, provider_name: str, path: str) -> int:
-        """How many changes the manager has made to ``path``: a read records it before it starts."""
-        return self._generations.get((provider_name, path), 0)
+    def _generation(self, provider_name: str, path: str) -> tuple[int, int]:
+        """The cache clears and the changes to ``path`` so far: a read records them before it starts."""
+        return self._clears, self._generations.get((provider_name, path), 0)
 
-    def _store(self, cache_key: _CacheKey, value: SecretValue, generation: int, *, fetched: bool) -> None:
+    def _store(self, cache_key: _CacheKey, value: SecretValue, generation: tuple[int, int], *, fetched: bool) -> None:
         """Cache a value read at ``generation``, unless ``path`` has changed since.
 
         A value ``fetched`` from the provider goes to both tiers and is checked for rotation. One
@@ -1070,7 +1082,7 @@ class SecretsManager:
         )
         return SecretValue(data=env_value.encode("utf-8"), fetched_at=datetime.now(UTC), source="env")
 
-    async def _get_by_source(self, name: str) -> SecretValue:
+    async def _get_by_source(self, name: str, key: str | None = None) -> SecretValue:
         """Get secret using configured source, with ENV fallback on failure."""
         source = self._sources[name]
         provider_name = source.provider.value
@@ -1080,14 +1092,14 @@ class SecretsManager:
             raise SecretsError(f"source '{name}' has no path or secret_id")
 
         try:
-            return await self._get_from_provider(provider_name, path, source.key)
+            return await self._get_from_provider(provider_name, path, key or source.key)
         except ProviderError, ProviderNotConfiguredError, SecretNotFoundError:
-            fallback = self._resolve_env_fallback(name)
+            fallback = None if key and key != source.key else self._resolve_env_fallback(name)
             if fallback is not None:
                 return fallback
             raise
 
-    def _get_by_source_sync(self, name: str) -> SecretValue:
+    def _get_by_source_sync(self, name: str, key: str | None = None) -> SecretValue:
         """Get secret using configured source, with ENV fallback on failure (sync)."""
         source = self._sources[name]
         provider_name = source.provider.value
@@ -1097,9 +1109,9 @@ class SecretsManager:
             raise SecretsError(f"source '{name}' has no path or secret_id")
 
         try:
-            return self._get_from_provider_sync(provider_name, path, source.key)
+            return self._get_from_provider_sync(provider_name, path, key or source.key)
         except ProviderError, ProviderNotConfiguredError, SecretNotFoundError:
-            fallback = self._resolve_env_fallback(name)
+            fallback = None if key and key != source.key else self._resolve_env_fallback(name)
             if fallback is not None:
                 return fallback
             raise
@@ -1353,9 +1365,11 @@ class SecretsManager:
 
     def clear_cache(self) -> None:
         """Clear all cached secrets (memory and disk)."""
-        with self._memory_cache_lock:
-            self._memory_cache.clear()
-        self._cache.clear()
+        with self._store_lock:
+            self._clears += 1
+            with self._memory_cache_lock:
+                self._memory_cache.clear()
+            self._cache.clear()
         logger.info("Cache cleared")
 
     async def close(self) -> None:

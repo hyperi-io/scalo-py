@@ -24,11 +24,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from scalo.secrets.exceptions import ProviderError, SecretNotFoundError
+from scalo.secrets.exceptions import ProviderError, SecretNotFoundError, SecretPermissionError
 from scalo.secrets.providers.azure import AZURE_AVAILABLE, AzureProvider
 from scalo.secrets.types import AzureConfig, SecretFilter
 
 pytestmark = pytest.mark.skipif(not AZURE_AVAILABLE, reason="azure-keyvault-secrets not installed")
+
+if AZURE_AVAILABLE:
+    import requests
+    from azure.core.credentials import AccessToken
+    from azure.core.pipeline.transport import RequestsTransport, RequestsTransportResponse
+    from azure.keyvault.secrets import SecretClient
 
 
 VAULT_URL = "https://hyperi-test.vault.azure.net/"
@@ -217,3 +223,43 @@ class TestParseValue:
         # The SDK types KeyVaultSecret.value as optional, and a missing value is a provider fault.
         with pytest.raises(ProviderError, match="no secret value in response for foo"):
             provider._parse_value(None, "foo", None)
+
+
+# -------------------------------------------------------------------------
+# A denied read, through the real SDK pipeline
+# -------------------------------------------------------------------------
+
+
+def _answering(status: int) -> SecretClient:
+    """A real ``SecretClient`` whose transport answers every request with ``status``."""
+
+    class Transport(RequestsTransport):
+        def send(self, request, **kwargs):
+            response = requests.Response()
+            response.status_code = status
+            response.reason = "made up"
+            response._content = b'{"error": {"code": "made-up", "message": "made up"}}'
+            response._content_consumed = True
+            response.headers["Content-Type"] = "application/json"
+            return RequestsTransportResponse(request, response)
+
+    class Credential:
+        def get_token(self, *args, **kwargs):
+            return AccessToken("made-up", 2**32)
+
+    return SecretClient(
+        vault_url=VAULT_URL,
+        credential=Credential(),
+        transport=Transport(),
+        verify_challenge_resource=False,
+        retry_total=0,
+    )
+
+
+@pytest.mark.parametrize(("status", "refused"), [(403, True), (500, False)])
+def test_a_denied_read_is_a_permission_error_and_an_outage_is_not(provider, status, refused):
+    """The manager drops a cached value on a permission error and serves it stale on any other failure."""
+    provider._sync_client = _answering(status)
+    with pytest.raises(ProviderError) as caught:
+        provider.get_sync("app")
+    assert isinstance(caught.value, SecretPermissionError) is refused

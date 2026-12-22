@@ -13,7 +13,7 @@ scalo-py and scalo-rs answer a failed read differently:
 
 scalo-py's answer to a deleted or forbidden secret keeps a revoked credential from being served for `stale_grace_secs` (a day by default) past its TTL.
 
-OpenBao answers 403 for an expired or revoked token as well as for a policy denial, so on a 403 the provider reads `auth/token/lookup-self` with the same token. A token that can read its own lookup was refused by policy: `SecretPermissionError`. A 401 or 403 on the lookup raises `AuthenticationError`, which serves stale, and an AppRole or Kubernetes login runs again on the next read. AWS sends an expired session as `ExpiredTokenException`, which is an outage, and only `AccessDeniedException` is `SecretPermissionError`.
+OpenBao answers 403 for an expired or revoked token as well as for a policy denial, so on a 403 the provider reads `auth/token/lookup-self` with the same token. A token that can read its own lookup was refused by policy: `SecretPermissionError`. A 401 or 403 on the lookup raises `AuthenticationError`, which serves stale, and an AppRole or Kubernetes login runs again on the next read. AWS sends an expired session as `ExpiredTokenException`, which is an outage, and only `AccessDeniedException` is `SecretPermissionError`. A GCP `PermissionDenied` and an Azure 403 are `SecretPermissionError`. A GCP `Unauthenticated` and an Azure authentication failure serve stale.
 
 ## Caching
 

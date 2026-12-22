@@ -17,6 +17,7 @@ from scalo.secrets.exceptions import (
 )
 from scalo.secrets.manager import SecretsManager
 from scalo.secrets.providers.base import VersionedProvider
+from scalo.secrets.providers.kubernetes import KubernetesProvider
 from scalo.secrets.types import (
     CacheConfig,
     RotationEvent,
@@ -881,3 +882,61 @@ def test_without_metrics_nothing_is_registered(tmp_path):
     manager = SecretsManager()
     assert manager.get_sync(str(secret_file)).decode() == "v"
     assert manager._metrics is None
+
+
+_BOOL_KEYS = [
+    ("cache", "allow_plaintext_disk_cache"),
+    ("kubernetes", "allow_insecure_http"),
+]
+
+
+def _config_with(section: str, key: str, value: object, tmp_path: Path) -> dict:
+    sections = {
+        "cache": {"directory": str(tmp_path / "cache")},
+        "kubernetes": {"secret_name": "made-up", "api_server": "https://127.0.0.1:1"},
+    }
+    return {section: {**sections[section], key: value}}
+
+
+@pytest.mark.parametrize(("section", "key"), _BOOL_KEYS)
+@pytest.mark.parametrize("word", ["False", "off", "0", "no"])
+def test_from_config_reads_an_off_word_as_off(tmp_path, section, key, word):
+    """An env var's ``False`` reaches the config as text, which is truthy."""
+    manager = SecretsManager.from_config(_config_with(section, key, word, tmp_path))
+    if section == "cache":
+        assert manager._cache.config.allow_plaintext_disk_cache is False
+    else:
+        provider = manager._providers["kubernetes"]
+        assert isinstance(provider, KubernetesProvider)
+        assert provider._config.allow_insecure_http is False
+
+
+@pytest.mark.parametrize(("section", "key"), _BOOL_KEYS)
+def test_from_config_refuses_a_value_that_is_no_boolean_and_names_the_key(tmp_path, section, key):
+    with pytest.raises(ValueError, match=f"secrets.{section}.{key}"):
+        SecretsManager.from_config(_config_with(section, key, "maybe", tmp_path))
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_a_key_given_for_a_named_source_replaces_the_sources_own(tmp_path, monkeypatch, mode):
+    secret = tmp_path / "db.json"
+    secret.write_text('{"user": "made-up-user", "password": "made-up-pw"}', encoding="utf-8")
+    manager = SecretsManager.from_config(
+        {
+            "cache": {"enabled": False},
+            "sources": {"db": {"path": str(secret), "key": "password", "env_fallback": "DB_PASSWORD_FALLBACK"}},
+        }
+    )
+
+    async def read(key=None):
+        return manager.get_sync("db", key=key) if mode == "sync" else await manager.get("db", key=key)
+
+    assert (await read()).data == b"made-up-pw"
+    assert (await read("user")).data == b"made-up-user"
+
+    monkeypatch.setenv("DB_PASSWORD_FALLBACK", "from-env")
+    secret.unlink()
+    assert (await read()).data == b"from-env"
+    assert (await read("password")).data == b"from-env"
+    with pytest.raises(SecretNotFoundError):
+        await read("user")
