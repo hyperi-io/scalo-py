@@ -64,8 +64,8 @@ hides a probe still aimed at the old name.
 `PortContract` -- additional container port beyond `metrics_port`.
 `name` (e.g. `http`), `port` (1..65535), `protocol` (default `TCP`).
 The Dockerfile `EXPOSE`, the container manifest and the Compose fragment
-have each entry, and the scalo-service chart renders a `containerPort`
-and a matching Service port for it.
+have each entry, a UDP or SCTP one as `<port>/udp` or `<port>/sctp`, and the
+scalo-service chart renders a `containerPort` and a matching Service port for it.
 
 Construction rejects a `name` Kubernetes would not take: 1 to 15 lowercase letters, digits and single inner hyphens, with at least one letter. It rejects a `protocol` other than `TCP`, `UDP` or `SCTP` in any case. It rejects a control character in a `when` condition, `bound_from` or `app_protocol`, because a generator prints each onto one line, where a newline would start a new instruction. The refusal reads `extra_ports[<name>].<field>: <reason>`, and names the port by index until its name is valid.
 
@@ -86,7 +86,14 @@ The models and the JSON each writes:
 - `EqualsCondition(path=..., value=...)` -- `{"kind": "equals", "path": ..., "value": ...}`
 - `OneOfCondition(path=..., values=[...])` -- `{"kind": "one_of", "path": ..., "values": [...]}`
 
-scalo-py's generators read none of the four yet: the Dockerfile `EXPOSE`, the container manifest and the Compose fragment have every port unconditionally, where scalo-rs's keep a gated port out of `EXPOSE`. The scalo-service chart renders a gated port only while its condition holds.
+What each artefact does with a port that has a `when`:
+
+- the Dockerfile leaves it out of `EXPOSE` and names it in a comment under the line
+- the container manifest lists it under `conditional_ports`, a key present only when there is one
+- the Compose fragment publishes it when `default_config` turns its listener on, and otherwise writes it commented out
+- the scalo-service chart renders it while its condition holds
+
+The generators don't read `bound_from`, `public` or `app_protocol`.
 
 ## `SecretGroupContract` and `SecretEnvContract`
 
@@ -158,6 +165,6 @@ Construction rejects what scalo-rs's `validate()` rejects here:
 - A `hot_paths` entry that is not a dotted path of letters, digits, `_` and `-` segments or is listed twice, and `hot_paths` with no `config_mount_path`.
 - An add-on [addons.md](addons.md) refuses, or one named after the app's binary or another add-on.
 
-`memory` holds one `bench-memory` run: `min_bytes`, `avg_bytes` and `max_bytes`, the `load` it ran under, `warmup_seconds`, `window_seconds`, `samples`, and the `reading` each sample took (`cgroup-v2`, `cgroup-v1`, `proc-status`, `working-set` or `task-info`). It also holds `sustained_records_per_second`, the rate the pipeline kept up, and `process_rss_bytes`, the bench process alone, which a cgroup reading can't separate. Both are left out of an older profile, and `src/scalo/deployment/memory_profile.py` names the scalo-rs release that added them. The scalo-service chart requests `avg_bytes` and limits `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent rounded up. The contract's and the deployment's `resources` still win. The compose fragment takes the same limit and reserves `avg_bytes`, where it was 1G and 256M.
+`memory` holds one `bench-memory` run: `min_bytes`, `avg_bytes` and `max_bytes`, the `load` it ran under, `warmup_seconds`, `window_seconds`, `samples`, and the `reading` each sample took (`cgroup-v2`, `cgroup-v1`, `proc-status`, `working-set` or `task-info`). It also holds `sustained_records_per_second`, the rate the pipeline kept up, and `process_rss_bytes`, the bench process alone, which a cgroup reading can't separate. Both are left out of an older profile, and `src/scalo/deployment/memory_profile.py` names the scalo-rs release that added them. The scalo-service chart requests `avg_bytes` and limits `MemoryProfile.limit_bytes()`, `max_bytes` plus 25 percent rounded up. The contract's and the deployment's `resources` still win. The compose fragment takes the same limit, and 1G without a profile.
 
 The profile file is its only source. `generate-artefacts --memory-profile <file>` reads it in, and writes nothing when the app's `deployment_contract()` sets `memory` itself. scalo-rs's `bench-memory` writes the file, and scalo-py has none yet. Construction rejects a zero `min_bytes`, `window_seconds`, `samples`, `load`, `sustained_records_per_second` or `process_rss_bytes` figure, and min, average and max bytes that do not rise in that order, as scalo-rs's `validate()` does.

@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.50 -- Generated artefacts follow a port's protocol and condition (BEHAVIOUR CHANGE)
+
+The Dockerfile, container manifest and Compose fragment write a UDP or SCTP port as `<port>/udp` or `<port>/sctp`, where they wrote it as TCP. A port with a `when` leaves `EXPOSE` and moves to the manifest's `conditional_ports`, and Compose publishes it only when `default_config` turns its listener on. See [`PortContract`](deployment/contract-models.md#portcontract).
+
+The Compose `command` no longer repeats the binary, which the image's `ENTRYPOINT` already names. `<ENV>_CPU_LIMIT` and `<ENV>_MEM_LIMIT` override the Compose limits. The CPU and memory reservations are gone, because Docker refuses a container whose limit is below its reservation.
+
+**Consumer adjustment** -- regenerate the artefacts if the contract has a UDP, SCTP or conditional port, or `entrypoint_args`. Uncomment a conditional port in the Compose file when your own config, not `default_config`, turns its listener on. A reader of the manifest's `expose_ports` takes a string for a UDP or SCTP port.
+
 ## 2.32.49 -- scalo needs grippo 0.5.10
 
 scalo needs `grippo>=0.5.10,<0.6`. Log lines are masked as in 2.32.48, and CEL expressions give the same answers.

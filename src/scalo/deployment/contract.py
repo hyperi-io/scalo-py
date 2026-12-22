@@ -25,7 +25,7 @@ the *generation* is Python-specific (uv venv, console-script entrypoint,
 import json
 import string
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from enum import StrEnum
 from typing import Annotated, Any, Literal, Self
 
@@ -327,6 +327,58 @@ type PortCondition = Annotated[
     Field(discriminator="kind"),
 ]
 """When a port's listener exists, as a test on a chart values path, tagged by ``kind``."""
+
+
+def _value_at(root: object, path: str) -> object:
+    """Return the value at a dotted path of map keys under ``root``. The chart reads no list by index.
+
+    Raises:
+        KeyError: The path names nothing.
+    """
+    node = root
+    for key in path.split("."):
+        if not isinstance(node, Mapping) or key not in node:
+            raise KeyError(path)
+        node = node[key]
+    return node
+
+
+def _chart_text(value: object) -> str | None:
+    """Return a scalar as the chart's ``toString`` writes it, or None for null, a list or a map."""
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, str | int | float):
+        return str(value)
+    return None
+
+
+def condition_holds(condition: PortCondition, default_config: object) -> bool | None:
+    """Return whether a port's listener is on in ``default_config``, as the chart reads it when values set nothing.
+
+    Returns:
+        None when the path is not under ``config.`` or names nothing in ``default_config``, so the values set at
+        install time decide.
+    """
+    section, _, path = condition.path.partition(".")
+    if section != "config":
+        return None
+    try:
+        value = _value_at(default_config, path)
+    except KeyError:
+        return None
+    if isinstance(condition, EnabledCondition):
+        return bool(value)
+    wanted = [condition.value] if isinstance(condition, EqualsCondition) else condition.values
+    return _chart_text(value) in wanted
+
+
+def condition_text(condition: PortCondition) -> str:
+    """Return the condition in words, such as ``config.grpc.enabled is true``."""
+    if isinstance(condition, EnabledCondition):
+        return f"{condition.path} is true"
+    if isinstance(condition, EqualsCondition):
+        return f'{condition.path} is "{condition.value}"'
+    return f"{condition.path} is one of " + ", ".join(f'"{value}"' for value in condition.values)
 
 
 def _condition_texts(condition: PortCondition) -> Iterator[str]:
