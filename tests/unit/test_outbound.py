@@ -53,6 +53,15 @@ def resolves_to(monkeypatch):
         pytest.param("http://0.0.0.0/", "host_blocked", id="unspecified"),
         pytest.param("http://224.0.0.1/", "host_blocked", id="multicast"),
         pytest.param("http://240.0.0.1/", "host_blocked", id="reserved"),
+        pytest.param("http://[fd00:ec2::254]/latest/meta-data", "host_blocked", id="aws-metadata-ipv6"),
+        pytest.param("http://[FD20:CE:0::254]/computeMetadata/v1/", "host_blocked", id="gcp-metadata-ipv6"),
+        pytest.param("http://%31%32%37.0.0.1/", "host_blocked", id="percent-encoded-loopback"),
+        pytest.param("http://%6c%6fcalhost/", "host_blocked", id="percent-encoded-name"),
+        pytest.param("http://a%40127.0.0.1/", "host_blocked", id="percent-encoded-at"),
+        pytest.param("http://a\x00b/", "host_blocked", id="null-in-host"),
+        pytest.param("http://[", "bad_url", id="unclosed-bracket"),
+        pytest.param("http://[example.com]/", "bad_url", id="bracketed-name"),
+        pytest.param("http://example.com\u2100/", "bad_url", id="netloc-changes-under-nfkc"),
     ],
 )
 def test_a_url_the_service_may_not_call_is_refused(url, code):
@@ -70,6 +79,8 @@ def test_a_url_the_service_may_not_call_is_refused(url, code):
         pytest.param(("93.184.215.14", "127.0.0.1"), True, id="any-blocked-answer"),
         pytest.param(("169.254.169.254",), True, id="rebinds-to-metadata"),
         pytest.param(("fe80::1%eth0",), True, id="scoped-link-local"),
+        pytest.param(("fd00:ec2::254",), True, id="rebinds-to-ipv6-metadata"),
+        pytest.param(("fd00:ec2::253",), False, id="neighbouring-unique-local"),
         pytest.param((), False, id="lookup-fails"),
     ],
 )
@@ -106,6 +117,16 @@ def test_without_a_port_only_the_written_name_is_checked(monkeypatch):
     refuse_blocked_host("token-not-a-host", "url")
     with pytest.raises(BlockedUrlError):
         refuse_blocked_host("127.0.0.1", "url")
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://user%40corp:p%25w@feeds.example.com/", "https://feeds.example.com/a%20b?q=%31"],
+    ids=["userinfo", "path-and-query"],
+)
+def test_a_percent_sign_outside_the_host_passes(resolves_to, url):
+    resolves_to("93.184.215.14")
+    confine_outbound_url(url, "feed")
 
 
 def test_a_route_that_raises_it_answers_422_with_its_code():
