@@ -286,3 +286,27 @@ class TestLogLevelGate:
     def test_unknown_level_defaults_to_info(self):
         gates = LogLevelsConfig(info=False)
         assert _scrub_level_enabled("UNKNOWN_LEVEL", gates) is False
+
+
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ({"enabled": "ture"}, "logger.scrub.enabled"),
+        ({"enabled": "enabled"}, "logger.scrub.enabled"),
+        ({"enabled": 2}, "logger.scrub.enabled"),
+        ({"secrets": {"enabled": "nope"}}, "logger.scrub.secrets.enabled"),
+        ({"pii": {"validators": {"email": "nope"}}}, "logger.scrub.pii.validators.email"),
+        ({"log_levels": {"error": "nope"}}, "logger.scrub.log_levels.error"),
+    ],
+)
+def test_an_unreadable_scrub_bool_stops_startup_naming_its_key(section, key):
+    with pytest.raises(ValueError, match=key.replace(".", r"\.")):
+        parse_scrub_config(section)
+
+
+@pytest.mark.parametrize(
+    ("raw", "enabled"),
+    [("", True), ("  ", True), (None, True), ("off", False), ("FALSE", False), (0, False), ("yes", True), (1, True)],
+)
+def test_a_scrub_bool_reads_as_yaml_and_the_env_spell_it(raw, enabled):
+    assert parse_scrub_config({"enabled": raw}).enabled is enabled

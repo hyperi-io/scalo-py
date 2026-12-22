@@ -43,6 +43,7 @@ import contextlib
 import io
 import multiprocessing.util
 import os
+import re
 import select
 import stat
 import threading
@@ -117,6 +118,14 @@ def tracing_level(number: int) -> str:
     return "ERROR"
 
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def escape_surrogates(text: str, prefix: str = "\\u") -> str:
+    r"""Return ``text`` with each surrogate, which UTF-8 can't write, spelt out as its ``\udXXX`` escape."""
+    return _SURROGATE.sub(lambda found: f"{prefix}{ord(found[0]):04x}", text)
+
+
 def utf8_length(text: str) -> int:
     """Return the bytes ``text`` takes on the stream."""
     return len(text.encode("utf-8", "surrogateescape"))
@@ -124,7 +133,8 @@ def utf8_length(text: str) -> int:
 
 def cut_line(line: str, limit: int) -> str:
     """Cut a rendered text line to ``limit`` bytes, keeping its newline."""
-    body = line.removesuffix("\n").encode("utf-8", "surrogateescape")
+    line = escape_surrogates(line)
+    body = line.removesuffix("\n").encode("utf-8")
     if len(body) < limit:
         return line
     return body[: limit - 1].decode("utf-8", "ignore") + "\n"

@@ -28,6 +28,7 @@ scrubber that returns input unchanged.
 import warnings
 from typing import Any, Literal
 
+from .._bools import read_bool
 from .scrub import (
     FieldsConfig,
     LogLevelsConfig,
@@ -172,8 +173,8 @@ def _legacy_to_scrub_config(
 def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
     """Parse a ``logger.scrub.*`` config dict into a ScrubConfig.
 
-    Tolerant: missing keys take defaults and unknown keys are dropped.
-    Boolean-like values are coerced.
+    Missing keys and blank booleans take defaults and unknown keys are dropped.
+    A boolean reads as true/false, 1/0, yes/no or on/off in any case.
 
     Args:
         d: The ``logger.scrub`` section of a loaded config.
@@ -184,19 +185,17 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
     Raises:
         TypeError: If ``d``, or an entry of ``allow`` or ``allow_rules``, is not
             a mapping, as when ``logger.scrub`` is set to a bare value.
-        ValueError: ``allow_marker`` is neither ``ignore`` nor ``honour``.
+        ValueError: A boolean key holds something else, or ``allow_marker`` is
+            neither ``ignore`` nor ``honour``.
     """
     if not isinstance(d, dict):
         raise TypeError(f"logger.scrub must be a mapping of settings, not {type(d).__name__}")
 
-    def _bool(value: Any, default: bool) -> bool:
-        if value is None:
+    def _bool(value: Any, key: str, default: bool) -> bool:
+        # Read as off, a typo would stop the scrubbing without saying so.
+        if isinstance(value, str) and not value.strip():
             return default
-        if isinstance(value, bool):
-            return value
-        if isinstance(value, str):
-            return value.strip().lower() in ("1", "true", "yes", "on")
-        return bool(value)
+        return read_bool(value, f"logger.scrub.{key}", default=default)
 
     def _list_str(value: Any, default: list[str]) -> list[str]:
         if value is None:
@@ -211,15 +210,15 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
     # Subsection helpers
     def _fields(sub: dict | None) -> FieldsConfig:
         sub = sub or {}
-        return FieldsConfig(enabled=_bool(sub.get("enabled"), True))
+        return FieldsConfig(enabled=_bool(sub.get("enabled"), "fields.enabled", True))
 
     def _secrets(sub: dict | None) -> SecretsConfig:
         sub = sub or {}
         return SecretsConfig(
-            enabled=_bool(sub.get("enabled"), True),
+            enabled=_bool(sub.get("enabled"), "secrets.enabled", True),
             patterns=str(sub.get("patterns", "gitleaks")),
-            entropy_filter=_bool(sub.get("entropy_filter"), False),
-            token_efficiency=_bool(sub.get("token_efficiency"), False),
+            entropy_filter=_bool(sub.get("entropy_filter"), "secrets.entropy_filter", False),
+            token_efficiency=_bool(sub.get("token_efficiency"), "secrets.token_efficiency", False),
             exclude_rules=frozenset(_list_str(sub.get("exclude_rules"), [])),
             config_file=str(sub["config_file"]) if sub.get("config_file") else None,
         )
@@ -227,10 +226,10 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
     def _validators(sub: dict | None) -> PiiValidatorsConfig:
         sub = sub or {}
         return PiiValidatorsConfig(
-            credit_card=_bool(sub.get("credit_card"), True),
-            iban=_bool(sub.get("iban"), True),
-            email=_bool(sub.get("email"), True),
-            phone=_bool(sub.get("phone"), True),
+            credit_card=_bool(sub.get("credit_card"), "pii.validators.credit_card", True),
+            iban=_bool(sub.get("iban"), "pii.validators.iban", True),
+            email=_bool(sub.get("email"), "pii.validators.email", True),
+            phone=_bool(sub.get("phone"), "pii.validators.phone", True),
         )
 
     def _pii(sub: dict | None) -> PiiConfig:
@@ -238,20 +237,20 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
         # `nlp` is silently ignored if present in legacy configs -- see
         # the PiiConfig docstring for why NLP was dropped.
         return PiiConfig(
-            enabled=_bool(sub.get("enabled"), True),
+            enabled=_bool(sub.get("enabled"), "pii.enabled", True),
             validators=_validators(sub.get("validators")),
-            token_efficiency=_bool(sub.get("token_efficiency"), False),
+            token_efficiency=_bool(sub.get("token_efficiency"), "pii.token_efficiency", False),
             regions=tuple(_list_str(sub.get("regions"), [])),
         )
 
     def _log_levels(sub: dict | None) -> LogLevelsConfig:
         sub = sub or {}
         return LogLevelsConfig(
-            error=_bool(sub.get("error"), True),
-            warn=_bool(sub.get("warn"), True),
-            info=_bool(sub.get("info"), True),
-            debug=_bool(sub.get("debug"), True),
-            trace=_bool(sub.get("trace"), True),
+            error=_bool(sub.get("error"), "log_levels.error", True),
+            warn=_bool(sub.get("warn"), "log_levels.warn", True),
+            info=_bool(sub.get("info"), "log_levels.info", True),
+            debug=_bool(sub.get("debug"), "log_levels.debug", True),
+            trace=_bool(sub.get("trace"), "log_levels.trace", True),
         )
 
     def _int(value: Any, default: int) -> int:
@@ -283,10 +282,10 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
         return tuple(_list_str(value, []))
 
     return ScrubConfig(
-        enabled=_bool(d.get("enabled"), True),
-        observe_only=_bool(d.get("observe_only"), False),
-        hash_redaction=_bool(d.get("hash_redaction"), False),
-        metrics_enabled=_bool(d.get("metrics_enabled"), True),
+        enabled=_bool(d.get("enabled"), "enabled", True),
+        observe_only=_bool(d.get("observe_only"), "observe_only", False),
+        hash_redaction=_bool(d.get("hash_redaction"), "hash_redaction", False),
+        metrics_enabled=_bool(d.get("metrics_enabled"), "metrics_enabled", True),
         metrics_type_cardinality_cap=_int(d.get("metrics_type_cardinality_cap"), 64),
         fields=_fields(d.get("fields")),
         secrets=_secrets(d.get("secrets")),

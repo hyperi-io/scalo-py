@@ -36,7 +36,7 @@ from scalo.logger.logger import (
     flush,
     setup,
 )
-from scalo.logger.scrub import ScrubConfig, build_scrubber
+from scalo.logger.scrub import NoOpScrubber, ScrubConfig, build_scrubber
 from scalo.logger.scrub.chain import LayeredScrubber
 
 LOGURU_ERROR = "Logging error in Loguru"
@@ -688,3 +688,22 @@ def test_a_rejected_scrub_section_leaves_the_earlier_sink_in_place(monkeypatch, 
 
 def test_get_logging_config_has_no_scrub_key_when_none_is_set(logging_settings):
     assert "scrub" not in config_module.get_logging_config()
+
+
+@pytest.mark.parametrize("scrubber", [None, NoOpScrubber()], ids=["default", "pass-through"])
+@pytest.mark.parametrize("log_format", ["json", "text"])
+def test_a_lone_surrogate_never_loses_the_line(monkeypatch, log_format, scrubber):
+    """A client body parsed by ``json.loads`` can hold one, and UTF-8 cannot write it."""
+    stream = _setup(monkeypatch, log_format=log_format, scrubber=scrubber)
+    value = json.loads('"abc\\ud800def"')
+
+    logger.info("payload " + value)
+    logger.info("got", user=value)
+    flush()
+
+    lines = stream.getvalue().splitlines()
+    assert len(lines) == 2, lines
+    text = [json.loads(line)["fields"]["message"] for line in lines] if log_format == "json" else lines
+    assert "payload abc\\ud800def" in text[0]
+    assert "got" in text[1]
+    stream.getvalue().encode("utf-8")

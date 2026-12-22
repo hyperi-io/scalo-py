@@ -5,6 +5,7 @@ SensitiveDataFilter masks with grippo, so a masked value reads as grippo's
 tested in test_logger_rate_limit_filter.py.
 """
 
+import io
 import logging
 
 import pytest
@@ -477,3 +478,64 @@ class TestSensitiveDataFilter:
         assert result["enabled"] is True
         assert result["items"] is None
         assert result["password"] == MASK_VALUE
+
+
+@pytest.mark.parametrize(
+    ("template", "args", "kept", "expected"),
+    [
+        ("%d rows in %.2fs", (3, 1.5), (3, 1.5), "3 rows in 1.50s"),
+        ("%(password)s ok", ({"password": "FAKEVALUE1"},), {"password": MASK_VALUE}, f"{MASK_VALUE} ok"),
+        ("password=%s", ("FAKEVALUE2",), (), f"password={MASK_VALUE}"),
+        ("token: %s for %s", ("FAKEVALUE3", "bob"), (), f"token: {MASK_VALUE} for bob"),
+        ("password=%(p)s", ({"p": "FAKEVALUE4"},), (), f"password={MASK_VALUE}"),
+        (
+            "pair %s",
+            ((1, "password=FAKEVALUE5"),),
+            ((1, f"password={MASK_VALUE}"),),
+            f"pair (1, 'password={MASK_VALUE}')",
+        ),
+        ("password=%s %s", ("FAKEVALUE6",), (), "<message not logged: TypeError while scrubbing it>"),
+        ("%d left", ("FAKEVALUE7",), (), "<message not logged: TypeError while scrubbing it>"),
+    ],
+    ids=["numbers", "dict-key-name", "value", "two-args", "dict", "tuple-arg", "too-few-args", "wrong-type"],
+)
+def test_a_record_keeps_its_arguments_unless_the_line_needs_masking(template, args, kept, expected):
+    """Masking the template alone ate a `%s`, and logging printed the raw arguments on stderr."""
+    record = logging.LogRecord("filters", logging.INFO, __file__, 0, template, args, None)
+
+    assert SensitiveDataFilter().filter(record) is True
+
+    assert record.args == kept
+    assert record.msg == (template if kept else expected)
+    assert record.getMessage() == expected
+
+
+def _logged_through(formatter: logging.Formatter, *call) -> str:
+    """Return what a stdlib handler with the filter and ``formatter`` writes for ``log.info(*call)``."""
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(formatter)
+    handler.addFilter(SensitiveDataFilter())
+    log = logging.Logger("filters.handler")
+    log.addHandler(handler)
+    log.info(*call)
+    return stream.getvalue()
+
+
+def test_a_template_that_masking_would_break_leaves_no_secret_on_stderr(capsys):
+    written = _logged_through(logging.Formatter("%(message)s"), "password=%s", "FAKEVALUE8")
+
+    assert written == f"password={MASK_VALUE}\n"
+    assert capsys.readouterr().err == ""
+
+
+def test_a_formatter_that_reads_the_arguments_still_gets_them(capsys):
+    """uvicorn's access formatter unpacks ``record.args`` into the request's five parts."""
+    access = pytest.importorskip("uvicorn.logging").AccessFormatter(
+        fmt="%(client_addr)s %(request_line)s %(status_code)s", use_colors=False
+    )
+
+    written = _logged_through(access, '%s - "%s %s HTTP/%s" %d', "127.0.0.1:5", "GET", "/items", "1.1", 200)
+
+    assert written == "127.0.0.1:5 GET /items HTTP/1.1 200 OK\n"
+    assert capsys.readouterr().err == ""

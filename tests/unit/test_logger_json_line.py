@@ -13,10 +13,11 @@ import sys
 from pathlib import Path
 
 import pytest
+from common.grippo_panics import PanicError
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
 from loguru import logger
 
-from scalo.logger.logger import _pod_fields, flush, setup, span
+from scalo.logger.logger import _pod_fields, flush, log, setup, span
 
 LOGGER_MODULE = sys.modules["scalo.logger.logger"]
 FIXTURE = json.loads((Path(__file__).parents[1] / "fixtures" / "json_log_line_parity.json").read_text("utf-8"))
@@ -157,7 +158,7 @@ def test_pod_keys_follow_scalo_rs_runtime_context(monkeypatch, tmp_path, env, co
     assert module._pod_fields() == expected
 
 
-def test_a_span_opens_an_otel_span_with_its_fields_masked(monkeypatch):
+def test_a_span_opens_an_otel_span_scrubbed_as_a_log_line_is(monkeypatch):
     pytest.importorskip("opentelemetry.sdk")
     from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
@@ -169,14 +170,86 @@ def test_a_span_opens_an_otel_span_with_its_fields_masked(monkeypatch):
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
 
-    with span("batch", batch_id="b-7", password="hunter2", rows=[1, 2], count=3):
+    url = "postgres://app:hunter2@db/x"
+    with span(f"load {url}", batch_id="b-7", password="hunter2", rows=[1, 2], count=3, url=url, nested={"to": url}):
         pass
 
     (finished,) = exporter.get_finished_spans()
-    assert finished.name == "batch"
+    masked = "postgres://app:[CREDENTIAL_FIELD_REDACTED]@db/x"
+    assert finished.name == f"load {masked}"
     assert dict(finished.attributes or {}) == {
         "batch_id": "b-7",
         "password": "[CREDENTIAL_FIELD_REDACTED]",
         "rows": "[1, 2]",
         "count": 3,
+        "url": masked,
+        "nested": json.dumps({"to": masked}),
     }
+
+
+@pytest.mark.parametrize("fault", [RuntimeError, PanicError])
+def test_a_span_whose_fields_cannot_be_scrubbed_runs_its_block_and_exports_none(monkeypatch, fault):
+    pytest.importorskip("opentelemetry.sdk")
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    class Broken:
+        def scrub(self, text: str) -> str:
+            raise fault(text)
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
+    # The package exports a `logger` object over its `logger` module.
+    monkeypatch.setattr(sys.modules["scalo.logger.logger"], "_span_scrubber", Broken())
+    ran = False
+    with span("load postgres://app:hunter2@db/x", url="postgres://app:hunter2@db/x"):
+        ran = True
+
+    assert ran
+    (finished,) = exporter.get_finished_spans()
+    assert finished.name == f"<not recorded: {fault.__name__} while scrubbing it>"
+    assert dict(finished.attributes or {}) == {"fields": f"<not recorded: {fault.__name__} while scrubbing them>"}
+
+
+@pytest.mark.parametrize("message", ["server replied <html> {x}", "</fg red> <level>"])
+def test_log_with_a_colour_takes_any_message(monkeypatch, message):
+    stream = _setup(monkeypatch)
+
+    log(message, color="red")
+    flush()
+
+    (line,) = stream.getvalue().splitlines()
+    assert json.loads(line)["fields"]["message"] == message
+
+
+def test_a_span_records_an_escaping_exception_scrubbed(monkeypatch):
+    pytest.importorskip("opentelemetry.sdk")
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
+    _setup(monkeypatch)
+    password = "FAKEPASSWORD"
+
+    with pytest.raises(ConnectionError), span("db"):
+        raise ConnectionError(f"cannot connect to postgres://app:{password}@db/x")
+
+    (finished,) = exporter.get_finished_spans()
+    (event,) = finished.events
+    attributes = dict(event.attributes or {})
+    assert event.name == "exception"
+    assert attributes["exception.type"] == "ConnectionError"
+    masked = "cannot connect to postgres://app:[CREDENTIAL_FIELD_REDACTED]@db/x"
+    assert attributes["exception.message"] == masked
+    assert finished.status.status_code is trace.StatusCode.ERROR
+    assert finished.status.description == f"ConnectionError: {masked}"
+    assert password not in str(attributes["exception.stacktrace"])

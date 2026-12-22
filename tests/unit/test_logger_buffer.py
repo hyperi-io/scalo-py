@@ -186,19 +186,21 @@ def test_exit_writes_what_the_queue_holds(add_writer):
         ("short\n", 100, "short\n"),
         ("x" * 50 + "\n", 10, "x" * 9 + "\n"),
         ("é" * 10 + "\n", 6, "é" * 2 + "\n"),
+        ("a\ud800b\udc80\n", 100, "a\\ud800b\\udc80\n"),
     ],
-    ids=["under", "cut-ascii", "cut-on-a-character"],
+    ids=["under", "cut-ascii", "cut-on-a-character", "surrogates"],
 )
 def test_text_lines_are_cut_to_max_line_bytes(line, limit, expected):
     assert cut_line(line, limit) == expected
 
 
-def test_a_long_json_line_cuts_the_message_and_marks_it(add_writer):
+@pytest.mark.parametrize("message", ["m" * 5000, "mmm\ud800" + "m" * 5000], ids=["ascii", "surrogate"])
+def test_a_long_json_line_cuts_the_message_and_marks_it(add_writer, message):
     stream = _Stream()
     writer = _json_writer(stream, {"service": "svc"}, WriterConfig(max_line_bytes=600), threaded=False)
     logger.remove()
     logger.add(writer, format="", level="TRACE", enqueue=False)
-    logger.info("m" * 5000, kept="field")
+    logger.info(message, kept="field")
     logger.remove()
 
     (line,) = stream.getvalue().splitlines()
