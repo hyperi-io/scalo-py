@@ -48,7 +48,7 @@ endpoint set anywhere, the default port follows the resolved protocol (4317 for
 gRPC, 4318 for http).
 
 `service_name` has no default on purpose. A package-name default would
-report every service in the fleet as "scalo".
+report every service in the fleet as "scalo". The name `setup()` is given wins over config, and `OTEL_SERVICE_NAME` wins over both.
 
 On the `http` protocol the signal path (`/v1/traces`) is appended to a
 generic or configured endpoint for you, for the same reason as metrics.
@@ -68,6 +68,7 @@ OTEL_TRACES_SAMPLER_ARG=1.0
 - Failures back off, through the same gate as the metric exporter: doubling to a 15-minute ceiling with jitter, one warning per outage, reset on success. See [metrics.md](metrics.md#backend-selection).
 - Spans still buffered at exit are flushed, bounded at 2 seconds for the flush and the provider shutdown together. scalo registers an `atexit` hook in place of the SDK's, which would wait 30 seconds. The SDK bounds neither step -- `BatchSpanProcessor.force_flush()` ignores its timeout and `TracerProvider.shutdown()` takes none -- so both run on a daemon thread that exit stops waiting for at the bound, and spans still queued then are dropped. Call `scalo.otel_tracing.shutdown()` to flush earlier: it is the same bounded path, and a second call does nothing.
 - Startup never fails on telemetry. A collector that is missing or misconfigured degrades tracing and the service still starts.
+- OpenTelemetry sets one tracer provider per process. Where one is already set, by other code or by a setup since shut down, `setup_tracing()` warns and returns `False`.
 
 ## Beside FastAPI and scalo-rs
 
