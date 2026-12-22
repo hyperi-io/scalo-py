@@ -694,8 +694,8 @@ def test_a_yaml_error_does_not_quote_a_value(tmp_path, text):
 def test_read_file_parses_the_same_yaml_once(tmp_path, monkeypatch):
     """Each caller gets a copy of its own, and a changed file is parsed again."""
     parsed = []
-    safe_load = file_layer.yaml.safe_load
-    monkeypatch.setattr(file_layer.yaml, "safe_load", lambda stream: parsed.append(1) or safe_load(stream))
+    parse = file_layer.parse_yaml
+    monkeypatch.setattr(file_layer, "parse_yaml", lambda text: parsed.append(1) or parse(text))
     path = tmp_path / "once.yaml"
     path.write_text("once: {hosts: [a]}\n", encoding="utf-8")
 

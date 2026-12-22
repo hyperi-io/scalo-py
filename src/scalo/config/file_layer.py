@@ -16,7 +16,6 @@ into the mapping beneath it. Any other value, a list included, replaces the one 
 import copy
 import functools
 import hashlib
-import io
 import json
 import logging
 import os
@@ -32,10 +31,10 @@ from typing import Any
 from dynaconf.loaders.base import SourceMetadata
 from dynaconf.utils import object_merge, upperfy
 from dynaconf.utils.files import get_local_filename
-from dynaconf.vendor.ruamel import yaml
 from dynaconf.vendor.ruamel.yaml.error import YAMLError, YAMLFutureWarning
 
 from scalo._yaml import hide_values
+from scalo.config.yaml12 import parse as parse_yaml
 
 # ruamel raises a duplicate key as a YAMLFutureWarning and a sequence used as a key as a
 # TypeError, not a YAMLError. All three parsers recurse per nesting level: ruamel
@@ -148,9 +147,8 @@ def _append(base: Any, top: list[Any]) -> list[Any]:
 
 @functools.lru_cache(maxsize=16)
 def _parse_yaml(text: str) -> Any:
-    """Parse ``text`` once a process: ruamel takes 70 ms on 90 KB. The result is shared, so copy it."""
-    # Given text itself, ruamel quotes the failing line in its error, a password included.
-    return yaml.safe_load(io.StringIO(text))
+    """Parse ``text`` once a process. The result is shared, so copy it."""
+    return parse_yaml(text)
 
 
 def read_file(path: str) -> dict[str, Any]:
@@ -264,11 +262,10 @@ class FileLayer:
 def _load(
     layer: FileLayer,
     obj: Any,
-    env: Any = None,
-    silent: bool = True,
+    *_args: Any,
     key: str | None = None,
     validate: bool = False,
-    identifier: str = "global",
+    **_kwargs: Any,
 ) -> None:
     """Dynaconf loader entry point for ``layer``.
 
