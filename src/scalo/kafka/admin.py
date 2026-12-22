@@ -28,6 +28,8 @@ from typing import Any, Literal
 from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, KafkaException, TopicPartition
 from confluent_kafka.admin import (
     AdminClient,
+    AlterConfigOpType,
+    ConfigEntry,
     ConfigResource,
     NewPartitions,
     NewTopic,
@@ -391,8 +393,11 @@ class KafkaAdmin:
         # incremental_alter_configs preserves unspecified keys; the
         # legacy alter_configs reset everything not in the request to
         # defaults, which silently wiped customised retention / cleanup
-        # policy / etc. set_config supplies the upserts.
-        resource = ConfigResource(ResourceType.TOPIC, topic, set_config=config)
+        # policy / etc.
+        entries = [
+            ConfigEntry(name, value, incremental_operation=AlterConfigOpType.SET) for name, value in config.items()
+        ]
+        resource = ConfigResource(ResourceType.TOPIC, topic, incremental_configs=entries)
         futures = self._admin.incremental_alter_configs([resource], request_timeout=timeout)
 
         for res, future in futures.items():
