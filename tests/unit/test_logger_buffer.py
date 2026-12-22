@@ -13,6 +13,7 @@ import json
 import os
 import select
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -129,7 +130,13 @@ def test_pipe_writes_split_only_between_lines(lines, limit, expected):
 
 def test_a_pipe_caps_each_write_at_pipe_buf(add_writer):
     read_end, write_end = os.pipe()
-    with os.fdopen(write_end, "w", encoding="utf-8") as pipe, os.fdopen(read_end, encoding="utf-8") as reader:
+    with (
+        ThreadPoolExecutor(1) as pool,
+        os.fdopen(read_end, encoding="utf-8") as reader,
+        os.fdopen(write_end, "w", encoding="utf-8") as pipe,
+    ):
+        # Linux gives a user with many open pipes 8 KiB ones, which fill unless something reads.
+        read = pool.submit(reader.read)
         writer = add_writer(pipe)
         assert writer._write_limit == select.PIPE_BUF
         line = "y" * 1000
@@ -138,7 +145,7 @@ def test_a_pipe_caps_each_write_at_pipe_buf(add_writer):
         assert flush(5)
         logger.remove()
         pipe.close()
-        assert reader.read().splitlines() == [line] * 20
+        assert read.result(5).splitlines() == [line] * 20
 
 
 def test_a_full_queue_drops_debug_and_info_first_and_never_audit(add_writer):
