@@ -28,6 +28,138 @@ The Compose `command` no longer repeats the binary, which the image's `ENTRYPOIN
 
 **Consumer adjustment** -- regenerate the artefacts if the contract has a UDP, SCTP or conditional port, or `entrypoint_args`. Uncomment a conditional port in the Compose file when your own config, not `default_config`, turns its listener on. A reader of the manifest's `expose_ports` takes a string for a UDP or SCTP port.
 
+## 2.32.50 -- Secrets credentials, denied reads, timeouts and boolean config (BEHAVIOUR CHANGE)
+
+A token, role id, secret id, AWS key or Azure credential is trimmed of surrounding white space, and one holding a control character raises `ValueError`. A newline on a token failed every call and printed the token in the error.
+
+A GCP `PermissionDenied` and an Azure 403 on a read raise `SecretPermissionError`, and the manager drops the cached value where it served it stale.
+
+`timeout_secs` on the AWS, GCP and Azure providers bounds the whole call, retries included. AWS async, GCP and Azure ignored it. A sync create, update or delete waits for the SDK's own timeouts instead, so it never fails and then takes effect.
+
+`secrets.cache.allow_plaintext_disk_cache`, `secrets.kubernetes.allow_insecure_http` and `logging.color`, `caller` and `console` read `"False"` and `"off"` as off, and raise `ValueError` for a value that is no boolean.
+
+`SecretsManager.get(source, key=...)` reads that key of a named source, where it returned the source's own. `create()` evicts the path from the cache.
+
+**Consumer adjustment** -- fix a boolean key that holds something else. Raise `timeout_secs` if a call legitimately takes over 30 seconds. A caller passing `key=` for a named source now gets that key.
+
+## 2.32.50 -- Secret versions, batch reads, AWS errors and unreadable files (BEHAVIOUR CHANGE)
+
+`batch_get` on AWS reads more than 20 ids and keys each value by the id asked for, a name or an ARN, where an ARN came back under its name. Every AWS provider method raises `ProviderError` for a connection or credential failure, where a botocore exception escaped.
+
+A secret file this process may not reach raises `SecretPermissionError`, and the manager drops the cached value. A file in an unsearchable directory raised `SecretNotFoundError`.
+
+GCP metadata names the newest enabled version, which was always `None`. An AWS version's `updated_at` is its creation date, where it was the date it was last read. `resolve` closes a Vault provider whose connection has changed.
+
+**Consumer adjustment** -- catch `ProviderError` where a botocore exception was caught, and look a batch result up by the id passed in.
+
+## 2.32.50 -- `merge_files` and `DirectoryConfigStore` keep what they are not told to change (BEHAVIOUR CHANGE)
+
+`merge_files` merges `.env`, `.env.<name>` and `.ini` / `.cfg` targets key by key, where the auto strategy replaced the whole file. `.properties` is still overwritten. A merge is written in the target's format, and the target is replaced by a rename where its directory allows it. A read-only target is rejected for a list of sources, as it was for one source.
+
+A `DirectoryConfigStore` table with both a `.yaml` and a `.yml` file reads the `.yaml` one, and `delete_table` removes both. A refresh no longer overwrites a newer write, and concurrent writers in one process each get their commit. `set` fills an empty section.
+
+`init_config_directory` creates `.env` readable by its owner alone.
+
+**Consumer adjustment** -- pass `strategy="overwrite"` where `merge_files` was used to replace a `.env` or `.ini`.
+
+## 2.32.50 -- `switch_branch` rejects uncommitted edits, and targets expand `${VAR}` (BEHAVIOUR CHANGE)
+
+`DirectoryConfigStore.switch_branch`, and `git_branch` at construction, raise `ValueError` naming the files when the directory has uncommitted or untracked changes. A switch left the old branch's files in place and overwrote the edits.
+
+`get_target_config` replaces each `${VAR}` in the chosen target from the environment and raises `ValueError` for an unset one. It returned the text as written.
+
+A CA file that cannot be loaded raises `ProviderError` from the OpenBao provider, an unusable cache salt turns the disk tier off where it failed the read, an empty `aws:`, `cache:` or `sources:` section reads as absent, and a bare mount lists its keys. The OpenBao and Kubernetes providers hold one async client for each event loop.
+
+**Consumer adjustment** -- commit or ignore stray files in a config repository before a branch switch, and set every variable a target names.
+
+## 2.32.50 -- `SensitiveDataFilter` masks the line a record formats to (BEHAVIOUR CHANGE)
+
+The arguments are masked, then the line they format to is checked. A clean line keeps `record.msg` and the masked `record.args`. A line that still needs masking, such as `password=%s`, becomes `record.msg` with `record.args` empty. The template was masked by itself before, which could remove a `%s`, and `logging` then printed the raw arguments on stderr. A record whose arguments don't fit its template logs a "message not logged" placeholder.
+
+**Consumer adjustment** -- none, unless a formatter or handler reads `record.args` on a line that pairs a credential name in the template with its value in an argument. Those records arrive with `args` empty.
+
+## 2.32.50 -- An unreadable scrub boolean stops startup (BEHAVIOUR CHANGE)
+
+A `logger.scrub` boolean reads as true/false, 1/0, yes/no or on/off in any case, and blank as unset. Any other value raises `ValueError` naming the key, where it read as false and turned that part of the scrubbing off.
+
+**Consumer adjustment** -- correct any `logger.scrub` boolean set to another word.
+
+## 2.32.50 -- Exceptions on `span()` traces are scrubbed (BEHAVIOUR CHANGE)
+
+An exception leaving `span()` is recorded on the OpenTelemetry span with its message and traceback passed through the logger's scrubber, the status description included, where both went out as raised. The span's name and attributes go through it too, where only a credential name's value was masked, so a URL password or an email address inside an attribute's text is hidden.
+
+**Consumer adjustment** -- check any trace alert that matches on a value the scrubber masks.
+
+## 2.32.50 -- OpenTelemetry label values are text (BEHAVIOUR CHANGE)
+
+The OpenTelemetry backend turns every label value into text, as the Prometheus backend does, so `shard=1` and `shard="1"` are one series. OTLP attributes that were integers or booleans arrive as strings.
+
+**Consumer adjustment** -- check any collector rule or query that treats a label as a number.
+
+## 2.32.50 -- Generated CLI and `scalo.cli.output` (BEHAVIOUR CHANGE)
+
+`ScaloHttpTransport(retries=n)` makes `n` attempts for a GET or HEAD, where it made `n + 1`, and sends a PUT or DELETE once, where it sent it twice.
+
+A credential is stripped of surrounding white space, and one still holding a control character is refused before anything is sent. A path parameter of `.` or `..` is refused. `dry_run` in an input document skips a delete's confirmation only where the operation declares `dry_run`.
+
+`--quiet` escapes control characters, so a value of several lines prints as one. The print helpers in `scalo.cli.output` print square brackets as text and no longer read Rich markup.
+
+A profile value is read as written, so `%%` is two characters where it read as one.
+
+**Consumer adjustment** -- take a multi-line value from `--output json` without `--quiet`. Style text with `console.print` where `print_info` and the others were given markup. Change `%%` to `%` in a profile written by hand.
+
+## 2.32.50 -- Health probes: a kept event loop for each probe, and no second run of a hung check (BEHAVIOUR CHANGE)
+
+The observability port keeps one event loop for liveness checks and one for readiness checks, where each request ran on a new one. A check that reuses a client's pooled connection passed and failed on alternate probes. Neither loop is the service's, so a client the service's loop also uses still fails there, as does one a liveness and a readiness check share. An `async def` check that blocks without awaiting stalls every other check of the same probe. A blocking readiness check leaves `/livez` answering.
+
+A check still running after its timeout fails with `previous run still running after its timeout` and is not started again until it ends. An async check that ignores its cancel no longer holds the probe past the timeout.
+
+**Consumer adjustment** -- give each probe's async checks a client of their own, and write a check that blocks as a plain function.
+
+## 2.32.50 -- A cancelled `make_async` call waits for its thread (BEHAVIOUR CHANGE)
+
+`make_async` handles a cancel as `run_blocking` does. A native `Task.cancel()` returned while the thread still ran. A cancelled AnyIO scope no longer spins a CPU core while `run_blocking` waits.
+
+`gather_with_timeouts` reports a task that ends in a `CancelledError` of its own as a `RuntimeError` under its name, where the whole call raised.
+
+scalo no longer depends on `asyncer`, and `sniffio`, which only `asyncer` brought, goes with it.
+
+**Consumer adjustment** -- a project that imports `asyncer` or `sniffio` declares it itself. Code that relied on a cancelled `make_async` call returning at once passes `abandon_on_cancel=True`.
+
+## 2.32.50 -- The outbound URL guard refuses more (BEHAVIOUR CHANGE)
+
+`confine_outbound_url` and `refuse_blocked_host` refuse a host holding a percent sign or a null character, and the IPv6 metadata addresses `fd00:ec2::254` and `fd20:ce::254`. A URL that does not parse raises `BlockedUrlError` with `bad_url`, where it raised `ValueError`.
+
+**Consumer adjustment** -- none, unless a configured URL has a percent-encoded host.
+
+## 2.32.50 -- API, task and MCP answers (BEHAVIOUR CHANGE)
+
+An `HTTPException` or `ProblemError` with a 1xx, 204, 205 or 304 status answers with no body. A pydantic model returned by a task reads back as its JSON form, by alias, where it read back as a string. `format_etag` raises `ValueError` on a value ending in a newline. The 413 for an oversized body names an env var only where an env prefix is set.
+
+An MCP write preview sends the write's query and header arguments on its GET. A header argument outside ASCII is a tool error that names it.
+
+A page token whose `bound` holds a set, issued before the upgrade, can answer 400 `invalid_page_token`.
+
+**Consumer adjustment** -- a client that parsed a task's result string reads the object instead. A client paging a list bound to a set starts again from the first page on that 400.
+
+## 2.32.50 -- Tracing takes `OTEL_SERVICE_NAME` first, and reports a setup it can't install (BEHAVIOUR CHANGE)
+
+`OTEL_SERVICE_NAME` wins over the name `logger.setup()` or `ServiceApp` passes, as it does for metrics and in scalo-rs. `setup_tracing()` returns `False` with a warning where a tracer provider is already set, where it returned `True` and exported nothing through it.
+
+`http_client.origins` given as one string is split on commas. An injected `traceparent` or `Idempotency-Key` replaces the caller's header whatever its case.
+
+**Consumer adjustment** -- unset `OTEL_SERVICE_NAME` to keep the app's name on spans.
+
+## 2.32.50 -- `ReconnectingResilience` shares one outage between its callers (BEHAVIOUR CHANGE)
+
+Every error is classified, where the first one decided the whole call. A rate limit followed by a dropped connection now reconnects, and a rate limit after a dropped connection no longer reconnects again.
+
+Threads that share an instance share its outages. `on_connect_failure` is asked once per outage, and a `True` gives every caller waiting it out the waking budget, where each call asked for itself. It is asked again when a caller gives up with others still waiting, or after the outage ends. `reconnect` runs once for the callers that failed on the same connection, where each of them ran it. A caller still ends at its own budget, and one whose plain budget runs out while the hook is running waits for its answer.
+
+Two instances over one pool still reconnect it separately.
+
+**Consumer adjustment** -- none, unless code counts on `reconnect` or `on_connect_failure` running once for every call that failed.
+
 ## 2.32.49 -- scalo needs grippo 0.5.10
 
 scalo needs `grippo>=0.5.10,<0.6`. Log lines are masked as in 2.32.48, and CEL expressions give the same answers.
