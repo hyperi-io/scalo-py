@@ -50,6 +50,21 @@ class TestVersionCheckConfig:
         finally:
             settings.unset("VERSION_CHECK")
 
+    @pytest.mark.parametrize(
+        ("raw", "seconds"),
+        [("5s", 5.0), (" 2 ", 2.0), ("1.5", 1.5), (3, 3.0), ("soon", 5.0), (None, 5.0), ([1], 5.0)],
+    )
+    def test_an_unreadable_timeout_takes_the_default(self, raw, seconds):
+        from scalo.config import settings
+        from scalo.version_check.checker import VersionCheckConfig
+
+        settings.set("version_check.timeout", raw)
+        try:
+            assert VersionCheckConfig().timeout == seconds
+            assert VersionCheckConfig.from_cascade_or().timeout == seconds
+        finally:
+            settings.unset("VERSION_CHECK")
+
     def test_from_cascade_or_defaults_apply_when_unset(self):
         from scalo.config import settings
         from scalo.version_check.checker import VersionCheckConfig

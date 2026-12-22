@@ -102,6 +102,20 @@ def _bool_setting(key: str, default: bool) -> bool:
     return default
 
 
+def _seconds_setting(key: str, default: float) -> float:
+    """Read ``version_check.<key>`` as seconds, a number or text with an optional ``s``.
+
+    An unreadable value logs a warning and gives ``default``.
+    """
+    value = _setting(key, default)
+    try:
+        return float(value.strip().removesuffix("s") if isinstance(value, str) else value)
+    except TypeError, ValueError:
+        if value is not None:
+            logger.warning("version_check.%s: %r is not a number of seconds, using %s", key, value, default)
+        return default
+
+
 @dataclass
 class VersionCheckConfig:
     """Configuration for the startup version check.
@@ -117,7 +131,7 @@ class VersionCheckConfig:
     current_version: str = ""
     deployment: str | None = None
     api_url: str | None = field(default_factory=lambda: _setting("api_url", None))
-    timeout: float = field(default_factory=lambda: float(_setting("timeout", DEFAULT_TIMEOUT)))
+    timeout: float = field(default_factory=lambda: _seconds_setting("timeout", DEFAULT_TIMEOUT))
     enabled: bool = field(default_factory=lambda: _bool_setting("enabled", True))
     # Include the platform-derived instance id so the same install reports as
     # the same install across restarts; version_check.send_instance_id: false
@@ -149,7 +163,7 @@ class VersionCheckConfig:
         """
         return cls(
             api_url=_setting("api_url", api_url),
-            timeout=float(_setting("timeout", timeout)),
+            timeout=_seconds_setting("timeout", timeout),
             enabled=_bool_setting("enabled", enabled),
             send_instance_id=_bool_setting("send_instance_id", send_instance_id),
             instance_id=str(_setting("instance_id", instance_id) or ""),
