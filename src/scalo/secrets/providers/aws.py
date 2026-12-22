@@ -4,6 +4,7 @@ import functools
 import inspect
 import json
 import logging
+import os
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -109,12 +110,21 @@ class AWSProvider(VersionedProvider):
         return "aws"
 
     def cache_identity(self, salt: bytes) -> tuple[str, ...]:
-        """See base class."""
+        """See base class. Without configured keys, the principal is the one the environment names."""
+        key_id, role, profile = self._config.access_key_id, "", ""
+        if not (key_id and self._config.secret_access_key):
+            role = os.environ.get("AWS_ROLE_ARN", "")
+            profile = os.environ.get("AWS_PROFILE") or os.environ.get("AWS_DEFAULT_PROFILE", "")
+            key_id = os.environ.get("AWS_ACCESS_KEY_ID", "")
+            # A temporary key's id (ASIA...) changes at each renewal, which would empty the cache.
+            key_id = key_id if key_id.startswith("AKIA") else ""
         return (
             self.name,
             self._config.region or "",
             self._config.endpoint_url or "",
-            credential_digest(self._config.access_key_id, salt),
+            credential_digest(key_id, salt),
+            role,
+            profile,
         )
 
     def _get_client_kwargs(self) -> dict:

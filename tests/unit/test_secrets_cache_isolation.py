@@ -8,13 +8,14 @@
 
 """Two SecretsManager instances must not share cached secrets."""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from scalo.secrets.manager import SecretsManager, _CacheKey
+from scalo.secrets.manager import SecretsManager, _CacheKey, _openbao_config
 from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.types import CacheConfig, ProviderType, SecretValue, SourceConfig
 
@@ -383,3 +384,48 @@ def test_a_salt_that_cannot_be_used_leaves_the_provider_readable(tmp_path, salt)
     manager.update_sync(str(secret), b"changed")
     assert manager.get_sync(str(secret)).data == b"changed"
     assert not list(cache_dir.glob("*.cache"))
+
+
+_IDENTITY = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "secrets_cache_identity_parity.json").read_text("utf-8")
+)
+_PAIRS = [pair for pair in _IDENTITY["pairs"] if pair.get("only", "scalo-py") == "scalo-py"]
+_AWS_VARS = ("AWS_ROLE_ARN", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_ACCESS_KEY_ID")
+_SALT = b"0123456789abcdef"
+
+
+def _aws_identity(monkeypatch, environment: dict[str, str], **configured: Any) -> tuple[str, ...]:
+    pytest.importorskip("boto3")
+    from scalo.secrets.providers.aws import AWSProvider
+    from scalo.secrets.types import AWSConfig
+
+    for name in _AWS_VARS:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    return AWSProvider(AWSConfig(region="ap-southeast-2", **configured)).cache_identity(_SALT)
+
+
+def _login_identity(monkeypatch, login: dict[str, Any]) -> tuple[str, ...]:
+    if "openbao" not in login:
+        return _aws_identity(monkeypatch, login["env"])
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+
+    config = _openbao_config({"address": "https://bao:8200", "auth": login["openbao"]})
+    return OpenBaoProvider(config).cache_identity(_SALT)
+
+
+@pytest.mark.parametrize("pair", _PAIRS, ids=[pair["name"] for pair in _PAIRS])
+def test_two_logins_share_an_entry_where_scalo_rs_says_so(monkeypatch, pair):
+    first, second = (_login_identity(monkeypatch, pair[side]) for side in "ab")
+
+    assert (first == second) is pair["shares"]
+
+
+def test_configured_aws_keys_are_the_principal_whatever_the_environment_names(monkeypatch):
+    keys = {"access_key_id": "AKIA" + "EXAMPLE" * 2, "secret_access_key": "x"}
+
+    alone = _aws_identity(monkeypatch, {}, **keys)
+
+    assert _aws_identity(monkeypatch, {"AWS_PROFILE": "prod"}, **keys) == alone
+    assert keys["access_key_id"] not in "".join(alone)

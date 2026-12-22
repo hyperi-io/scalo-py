@@ -12,6 +12,14 @@ A line over `max_line_bytes` has its longest string in `fields` cut first. The m
 
 **Consumer adjustment** -- none, unless a log query expects a long message cut before a longer field.
 
+## 2.32.52 -- The secrets disk cache is keyed by who is asking (BEHAVIOUR CHANGE)
+
+The disk cache key for the AWS provider holds `AWS_ROLE_ARN`, `AWS_PROFILE` (or `AWS_DEFAULT_PROFILE`) and a digest of an `AKIA` key id in `AWS_ACCESS_KEY_ID`. Two principals sharing a cache directory read each other's entries before. Keys set in the config still decide alone.
+
+The OpenBao key leaves out the AppRole `secret_id`, so a renewed one keeps the cached copies that cover an outage. The role id still keeps roles apart.
+
+**Consumer adjustment** -- none. Cached AWS and OpenBao secrets are fetched again once after the upgrade, so the backend has to be reachable at that first start.
+
 ## 2.32.51 -- Config errors leave out the values (BEHAVIOUR CHANGE)
 
 A `load_typed` error names each field and what is wrong with it. It printed the rejected value, and for a missing field the whole section around it, a password included. `errors()` gives `input` as `None`, no `url`, and only the message in `ctx`.
