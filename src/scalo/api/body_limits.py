@@ -9,8 +9,8 @@
 
 :class:`RequestBodyCapMiddleware` reads a write's body before the rest of the app does. It
 refuses a declared ``Content-Length`` over the limit unread, then a running total as chunks
-arrive, and hands the body on whole. The 413 names the setting that raises the limit and
-its env var.
+arrive, and hands the body on whole. The 413 names the setting that raises the limit, and
+its env var where an env prefix is set.
 
 Example:
     >>> from fastapi import FastAPI
@@ -128,11 +128,10 @@ def _resolve(limit: Limit) -> int:
     return limit if isinstance(limit, int) else limit()
 
 
-def _env_name(setting: str) -> str:
-    """The env var that sets ``setting`` under the active prefix, as the config cascade reads it."""
-    key = setting.upper().replace(".", "__")
+def _env_name(setting: str) -> str | None:
+    """The env var that sets ``setting``, or None with no prefix, when no env var reaches the config cascade."""
     prefix = env_prefix()
-    return f"{prefix}_{key}" if prefix else key
+    return f"{prefix}_{setting.upper().replace('.', '__')}" if prefix else None
 
 
 class RequestBodyCapMiddleware:
@@ -165,10 +164,9 @@ class RequestBodyCapMiddleware:
         except ClientDisconnectedError:
             return
         if body is None:
-            message = (
-                f"The request body is larger than the {limit}-byte limit. "
-                f"Raise {setting} ({_env_name(setting)}) to accept a larger one."
-            )
+            env_name = _env_name(setting)
+            named = f"{setting} ({env_name})" if env_name else setting
+            message = f"The request body is larger than the {limit}-byte limit. Raise {named} to accept a larger one."
             error = ProblemError(413, message, code=TOO_LARGE_CODE, setting=setting, limit=limit)
             await problem_response(error.problem, error.headers)(scope, receive, send)
             return

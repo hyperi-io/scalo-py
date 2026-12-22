@@ -72,6 +72,11 @@ def _json_safe(value: Any) -> Any:
         return value.decode("utf-8", errors="replace")
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, BaseModel):
+        try:
+            return _json_safe(value.model_dump(mode="json", by_alias=True))
+        except ValueError:
+            return str(value)
     if isinstance(value, dict):
         return {str(key): _json_safe(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
@@ -164,13 +169,18 @@ class TaskHandle:
         self.error: str | None = None
         self.asyncio_task: asyncio.Task[None] | None = None
         self._changed = asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
 
     def set_progress(self, progress: int, message: str = "") -> None:
-        """Report progress, 0 to 100, waking every reader waiting on it."""
+        """Report progress, 0 to 100, waking every reader waiting on it. Safe to call from a worker thread."""
         self.progress = max(0, min(int(progress), 100))
         if message:
             self.message = message
-        self._signal()
+        # An asyncio.Event set off its loop does not wake the loop, so a thread hands the signal over.
+        if self._loop is None or self._loop.is_closed() or self._loop is asyncio._get_running_loop():
+            self._signal()
+        else:
+            self._loop.call_soon_threadsafe(self._signal)
 
     def _signal(self) -> None:
         self._changed.set()
@@ -267,12 +277,26 @@ class TaskRunner:
                 task.status = TaskStatus.FAILED
                 task.error = str(exc) if isinstance(exc, reportable) else TASK_FAILED_MESSAGE
                 task.message = f"Failed: {task.error}"
+            except BaseException:
+                task.status, task.error = TaskStatus.FAILED, TASK_FAILED_MESSAGE
+                task.message = f"Failed: {task.error}"
+                raise
             finally:
                 task.completed_at = datetime.now(UTC).isoformat()
                 task._signal()
                 self._evict_finished()
 
-        task.asyncio_task = asyncio.get_running_loop().create_task(run())
+        def settle_unstarted(_done: asyncio.Task[None]) -> None:
+            # A task cancelled before its first step never enters run(), so nothing else settles it.
+            if task.status == TaskStatus.PENDING:
+                task.status, task.message = TaskStatus.CANCELLED, "Cancelled"
+                task.completed_at = datetime.now(UTC).isoformat()
+                task._signal()
+                self._evict_finished()
+
+        task._loop = asyncio.get_running_loop()
+        task.asyncio_task = task._loop.create_task(run())
+        task.asyncio_task.add_done_callback(settle_unstarted)
         return task.info()
 
     def get(self, task_id: str, *, reader_orgs: Iterable[str] | None = None) -> TaskInfo | None:

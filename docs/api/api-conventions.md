@@ -247,7 +247,7 @@ def deploy(source: str, response: Response) -> Operation[DeployProgress, DeployR
 
 `Operation[M, R]` has `name`, `done`, `metadata` (an `M`), `error` (a `Problem`) and `response` (an `R`). A pending operation has neither `error` nor `response`, and a done one has exactly one. The model checks both. `accept(response, operation, location=...)` sets the 202 and the `Location` header, and `ACCEPTED_RESPONSES` declares that header in the spec. Serving `GET` on the polling URL is up to the app, and `TaskRunner` below stores and runs the work.
 
-`TaskRunner` runs the work behind an `Operation` in memory, lost on restart. `runner.submit(kind, coro_fn, *args, held_to=orgs, reportable=(MyError,))` starts `coro_fn(*args, task=handle)`, and `handle.set_progress(50, "Halfway")` reports progress. `accept_task(response, info, location=...)` answers 202. `get`, `list` and `cancel` take `reader_orgs`, and a reader held to its orgs sees only tasks held to a subset of them. `wait_for_progress` feeds an SSE stream, and `await_terminal(task_id, wait)` waits inline. A failure's message reaches readers only for a `reportable` type. `max_active` caps pending plus running tasks with a 429 `too_many_tasks`, and `max_finished` bounds the tasks kept for polling.
+`TaskRunner` runs the work behind an `Operation` in memory, lost on restart. `runner.submit(kind, coro_fn, *args, held_to=orgs, reportable=(MyError,))` starts `coro_fn(*args, task=handle)`, and `handle.set_progress(50, "Halfway")` reports progress, from a worker thread too. A pydantic model result is answered in its JSON form. `accept_task(response, info, location=...)` answers 202. `get`, `list` and `cancel` take `reader_orgs`, and a reader held to its orgs sees only tasks held to a subset of them. `wait_for_progress` feeds an SSE stream, and `await_terminal(task_id, wait)` waits inline. A failure's message reaches readers only for a `reportable` type. `max_active` caps pending plus running tasks with a 429 `too_many_tasks`, and `max_finished` bounds the tasks kept for polling.
 
 ## Errors: problem+json
 
@@ -289,7 +289,7 @@ app.add_middleware(RequestBodyCapMiddleware, max_bytes=lambda: settings.api.max_
 async def upload(request: Request) -> None: ...
 ```
 
-A limit that is a function is read on each request, so a config reload takes effect. The 413 is problem+json with `code` `payload_too_large`, `setting` and `limit`, and its `detail` names the env var that raises the setting under the active prefix. Add the middleware outside any middleware that reads the body.
+A limit that is a function is read on each request, so a config reload takes effect. The 413 is problem+json with `code` `payload_too_large`, `setting` and `limit`, and its `detail` names the setting that raises the limit, with its env var where an env prefix is set. Add the middleware outside any middleware that reads the body.
 
 ## Access log
 

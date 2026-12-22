@@ -8,9 +8,13 @@
 """The task runner: outcomes, the active cap, org visibility, eviction, progress and the Operation view."""
 
 import asyncio
+import json
+import threading
+from datetime import UTC, datetime
 
 import pytest
 from fastapi import FastAPI, Response
+from pydantic import BaseModel, Field
 from starlette.testclient import TestClient
 
 from scalo.api import (
@@ -23,6 +27,7 @@ from scalo.api import (
     install_problem_handlers,
     task_operation,
 )
+from scalo.concurrency import run_blocking
 
 
 class _ShownError(Exception):
@@ -171,3 +176,93 @@ def test_a_route_accepts_with_202_and_a_full_cap_answers_429():
         assert first.json()["done"] is False
         second = client.post("/jobs")
         assert (second.status_code, second.json()["code"]) == (429, "too_many_tasks")
+
+
+class _Panic(BaseException):
+    """Derives as a PyO3 panic does, past every ``except Exception``."""
+
+
+async def test_a_task_cancelled_before_its_first_step_settles_and_frees_its_slot():
+    runner = TaskRunner(max_active=1)
+    info = runner.submit("job", _blocks, asyncio.Event())
+    assert runner.cancel(info.id)
+    settled = await runner.await_terminal(info.id, wait=2)
+    assert settled is not None
+    assert (settled.status, settled.completed_at is not None) == (TaskStatus.CANCELLED, True)
+    second = runner.submit("job", _returns, value=1)
+    done = await runner.await_terminal(second.id, wait=2)
+    assert done is not None
+    assert done.status == TaskStatus.COMPLETED
+
+
+async def test_a_base_exception_fails_the_task_and_frees_its_slot():
+    runner = TaskRunner(max_active=1)
+
+    async def panics(*, task: TaskHandle):
+        raise _Panic("boom")
+
+    info = runner.submit("job", panics)
+    running = runner._tasks[info.id].asyncio_task
+    assert running is not None
+    await asyncio.wait({running}, timeout=2)
+    assert isinstance(running.exception(), _Panic)
+    settled = runner.get(info.id)
+    assert settled is not None
+    assert (settled.status, settled.error) == (TaskStatus.FAILED, TASK_FAILED_MESSAGE)
+    runner.submit("job", _returns, value=1)
+
+
+async def test_progress_from_a_worker_thread_wakes_a_waiting_reader():
+    runner = TaskRunner()
+    report, release = threading.Event(), threading.Event()
+
+    def blocking(task: TaskHandle) -> None:
+        report.wait(5)
+        task.set_progress(50, "Halfway")
+        release.wait(5)
+
+    async def threaded(*, task: TaskHandle):
+        await run_blocking(blocking, task)
+
+    info = runner.submit("job", threaded)
+    await asyncio.sleep(0.05)
+    waiting = asyncio.create_task(runner.wait_for_progress(info.id, timeout=10))
+    await asyncio.sleep(0.05)
+    report.set()
+    try:
+        seen = await asyncio.wait_for(asyncio.shield(waiting), timeout=2)
+    finally:
+        release.set()
+    assert seen is not None
+    assert (seen.status, seen.progress) == (TaskStatus.RUNNING, 50)
+    await runner.await_terminal(info.id, wait=5)
+
+
+class _Rebuilt(BaseModel):
+    count: int = Field(serialization_alias="rebuiltCount")
+    names: set[str]
+    at: datetime
+    ratio: float = float("nan")
+
+
+async def test_a_model_result_reads_back_as_its_json_form():
+    runner = TaskRunner()
+    value = {"one": _Rebuilt(count=3, names={"a"}, at=datetime(2026, 1, 2, tzinfo=UTC))}
+    info = runner.submit("job", _returns, value=value)
+    settled = await runner.await_terminal(info.id, wait=5)
+    assert settled is not None
+    assert settled.result is not None
+    expected = {"rebuiltCount": 3, "names": ["a"], "at": "2026-01-02T00:00:00Z"}
+    assert {key: value for key, value in settled.result["one"].items() if key != "ratio"} == expected
+    json.dumps(settled.result, allow_nan=False)
+
+
+async def test_a_model_that_has_no_json_form_still_reads_back():
+    class Raw(BaseModel):
+        data: bytes
+
+    runner = TaskRunner()
+    info = runner.submit("job", _returns, value=Raw(data=b"\xff"))
+    settled = await runner.await_terminal(info.id, wait=5)
+    assert settled is not None
+    assert isinstance(settled.result, str)
