@@ -808,7 +808,9 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
         print_success("configuration is valid")
 
         if not args.quiet:
-            config_path = args.config or "(defaults)"
+            from scalo.config.config import config_files
+
+            config_path = args.config or ", ".join(config_files(config)) or "(defaults)"
             print()
             # Key-value summary to stderr (matching scalo-rs format)
             _print_kv("service", service_app.name)
