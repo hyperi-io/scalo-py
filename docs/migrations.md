@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.51 -- Config errors leave out the values (BEHAVIOUR CHANGE)
+
+A `load_typed` error names each field and what is wrong with it. It printed the rejected value, and for a missing field the whole section around it, a password included. `errors()` gives `input` as `None`, no `url`, and only the message in `ctx`.
+
+A YAML error gives the line, the column and the repeated key. It printed both values of a repeated key, and an unquoted value starting with `!` or `*`.
+
+**Consumer adjustment** -- check old startup logs for a config error, and rotate any password one printed. Code that reads `input` or `ctx` from a `load_typed` error reads the config file instead.
+
 ## 2.32.51 -- `.env` files, registry text, cluster DDL and CLI messages (BEHAVIOUR CHANGE)
 
 With the `.env` cascade on, a `${NAME}` in `./.env` reads a value set in `~/.env`, where it expanded to empty. An exported variable still wins.

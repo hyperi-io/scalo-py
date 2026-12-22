@@ -7,8 +7,11 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 """load_typed: the cascade read into a model, defaults beneath it, a bad value refused."""
 
+import traceback
+from typing import Literal
+
 import pytest
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from scalo.config import load_typed
 
@@ -75,6 +78,63 @@ def test_a_value_that_does_not_fit_the_model_fails_the_load(monkeypatch, setting
         monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError, match=field):
         _load(settings_file, env_prefix="APP")
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    host: str
+    password: SecretStr = SecretStr("")
+    port: int = 5432
+
+
+class OnDisk(BaseModel):
+    kind: Literal["disk"]
+
+
+class InMemory(BaseModel):
+    kind: Literal["memory"]
+
+
+class Account(BaseModel):
+    db: Credentials = Credentials(host="h")
+    mode: Literal["on", "off"] = "on"
+    store: OnDisk | InMemory = Field(default=InMemory(kind="memory"), discriminator="kind")
+
+    @field_validator("db")
+    @classmethod
+    def _host_is_named(cls, db: Credentials) -> Credentials:
+        if db.host == "{none}":
+            raise ValueError("db.host is {none}")
+        return db
+
+
+@pytest.mark.parametrize(
+    ("text", "field", "kind", "message"),
+    [
+        ("db: {password: Zq9xSECRETv7}", ("db", "host"), "missing", "Field required"),
+        ("db: {host: h, passwrod: Zq9xSECRETv7}", ("db", "passwrod"), "extra_forbidden", "not permitted"),
+        ("db: {host: h, password: [Zq9xSECRETv7]}", ("db", "password"), "string_type", "valid string"),
+        ("db: {host: h, port: Zq9xSECRETv7}", ("db", "port"), "int_parsing", "valid integer"),
+        ("db: Zq9xSECRETv7", ("db",), "model_type", "valid dictionary"),
+        ("mode: Zq9xSECRETv7", ("mode",), "literal_error", "'on' or 'off'"),
+        ("store: {kind: Zq9xSECRETv7}", ("store",), "union_tag_invalid", "'disk', 'memory'"),
+        ("db: {host: '{none}', password: Zq9xSECRETv7}", ("db",), "value_error", "db.host is {none}"),
+    ],
+)
+def test_a_failed_load_names_the_field_and_not_the_value(tmp_path, text, field, kind, message):
+    path = tmp_path / "leak.yaml"
+    path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ValidationError) as caught:
+        load_typed(Account, additional_files=[str(path)], load_dotenv=False)
+
+    (line,) = caught.value.errors()
+    assert (line["loc"], line["type"]) == (field, kind)
+    assert message in line["msg"]
+    assert message in str(caught.value)
+    assert caught.value.__context__ is None
+    assert "Zq9xSECRETv7" not in "".join(traceback.format_exception(caught.value)) + repr(caught.value.errors())
 
 
 def test_an_empty_cascade_takes_every_default(tmp_path):

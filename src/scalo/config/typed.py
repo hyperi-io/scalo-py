@@ -11,6 +11,7 @@ Mirrors ``scalo::config::load_typed`` in scalo-rs: the model's defaults sit bene
 cascade, and a value that does not fit the model fails the load.
 """
 
+import sys
 from collections.abc import Mapping
 from typing import Any, Protocol, Self
 
@@ -44,11 +45,38 @@ def load_typed[M: _Validates](model: type[M], **get_config_kwargs: Any) -> M:
         The validated model.
 
     Raises:
-        pydantic.ValidationError: The cascade does not fit ``model``, with pydantic models.
+        pydantic.ValidationError: The cascade does not fit ``model``, with pydantic models. It
+            names each field and what is wrong with it, and leaves out the values.
     """
     config = get_config(**get_config_kwargs)
     tree = {key: value for key, value in config.as_dict().items() if key not in _OPTION_KEYS}
-    return model.model_validate(_fold(tree))
+    try:
+        return model.model_validate(_fold(tree))
+    except ValueError as exc:
+        error = _without_values(exc)
+        if error is exc:
+            raise
+    # Raised out here, so the error that holds the values is not its __context__.
+    raise error
+
+
+def _without_values(error: ValueError) -> ValueError:
+    """Return a pydantic error with no input values, and any other error as it is.
+
+    A missing field's error holds the section around it, so a missing host would print the password.
+    """
+    core = sys.modules.get("pydantic_core")
+    if core is None or not isinstance(error, core.ValidationError):
+        return error
+    details = [
+        {
+            "type": core.PydanticCustomError(line["type"], "{message}", {"message": _message(line)}),
+            "loc": line["loc"],
+            "input": None,
+        }
+        for line in error.errors(include_url=False, include_input=False)
+    ]
+    return core.ValidationError.from_exception_data(error.title, details, hide_input=True)
 
 
 def _fold(node: Any) -> Any:
@@ -61,3 +89,11 @@ def _fold(node: Any) -> Any:
     if isinstance(node, list):
         return [_fold(item) for item in node]
     return node
+
+
+def _message(line: Mapping[str, Any]) -> str:
+    """Return a pydantic error line's message, without the tag in ``union_tag_invalid``, the one that quotes the input."""
+    if line["type"] != "union_tag_invalid":
+        return line["msg"]
+    context = line["ctx"]
+    return f"Input tag at {context['discriminator']} is not one of the expected tags: {context['expected_tags']}"
