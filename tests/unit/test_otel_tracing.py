@@ -48,11 +48,23 @@ def _clear_otel_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+def _forget_the_global_provider() -> None:
+    """Reset OpenTelemetry's set-once tracer provider, which no public call does."""
+    if _otel_available():
+        from opentelemetry import trace
+        from opentelemetry.util._once import Once
+
+        trace._TRACER_PROVIDER_SET_ONCE = Once()
+        trace._TRACER_PROVIDER = None
+
+
 @pytest.fixture(autouse=True)
 def _no_leaked_provider():
     """Any provider a test installs must not outlive it."""
+    _forget_the_global_provider()
     yield
     otel_tracing.shutdown()
+    _forget_the_global_provider()
 
 
 def _otel_available() -> bool:
@@ -431,6 +443,32 @@ class TestComposition:
         config = OtelTracingConfig(service_name="from-config")
         otel_tracing.setup_tracing(config, service_name="from-caller")
         assert config.service_name == "from-config", "setup_tracing wrote back into the caller's object"
+
+    @pytest.mark.parametrize(
+        ("env", "expected"),
+        [
+            ({}, "from-caller"),
+            ({"OTEL_SERVICE_NAME": "from-env"}, "from-env"),
+            ({"OTEL_SERVICE_NAME": ""}, "from-caller"),
+        ],
+        ids=["caller", "env-wins", "blank-env"],
+    )
+    def test_the_env_service_name_wins_over_the_callers(self, monkeypatch, env, expected):
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        otel_tracing.setup_tracing(OtelTracingConfig(service_name="from-config"), service_name="from-caller")
+        assert otel_tracing._PROVIDER.resource.attributes["service.name"] == expected
+
+    def test_a_setup_after_shutdown_says_it_installed_nothing(self):
+        from opentelemetry import trace
+
+        assert otel_tracing.setup_tracing(OtelTracingConfig(service_name="first")) is True
+        first = trace.get_tracer_provider()
+        otel_tracing.shutdown()
+
+        assert otel_tracing.setup_tracing(OtelTracingConfig(service_name="second")) is False
+        assert otel_tracing._PROVIDER is None
+        assert trace.get_tracer_provider() is first
 
     def test_shutdown_is_safe_to_call_twice(self):
         otel_tracing.setup_tracing(OtelTracingConfig(service_name="shutdown-test"))

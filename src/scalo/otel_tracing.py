@@ -36,6 +36,7 @@ prevents that: ``BatchSpanProcessor`` attaches
 transport does not re-enter. No equivalent filter is needed here.
 """
 
+import os
 import threading
 from dataclasses import dataclass, replace
 from typing import Any, cast
@@ -205,8 +206,6 @@ def resolve(config: OtelTracingConfig) -> OtelTracingConfig:
     ones, which win over config. With no endpoint set anywhere, the default port
     follows the resolved protocol.
     """
-    import os
-
     protocol_env, _ = signal_env("TRACES", "PROTOCOL")
     protocol = normalise_protocol(protocol_env, config.protocol)
     endpoint_env, verbatim = signal_env("TRACES", "ENDPOINT")
@@ -261,12 +260,14 @@ def setup_tracing(config: OtelTracingConfig | None = None, service_name: str | N
 
     Returns True when a tracer provider was installed. A collector that is
     missing or misconfigured degrades telemetry and never stops the service
-    starting, so every failure path returns False rather than raising.
+    starting, so every failure path returns False rather than raising. That
+    includes a process whose tracer provider is already set, by an earlier setup
+    since shut down or by other code, because OpenTelemetry sets one once.
 
     Args:
         config: Settings to use. Defaults to the config cascade.
-        service_name: Overrides ``config.service_name`` when the caller knows
-            the app's name and config does not.
+        service_name: The app's name, which wins over ``config.service_name``.
+            ``OTEL_SERVICE_NAME`` wins over both.
     """
     global _PROVIDER
 
@@ -274,7 +275,8 @@ def setup_tracing(config: OtelTracingConfig | None = None, service_name: str | N
     # resolving repeatedly could yield different answers within one setup, and
     # `service_name` would otherwise mutate a config object the caller owns.
     resolved = resolve(replace(config or config_from_cascade()))
-    if service_name:
+    # The operator's OTEL_SERVICE_NAME outranks the caller's name, as in scalo-rs.
+    if service_name and not os.environ.get("OTEL_SERVICE_NAME"):
         resolved.service_name = service_name
 
     if not (resolved.enabled and resolved.endpoint):
@@ -349,6 +351,9 @@ def _build_provider(resolved: OtelTracingConfig) -> Any:
     )
     provider.add_span_processor(processor)
     trace.set_tracer_provider(provider)
+    if trace.get_tracer_provider() is not provider:
+        provider.shutdown()
+        raise RuntimeError("a tracer provider is already set, and OpenTelemetry sets one once per process")
 
     atexit.register(shutdown)
     return provider
