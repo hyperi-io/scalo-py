@@ -13,6 +13,7 @@ missing Secret, 409 for a stale resourceVersion, 422 for a bad key and 400 for a
 base64. tests/integration/test_secrets_kubernetes_cluster.py checks those answers against k3s.
 """
 
+import asyncio
 import json
 import logging
 import time
@@ -641,3 +642,12 @@ class TestManager:
         await sm.update("http", b"b", provider="kubernetes")
         assert kube_api.data(NAMESPACE, SECRET)["http"] == b"b"
         await sm.close()
+
+
+def test_the_provider_serves_one_event_loop_after_another(provider):
+    """A read under ``asyncio.run`` at startup must not break the service's own loop."""
+    for _ in range(3):
+        assert asyncio.run(provider.get_async("http")).data == b"cred-a:token-a\n"
+    assert len(provider._clients.live()) == 1
+    asyncio.run(provider.close())
+    assert provider._clients.live() == []

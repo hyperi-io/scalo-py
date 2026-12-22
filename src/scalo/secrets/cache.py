@@ -128,16 +128,27 @@ class DiskCache:
         They live in ``.salt`` (0600) in the cache directory, so every manager sharing the
         directory derives the same keys. A new directory takes the legacy directory's salt,
         so the entries still read there keep their keys. With the disk tier off nothing is
-        written, and the salt is this instance's own.
-
-        Raises:
-            OSError: The salt file cannot be read or created.
+        written, and the salt is this instance's own. A salt file that cannot be read or
+        created turns the disk tier off, so a read still reaches its provider.
         """
         if self._salt is not None:
             return self._salt
-        if not self._disk_enabled:
-            self._salt = os.urandom(_SALT_BYTES)
-            return self._salt
+        if self._disk_enabled:
+            try:
+                self._salt = self._stored_salt()
+                return self._salt
+            except OSError as e:
+                logger.warning("Secrets disk cache is off, its salt cannot be used", extra={"error": str(e)})
+                self._disk_enabled = False
+        self._salt = os.urandom(_SALT_BYTES)
+        return self._salt
+
+    def _stored_salt(self) -> bytes:
+        """Return the salt in the directory's ``.salt``, creating the file first.
+
+        Raises:
+            OSError: It cannot be read or created, or does not hold a salt.
+        """
         path = self._directory / ".salt"
         if not path.exists():
             # Written whole to a private sibling and linked in, so a reader never sees a part of it.
@@ -155,7 +166,6 @@ class DiskCache:
         salt = path.read_bytes()
         if len(salt) != _SALT_BYTES:
             raise OSError(f"{path} holds {len(salt)} bytes, not a {_SALT_BYTES}-byte salt")
-        self._salt = salt
         return salt
 
     @property

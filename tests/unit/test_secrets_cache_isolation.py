@@ -367,3 +367,19 @@ def test_a_credential_reaches_the_disk_cache_only_through_a_salted_kdf(tmp_path)
     salt = tmp_path / "a" / ".salt"
     assert stat_module.S_IMODE(salt.stat().st_mode) == 0o600
     assert len(salt.read_bytes()) == 16
+
+
+@pytest.mark.parametrize("salt", [b"", b"short"], ids=["empty", "truncated"])
+def test_a_salt_that_cannot_be_used_leaves_the_provider_readable(tmp_path, salt):
+    """A cache fault is no reason to fail a read the provider can answer."""
+    secret = tmp_path / "secrets" / "db"
+    _write(secret, b"made-up")
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / ".salt").write_bytes(salt)
+    manager = SecretsManager(cache_config=_disk_cached(cache_dir))
+
+    assert manager.get_sync(str(secret)).data == b"made-up"
+    manager.update_sync(str(secret), b"changed")
+    assert manager.get_sync(str(secret)).data == b"changed"
+    assert not list(cache_dir.glob("*.cache"))

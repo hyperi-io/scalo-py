@@ -8,7 +8,7 @@ import inspect
 import json
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
 from typing import Any, cast
 
@@ -88,6 +88,43 @@ def deadline[F: Callable[..., Any]](method: F) -> F:
             raise ProviderError(self.name, f"no answer within {limit}s") from None
 
     return cast("F", run)
+
+
+class LoopClients[C]:
+    """One async client for each event loop, because its connections belong to the loop that opened them."""
+
+    def __init__(self, build: Callable[[], C], aclose: Callable[[C], Coroutine[Any, Any, None]]) -> None:
+        """Take how to build a client, and how to close one."""
+        self._build = build
+        self._aclose = aclose
+        self._clients: dict[asyncio.AbstractEventLoop, C] = {}
+
+    def get(self) -> C:
+        """Return the running loop's client, building it on the loop's first use."""
+        loop = asyncio.get_running_loop()
+        # A closed loop's client cannot be closed, only let go.
+        for dead in [old for old in list(self._clients) if old.is_closed()]:
+            self._clients.pop(dead, None)
+        client = self._clients.get(loop)
+        if client is None:
+            client = self._clients[loop] = self._build()
+        return client
+
+    def live(self) -> list[C]:
+        """Return every client held."""
+        return list(self._clients.values())
+
+    async def close(self) -> None:
+        """Close the running loop's client, and ask each other running loop to close its own."""
+        current = asyncio.get_running_loop()
+        for loop in list(self._clients):
+            client = self._clients.pop(loop, None)
+            if client is None:
+                continue
+            if loop is current:
+                await self._aclose(client)
+            elif loop.is_running():
+                asyncio.run_coroutine_threadsafe(self._aclose(client), loop)
 
 
 def json_key(data: bytes | str, path: str, key: str, provider: str) -> bytes:

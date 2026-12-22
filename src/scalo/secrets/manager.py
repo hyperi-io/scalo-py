@@ -320,7 +320,7 @@ class SecretsManager:
             try:
                 from .providers.aws import AWSProvider
 
-                aws_config = cls._parse_aws_config(config["aws"])
+                aws_config = cls._parse_aws_config(config["aws"] or {})
                 providers["aws"] = AWSProvider(aws_config)
             except ProviderNotAvailableError as exc:
                 logger.warning("Provider left out, SDK not installed: %s", exc)
@@ -330,7 +330,7 @@ class SecretsManager:
             try:
                 from .providers.gcp import GCPProvider
 
-                gcp_config = cls._parse_gcp_config(config["gcp"])
+                gcp_config = cls._parse_gcp_config(config["gcp"] or {})
                 providers["gcp"] = GCPProvider(gcp_config)
             except ProviderNotAvailableError as exc:
                 logger.warning("Provider left out, SDK not installed: %s", exc)
@@ -340,7 +340,7 @@ class SecretsManager:
             try:
                 from .providers.azure import AzureProvider
 
-                azure_config = cls._parse_azure_config(config["azure"])
+                azure_config = cls._parse_azure_config(config["azure"] or {})
                 providers["azure"] = AzureProvider(azure_config)
             except ProviderNotAvailableError as exc:
                 logger.warning("Provider left out, SDK not installed: %s", exc)
@@ -350,14 +350,15 @@ class SecretsManager:
             try:
                 from .providers.kubernetes import KubernetesProvider
 
-                k8s_config = cls._parse_kubernetes_config(config["kubernetes"])
+                k8s_config = cls._parse_kubernetes_config(config["kubernetes"] or {})
                 providers["kubernetes"] = KubernetesProvider(k8s_config)
             except ProviderNotAvailableError as exc:
                 logger.warning("Provider left out, SDK not installed: %s", exc)
 
         # Parse sources
         sources: dict[str, SourceConfig] = {}
-        for name, source_cfg in config.get("sources", {}).items():
+        for name, section in (config.get("sources") or {}).items():
+            source_cfg = section or {}
             provider_type = source_cfg.get("provider", "file")
             if provider_type == ProviderType.VAULT.value:
                 _deprecated("secrets source provider vault", "provider openbao")
@@ -371,7 +372,7 @@ class SecretsManager:
             )
 
         # Parse cache config
-        cache_cfg = config.get("cache", {})
+        cache_cfg = config.get("cache") or {}
         encryption_key = cls._get_encryption_key(cache_cfg)
         cache_config = CacheConfig(
             enabled=read_bool(cache_cfg.get("enabled"), "secrets.cache.enabled", default=True),

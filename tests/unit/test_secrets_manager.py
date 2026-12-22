@@ -12,6 +12,7 @@ from scalo.secrets.exceptions import (
     ProviderNotConfiguredError,
     SecretAlreadyExistsError,
     SecretNotFoundError,
+    SecretsError,
     SecretVersionNotFoundError,
     VersioningNotSupportedError,
 )
@@ -951,3 +952,18 @@ async def test_an_empty_key_reads_the_whole_secret_either_way(tmp_path, mode):
     value = manager.get_sync(str(secret), key="") if mode == "sync" else await manager.get(str(secret), key="")
 
     assert value.data == b'{"a": 1}'
+
+
+@pytest.mark.parametrize("section", ["file", "openbao", "aws", "cache", "sources"])
+def test_a_section_left_empty_reads_as_absent(section):
+    assert "file" in SecretsManager.from_config({section: None})._providers
+
+
+def test_a_source_left_empty_says_it_has_no_path():
+    with pytest.raises(SecretsError, match="has no path"):
+        SecretsManager.from_config({"sources": {"db": None}}).get_sync("db")
+
+
+def test_an_empty_kubernetes_section_says_what_it_needs():
+    with pytest.raises(ValueError, match="secret_name"):
+        SecretsManager.from_config({"kubernetes": None})
