@@ -2,86 +2,86 @@
 files:
   src/scalo/crypto/data/crypto_profiles_parity.json:
     path: tests/fixtures/crypto_profiles_parity.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 1885c28a4351525159dfd475c0c6fc581f07155d78d7e981540fa2a2a5f21060
     source: hyperi-io/scalo-rs
   src/scalo/crypto/data/tls-parameters-4.csv:
     path: src/crypto/iana/tls-parameters-4.csv
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 949ed87e901bb77314a96ad5a7b78c0b4b38ec56d16425efa2057a2efbd1570f
     source: hyperi-io/scalo-rs
   src/scalo/crypto/data/tls-parameters-8.csv:
     path: src/crypto/iana/tls-parameters-8.csv
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: d35959b23d588f8b4daa038788f168227cc1e909500a8a4d8412b0f6aeffbc17
     source: hyperi-io/scalo-rs
   src/scalo/crypto/data/tls-signaturescheme.csv:
     path: src/crypto/iana/tls-signaturescheme.csv
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: df70d06b074d8ef96d978ac83f5b3e232d04b59bb88a986dbc73a2242513dbf9
     source: hyperi-io/scalo-rs
   src/scalo/crypto/data/tlsref-guidelines-6.0.json:
     path: src/crypto/tlsref/guidelines-6.0.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: d687ec847524adbba61d46be40182f6cafdd72d8d3720a53b6dfb982acb5c228
     source: hyperi-io/scalo-rs
   src/scalo/deployment/data/contract.schema.json:
     path: charts/scalo-service/schema/deployment-contract.v4.schema.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: ef449b6868fc18edd91f442524ad9d7f4854ea8450270856b0b188fac51f3da7
     source: hyperi-io/scalo-rs
   tests/fixtures/contract-parity/compose.json:
     path: tests/fixtures/contract-parity/compose.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 2ae2617544716bb9781942004c81e5eff9636b51096fdeba4a4f82450b2735e4
     source: hyperi-io/scalo-rs
   tests/fixtures/contract-parity/deployment-contract.json:
     path: tests/fixtures/contract-parity/deployment-contract.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: fcc9738f30230bdaf471609a8c186e12e6cce3ed55d4337fef50e3cc716792e2
     source: hyperi-io/scalo-rs
   tests/fixtures/contract-parity/v1-output.txt:
     path: tests/fixtures/contract-parity/v1-output.txt
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: e49fb285e62ac440bbb67494d0403d5ab0362b2ccbb9f3a1e9fa097fab86e7c7
     source: hyperi-io/scalo-rs
   tests/fixtures/env_typing_parity.json:
     path: tests/fixtures/env_typing_parity.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: cd3252dde0be81b9b04f0da04e779822c068fe774c6a86ad840143ce71d20a5a
     source: hyperi-io/scalo-rs
   tests/fixtures/json_log_fields_parity.json:
     path: tests/fixtures/json_log_fields_parity.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: eaeeb8f7abb1415569a8f90c78e57c9cc0d624f621e479540bcfeb172e4285ec
     source: hyperi-io/scalo-rs
   tests/fixtures/json_log_line_parity.json:
     path: tests/fixtures/json_log_line_parity.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 08d90b9de46081e95161326184b2dfb34590507c67c9e7cd35253be3acc608f1
     source: hyperi-io/scalo-rs
   tests/fixtures/probe_bodies_parity.json:
     path: tests/fixtures/probe_bodies_parity.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: e2b16bf3aee68849ba77822ebeba6eae03cdddfdb85bb95848d0c22525c9002d
     source: hyperi-io/scalo-rs
   tests/fixtures/rules_corpus.json:
     path: tests/fixtures/rules_corpus.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 64dd1ff5bbbeb05227f0cd7edcdaa87e12b9ba56cac947b45f387951f4897de2
     source: hyperi-io/scalo-rs
   tests/fixtures/secrets_cache_envelope.json:
     path: tests/fixtures/secrets_cache_envelope.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 7e3d75852b81f93bd818ea3bf74a10d674434fecb990dcf6e7c58d3223492cc5
     source: hyperi-io/scalo-rs
   tests/fixtures/secrets_cache_identity_parity.json:
     path: tests/fixtures/secrets_cache_identity_parity.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 0f1adf8590ad6ba1659d24839356a8519e24a043ef6d52c0dc9680a56014f05f
     source: hyperi-io/scalo-rs
   tests/fixtures/secrets_stale_parity.json:
     path: tests/fixtures/secrets_stale_parity.json
-    ref: 5dbb008d1e702b9e3499dfccbbbe117a65816008
+    ref: 0c0586760e9b2445645c7cecb5001e6aa7c3c66a
     sha256: 0052925e83080cff38e658b5cbebbff027d7530cc2382a5cf7cfd7c9429244ba
     source: hyperi-io/scalo-rs
