@@ -18,8 +18,10 @@ Supports loading configuration from common file formats:
 - .ini - INI format with [kafka] section
 """
 
+import contextlib
 import json
 import os
+import re
 import ssl
 import sys
 from collections.abc import Callable, Mapping
@@ -355,6 +357,28 @@ class _UnreadableCaError(Exception):
         super().__init__(path)
 
 
+# The names OpenSSL looks CAs up by in a directory: the subject's hash, then a counter.
+_HASHED_CA_NAME = re.compile(r"[0-9a-f]{8}\.[0-9]+")
+
+
+def _os_ca_certs() -> list[bytes]:
+    """Return the OS root store's CAs, in DER.
+
+    OpenSSL reads a CA directory during a handshake, so ``get_ca_certs`` leaves its files out until
+    they are loaded here. uv's Python has the directory alone on Debian and Ubuntu.
+    """
+    context = ssl.create_default_context()
+    defaults = ssl.get_default_verify_paths()
+    directories = os.environ.get(defaults.openssl_capath_env) or defaults.openssl_capath
+    for directory in filter(None, directories.split(os.pathsep)):
+        with contextlib.suppress(OSError):
+            for path in sorted(Path(directory).iterdir()):
+                if _HASHED_CA_NAME.fullmatch(path.name):
+                    with contextlib.suppress(OSError):
+                        context.load_verify_locations(cafile=path)
+    return context.get_ca_certs(binary_form=True)
+
+
 def _ca_pem(with_os: bool, paths: tuple[str, ...]) -> str:
     """Return the CA files at ``paths``, after the OS root store when ``with_os``, as one PEM string.
 
@@ -363,8 +387,7 @@ def _ca_pem(with_os: bool, paths: tuple[str, ...]) -> str:
     """
     parts: list[str] = []
     if with_os:
-        store = ssl.create_default_context().get_ca_certs(binary_form=True)
-        parts.extend(ssl.DER_cert_to_PEM_cert(der) for der in store)
+        parts.extend(ssl.DER_cert_to_PEM_cert(der) for der in _os_ca_certs())
     for path in paths:
         try:
             parts.append(Path(path).read_text(encoding="utf-8") + "\n")

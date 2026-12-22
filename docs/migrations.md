@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.54 -- Kafka's `trust: native` keeps the system CAs beside `ca_paths` (BEHAVIOUR CHANGE)
+
+A Kafka client with `tls.trust: native` and `ca_paths` trusts the system CAs and those files. Under uv's Python on Debian and Ubuntu it trusted the files alone, because that Python has the system CAs as a directory and scalo read a bundle.
+
+**Consumer adjustment** -- set `trust: bundle` where only the files in `ca_paths` may be trusted.
+
 ## 2.32.54 -- Generated images are Ubuntu 26.04 with uv's Python (BEHAVIOUR CHANGE)
 
 The builder and runtime stages default to `ubuntu:26.04`. They were Debian 13 images that came with Python. The builder installs `python_version` with uv in `/opt/python`, and the runtime stage copies that directory. The app still runs as uid 1000.
