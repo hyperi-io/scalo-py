@@ -112,9 +112,14 @@ class TestNaming:
             ("BackingServices", "backing-services"),
             ("Backing_Services", "backing-services"),
             ("API-Keys", "api-keys"),
+            ("CIDRs", "cidrs"),
+            ("blockedCIDRs", "blocked-cidrs"),
+            ("_internal", "internal"),
+            ("-", "-"),
+            ("", ""),
         ],
     )
-    def test_kebab_is_always_lower_case(self, name, expected):
+    def test_kebab_is_lower_case_with_no_outer_hyphen(self, name, expected):
         assert kebab(name) == expected
 
     def test_an_explicit_base_path(self):

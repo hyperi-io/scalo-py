@@ -39,8 +39,11 @@ def kebab(name: str) -> str:
     """``name`` in lower kebab-case.
 
     ``backing_services``, ``BackingServices`` and ``Backing_Services`` all give ``backing-services``.
+    Outer hyphens go, because a command named ``-cidrs`` reads as an option. A name
+    that is only hyphens, such as the ``-`` in ``/-/healthy``, keeps them.
     """
-    return xform_name(name.replace("_", "-"), "-").replace("_", "-").lower()
+    kebabed = xform_name(name.replace("_", "-"), "-").replace("_", "-").lower()
+    return kebabed.strip("-") or kebabed
 
 
 def api_segments(path: str, base_path: str | None = None) -> list[str]:
