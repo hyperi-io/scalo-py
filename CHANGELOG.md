@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.54](https://github.com/hyperi-io/scalo-py/compare/v2.32.53...v2.32.54) (2026-12-22)
+
+### Bug Fixes
+
+* **deployment:** build images on Ubuntu 26.04 ([d3aa477](https://github.com/hyperi-io/scalo-py/commit/d3aa4779abf62cec3b3a97de8ab8d0de2d7f3189))
+* **kafka:** keep the system CAs beside ca_paths ([789204f](https://github.com/hyperi-io/scalo-py/commit/789204f5d1c38eebd85ed224dd41aa70f8594c2a))
+
 ## [2.32.53](https://github.com/hyperi-io/scalo-py/compare/v2.32.52...v2.32.53) (2026-12-22)
 
 ### Bug Fixes
