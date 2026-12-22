@@ -2121,6 +2121,42 @@ class TestKafkaConsumerHealth:
             found = health.check_health()
         assert {result.issue.name for result in found} == expected
 
+    def test_the_totals_leave_out_unknown_lag_and_partitions_held_elsewhere(self):
+        from scalo.kafka import KafkaConsumerHealth, KafkaMetricsCollector
+
+        collector = KafkaMetricsCollector()
+        partitions = {"0": {"consumer_lag": -1}, "1": {"consumer_lag": 3, "desired": True}}
+        stats = {"cgrp": {"assignment_size": 1}, "topics": {"events": {"partitions": partitions}}}
+        collector.update_from_stats(json.dumps(stats))
+
+        reported = KafkaConsumerHealth(collector=collector).get_health_metrics()
+
+        assert reported["kafka_consumer_lag_total"] == 3
+        assert reported["kafka_consumer_partitions_assigned"] == 1
+
+    @pytest.mark.parametrize(
+        ("held", "imbalanced"),
+        [
+            pytest.param({"a": 10, "b": 1}, True, id="ten-to-one"),
+            pytest.param({"a": 1, "b": 1}, False, id="one-of-each"),
+            pytest.param({"a": 10, "b": 0}, False, id="none-of-the-second"),
+        ],
+    )
+    def test_imbalance_counts_the_partitions_this_consumer_holds(self, held, imbalanced):
+        from scalo.kafka import HealthIssue, KafkaConsumerHealth, KafkaMetricsCollector
+
+        collector = KafkaMetricsCollector()
+        sizes = {"a": 10, "b": 1}
+        topics = {
+            topic: {"partitions": {str(p): {"desired": p < held[topic]} for p in range(size)}}
+            for topic, size in sizes.items()
+        }
+        collector.update_from_stats(json.dumps({"cgrp": {"assignment_size": sum(held.values())}, "topics": topics}))
+
+        found = {result.issue for result in KafkaConsumerHealth(collector=collector).check_health()}
+
+        assert (HealthIssue.PARTITION_IMBALANCE in found) is imbalanced
+
 
 class TestHealthIssueEnum:
     """Tests for HealthIssue enum."""

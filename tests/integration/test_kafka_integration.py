@@ -1022,6 +1022,15 @@ class TestKafkaHealthIntegration:
             poll_until(lambda: held() == [0, 1, 1] and first.get_cgrp_metrics()["rebalance_cnt"] > rebalances)
             assert HealthIssue.FREQUENT_REBALANCES in {result.issue for result in health.check_health()}
 
+            # The statistics still hold the partition another member took.
+            def desired(collector: KafkaMetricsCollector) -> int:
+                return sum(1 for p in collector.get_partition_metrics().get(topic, {}).values() if p["desired"])
+
+            poll_until(lambda: sorted(desired(c) for c in collectors) == [0, 1, 1])
+            assert len(first.get_partition_metrics()[topic]) == 2
+            held_now = health.get_health_metrics()["kafka_consumer_partitions_assigned"]
+            assert held_now == first.get_cgrp_metrics()["assignment_size"] < 2
+
             idle = next(c for c in collectors if c.get_cgrp_metrics()["assignment_size"] == 0)
             starved = {r.issue: r.severity for r in KafkaConsumerHealth(collector=idle).check_health()}
             assert starved[HealthIssue.NO_PARTITIONS] == "critical"
@@ -1073,6 +1082,29 @@ class TestKafkaAdminIntegration:
                 with pytest.raises(KafkaAdminError) as raised:
                     admin.increase_partitions(target, 2)
                 assert raised.value.code == code
+
+    def test_config_changes_reach_the_topic(self, kafka_config, kafka_topics, shared_kafka):
+        from scalo.kafka import KafkaAdmin, KafkaAdminError
+
+        topic = kafka_topics("admin-alter", partitions=3)
+        with KafkaAdmin(kafka_config) as admin:
+
+            def now_holds(expected: dict[str, str]) -> None:
+                _until(lambda: expected.items() <= admin.get_topic_config(topic).items())
+
+            admin.set_retention(topic, hours=24)
+            now_holds({"retention.ms": "86400000"})
+            admin.set_retention(topic, ms=3_600_000)
+            now_holds({"retention.ms": "3600000"})
+            # Each change is incremental, so the ones before it stay.
+            admin.set_cleanup_policy(topic, "compact")
+            now_holds({"cleanup.policy": "compact", "retention.ms": "3600000"})
+            admin.alter_config(topic, {"max.message.bytes": "1048576"})
+            now_holds({"max.message.bytes": "1048576", "cleanup.policy": "compact", "retention.ms": "3600000"})
+
+            with pytest.raises(KafkaAdminError) as raised:
+                admin.alter_config(shared_kafka.topic_name("admin-absent"), {"retention.ms": "1000"})
+            assert raised.value.code == "UNKNOWN_TOPIC_OR_PART"
 
     def test_create_describe_and_delete_a_topic(self, kafka_config, shared_kafka):
         from scalo.kafka import KafkaAdmin, KafkaAdminError

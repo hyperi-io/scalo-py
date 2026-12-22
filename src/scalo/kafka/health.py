@@ -428,8 +428,9 @@ class KafkaConsumerHealth:
         if not partitions:
             return issues
 
-        # Per-topic partition counts for this consumer's assignment
-        per_topic = {topic: len(parts) for topic, parts in partitions.items()}
+        # The statistics hold every partition of a topic, and `desired` marks the ones this consumer was given.
+        held = {topic: sum(1 for p in parts.values() if p.get("desired")) for topic, parts in partitions.items()}
+        per_topic = {topic: count for topic, count in held.items() if count}
         if len(per_topic) < 2:
             return issues  # Single-topic consumer; no cross-topic imbalance possible
 
@@ -541,13 +542,8 @@ class KafkaConsumerHealth:
         cgrp = self.collector.get_cgrp_metrics()
         lag = self.collector.get_consumer_lag()
 
-        # Calculate total lag
-        total_lag = sum(sum(parts.values()) for parts in lag.values() if parts)
-        total_lag = max(0, total_lag)  # Handle -1 unknown values
-
-        # Count partitions
-        partitions = self.collector.get_partition_metrics()
-        total_partitions = sum(len(parts) for parts in partitions.values())
+        # -1 is a lag librdkafka doesn't know yet.
+        total_lag = sum(max(0, value) for parts in lag.values() for value in parts.values())
 
         return {
             # Health state
@@ -556,7 +552,7 @@ class KafkaConsumerHealth:
             # Issue counts by type
             **{f"kafka_consumer_issue_{issue.value}_total": count for issue, count in self._issues_detected.items()},
             # Current state
-            "kafka_consumer_partitions_assigned": total_partitions,
+            "kafka_consumer_partitions_assigned": cgrp.get("assignment_size", 0),
             "kafka_consumer_lag_total": total_lag,
             "kafka_consumer_rebalance_total": cgrp.get("rebalance_cnt", 0),
             "kafka_consumer_state": cgrp.get("state", "unknown"),
