@@ -16,6 +16,7 @@ grippo = false
 overrides = [
     { name = "aiohttp", specifier = ">=3.14.3" },
     { name = "cryptography", specifier = ">=50.0.0" },
+    { name = "docutils", specifier = ">=0.23.1" },
     { name = "filelock", specifier = ">=4.3.0" },
     { name = "msgpack", specifier = ">=1.2.1" },
     { name = "pip", specifier = ">=26.2" },
@@ -609,11 +610,11 @@ wheels = [
 
 [[package]]
 name = "docutils"
-version = "0.22.4"
+version = "0.23.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ae/b6/03bb70946330e88ffec97aefd3ea75ba575cb2e762061e0e62a213befee8/docutils-0.22.4.tar.gz", hash = "sha256:4db53b1fde9abecbb74d91230d32ab626d94f6badfc575d6db9194a49df29968", size = 2291750, upload-time = "2025-12-18T19:00:26.443Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/aa/ff/f2b6db8d41a56842f480de6ee43f5112f5b40981d99327d3733731b1c376/docutils-0.23.1.tar.gz", hash = "sha256:8a83ac8810e41228b6f20e96a183abd2460a1757f78e2603e3d4b31fe7d29622", size = 2304939, upload-time = "2026-12-01T15:56:28.485Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/10/5da547df7a391dcde17f59520a231527b8571e6f46fc8efb02ccb370ab12/docutils-0.22.4-py3-none-any.whl", hash = "sha256:d0013f540772d1420576855455d050a2180186c91c15779301ac2ccb3eeb68de", size = 633196, upload-time = "2025-12-18T19:00:18.077Z" },
+    { url = "https://files.pythonhosted.org/packages/be/fd/feddc9e9b09e73ae49bca0e684b3ac24527e8d14b19acdebb5d9ca25599d/docutils-0.23.1-py3-none-any.whl", hash = "sha256:08633ce67a7bf227823a363043f0b0e7b6d731e473276349f3a44f5cba39b0e4", size = 634982, upload-time = "2026-12-01T15:56:22.876Z" },
 ]
 
 [[package]]
@@ -791,15 +792,15 @@ grpc = [
 
 [[package]]
 name = "grippo"
-version = "0.5.9"
+version = "0.5.10"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/62/28/a2c5d4d5b75c8b40228e1f580b37e50af04f218306c241979830208de809/grippo-0.5.9-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:9c8654221d7d039ecde06b5d6ec14df56b81c033edf91eafb559a709353f0d00", size = 7530161, upload-time = "2026-12-20T17:25:43.312Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/96/1655bfdaa93fb80c1cb45df23cddc810fd82657f3b62ad3dc53018ad40d4/grippo-0.5.9-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:223c0718abf67fdad521b8c1e4761f0c11fd62223be756f54850967f4affe47e", size = 7309998, upload-time = "2026-12-20T17:25:45.555Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/fe/8479e6d6108fcab31df524a2670689a047524d2edcd8eb9b1a69805ec76d/grippo-0.5.9-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:ea265e5841ad80d777fcce1b8553097021cd36bad86f04a0d062a0b80b292361", size = 7725105, upload-time = "2026-12-20T17:25:47.341Z" },
-    { url = "https://files.pythonhosted.org/packages/21/55/09033cc7512f4b74e374ef1f3af60262731ffbf6687500286f92bf30e7e2/grippo-0.5.9-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:65296ce815be7c8e404059e6bff863c6cca46d9d58de1e28a190ef5ba1d76fce", size = 7305975, upload-time = "2026-12-20T17:25:49.468Z" },
-    { url = "https://files.pythonhosted.org/packages/91/c5/05ceaa12cf15d7d198677a4bda701640e1d1f91f95698d22e9ac89342ec9/grippo-0.5.9-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:ea3aa23809c3d700c9917011a91a582a1140580d2698f9bae07b72e101304f3f", size = 7662822, upload-time = "2026-12-20T17:25:50.991Z" },
-    { url = "https://files.pythonhosted.org/packages/95/c2/be327b0d73940e50b8c4670385f7d896d313896d291f11d8a2b0d4017e93/grippo-0.5.9-cp311-abi3-win_amd64.whl", hash = "sha256:98d1f770c5efa8cc3b4ba81ebdf7c73b3f06fed2acd7b4f3c9dfa1506ffa5075", size = 7882526, upload-time = "2026-12-20T17:25:52.915Z" },
+    { url = "https://files.pythonhosted.org/packages/13/6a/3b3e5c3c5f9bb1ff9b158fedb5f6da1ed244568ce71b0908665da0dd7e8b/grippo-0.5.10-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:69109f019a32abc01d131a5025254422622ca9e1f77429afd8b0550ccf0c7617", size = 7594758, upload-time = "2026-12-22T04:01:50.146Z" },
+    { url = "https://files.pythonhosted.org/packages/28/ba/e3ea6cf8c01bdc983760bb79d0856ec79d126d1d8521b33c42f0bc379eb0/grippo-0.5.10-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:2b441a3a5c7390546efd78c517d59c5704055975bf2951aa8f785503b08705f7", size = 7365187, upload-time = "2026-12-22T04:01:51.873Z" },
+    { url = "https://files.pythonhosted.org/packages/42/82/56b6250d5723d40fa56031c5775d1f429be8d70a877b222eac5e4148eda4/grippo-0.5.10-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:4576718870d4e40cc305e4c1f82d3a77ab8f1ffcce040242f0e7336b27b063d9", size = 7782885, upload-time = "2026-12-22T04:01:53.463Z" },
+    { url = "https://files.pythonhosted.org/packages/16/ea/5d33bbdf41d549ec0ceb2a9a2facc5ca28c08714c7915a6da45a27664ac8/grippo-0.5.10-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:4547f49387ca528b0d8a7c32563e08113c279f0e1a89975bfc49923a0d982b6d", size = 7363176, upload-time = "2026-12-22T04:01:54.858Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/8e/32a4c1f27aff2c93821e5a60461452c2ac1bb2e2f78d3dc4294b4e024afa/grippo-0.5.10-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:8aee5a6571ee7aa3f13765354e0061d5140b45bcbeb3aeb67b29837af704930c", size = 7719745, upload-time = "2026-12-22T04:01:56.211Z" },
+    { url = "https://files.pythonhosted.org/packages/06/d8/ae7a38b5eb67312deb2e6941fa9aad6ce89d464eeffe0a81fa6e18963697/grippo-0.5.10-cp311-abi3-win_amd64.whl", hash = "sha256:633b4fc245db1ee06273e40a1125036ab81f21a64ef7a80e9acdf08fc4533398", size = 7943149, upload-time = "2026-12-22T04:01:58.149Z" },
 ]
 
 [[package]]
@@ -2341,7 +2342,7 @@ requires-dist = [
     { name = "genson", marker = "extra == 'kafka'", specifier = ">=1.3.0" },
     { name = "google-cloud-secret-manager", marker = "extra == 'secrets'", specifier = ">=2.28.0" },
     { name = "google-cloud-secret-manager", marker = "extra == 'secrets-gcp'", specifier = ">=2.28.0" },
-    { name = "grippo", specifier = ">=0.5.9,<0.6" },
+    { name = "grippo", specifier = ">=0.5.10,<0.6" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'http'", specifier = ">=0.28.0" },
     { name = "httpx", marker = "extra == 'secrets'", specifier = ">=0.28.0" },
