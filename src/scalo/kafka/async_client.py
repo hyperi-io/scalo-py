@@ -15,15 +15,14 @@ bounding beyond confluent-kafka's internal throttling.
 
 from typing import Any
 
-from confluent_kafka import TopicPartition
 from confluent_kafka.admin import AdminClient
 
+from scalo.kafka.offsets import watermarks
 from scalo.kafka.openssl_floor import build_client
 
 from ..concurrency import run_blocking
 from .config import (
     ADMIN_DEFAULTS,
-    _offset_query_consumer_config,
     _topic_missing,
     broker_call,
     call_timeout,
@@ -55,7 +54,6 @@ class AsyncKafkaClient:
         if isinstance(config, str):
             config = {"bootstrap.servers": config}
 
-        self._user_config = config.copy()
         self._config = merge_config(config, ADMIN_DEFAULTS)
         self._timeout = call_timeout(self._config)
 
@@ -109,8 +107,6 @@ class AsyncKafkaClient:
 
     def _describe_topic_sync(self, topic: str) -> TopicMetadata:
         """Sync implementation of describe_topic."""
-        from confluent_kafka import Consumer
-
         metadata = broker_call(self._timeout, self._admin.list_topics, topic)
 
         if _topic_missing(metadata, topic):
@@ -120,24 +116,18 @@ class AsyncKafkaClient:
 
         topic_meta = metadata.topics[topic]
 
-        consumer = build_client(Consumer, _offset_query_consumer_config(self._user_config))
-        try:
-            partitions = []
-            for partition_id, partition_meta in topic_meta.partitions.items():
-                tp = TopicPartition(topic, partition_id)
-                low, high = broker_call(self._timeout, consumer.get_watermark_offsets, tp)
-                partitions.append(
-                    PartitionInfo(
-                        partition=partition_id,
-                        leader=partition_meta.leader,
-                        replicas=list(partition_meta.replicas),
-                        isrs=list(partition_meta.isrs),
-                        low_watermark=low,
-                        high_watermark=high,
-                    )
-                )
-        finally:
-            consumer.close()
+        marks = watermarks(self._admin, self._config, topic, topic_meta.partitions, self._timeout)
+        partitions = [
+            PartitionInfo(
+                partition=partition_id,
+                leader=partition_meta.leader,
+                replicas=list(partition_meta.replicas),
+                isrs=list(partition_meta.isrs),
+                low_watermark=marks[partition_id][0],
+                high_watermark=marks[partition_id][1],
+            )
+            for partition_id, partition_meta in topic_meta.partitions.items()
+        ]
 
         return TopicMetadata(
             name=topic,
@@ -151,26 +141,14 @@ class AsyncKafkaClient:
 
     def _get_watermarks_sync(self, topic: str) -> dict[int, tuple[int, int]]:
         """Sync implementation of get_watermark_offsets."""
-        from confluent_kafka import Consumer
-
         from .client import TopicNotFoundError
 
         metadata = broker_call(self._timeout, self._admin.list_topics, topic)
         if _topic_missing(metadata, topic):
             raise TopicNotFoundError(topic)
 
-        partition_ids = list(metadata.topics[topic].partitions.keys())
-
-        consumer = build_client(Consumer, _offset_query_consumer_config(self._user_config))
-        try:
-            watermarks = {}
-            for partition_id in partition_ids:
-                tp = TopicPartition(topic, partition_id)
-                low, high = broker_call(self._timeout, consumer.get_watermark_offsets, tp)
-                watermarks[partition_id] = (low, high)
-            return watermarks
-        finally:
-            consumer.close()
+        partitions = metadata.topics[topic].partitions
+        return watermarks(self._admin, self._config, topic, partitions, self._timeout)
 
     async def get_topic_message_count(self, topic: str) -> int:
         """Get estimated total message count for a topic."""
