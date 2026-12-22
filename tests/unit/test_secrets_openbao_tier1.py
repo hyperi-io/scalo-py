@@ -12,11 +12,13 @@ Uses pytest-httpx to fake KV v2 endpoints at the httpx transport level --
 no mocks, no real Vault required.
 """
 
+import asyncio
 import base64
 import ssl
 
 import httpx
 import pytest
+from common.fake_secret_backends import running_fake_vault
 
 from scalo.secrets.exceptions import (
     AuthenticationError,
@@ -667,3 +669,34 @@ def test_a_lease_duration_out_of_range_logs_in_without_an_expiry(httpx_mock, lea
     provider._authenticate_sync()
     assert provider._token == "t"
     assert provider._token_expires_at is None
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["secret", "secret/", "/secret", "secret/metadata", "secret/metadata/", "secret/data", "secret/data/"],
+)
+def test_a_bare_mount_lists_its_metadata_root(prefix):
+    provider = OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, token="made-up"))
+    assert provider._normalize_list_path(prefix) == "/v1/secret/metadata/"
+
+
+def test_a_provider_serves_one_event_loop_after_another():
+    """A secret read under ``asyncio.run`` at startup must not break the service's own loop."""
+    with running_fake_vault() as vault:
+        vault.answer = lambda *_: (200, {"data": {"data": {"k": "v"}, "metadata": {"version": 1}}})
+        provider = OpenBaoProvider(OpenBaoConfig(address=vault.url, token="made-up"))
+
+        for _ in range(3):
+            assert asyncio.run(provider.get_async("secret/app", "k")).data == b"v"
+        assert len(provider._clients.live()) == 1
+        asyncio.run(provider.close())
+        assert provider._clients.live() == []
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+def test_a_ca_that_cannot_be_loaded_is_a_provider_error(tmp_path, mode):
+    provider = OpenBaoProvider(
+        OpenBaoConfig(address="https://127.0.0.1:1", token="made-up", ca_cert=str(tmp_path / "none.pem"))
+    )
+    with pytest.raises(ProviderError, match="cannot load the CA"):
+        provider.get_sync("secret/app") if mode == "sync" else asyncio.run(provider.get_async("secret/app"))

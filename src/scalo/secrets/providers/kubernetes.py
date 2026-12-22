@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from scalo._retry_after import retry_after_seconds
-from scalo.secrets.providers.base import HealthLog, SecretProvider, json_key
+from scalo.secrets.providers.base import HealthLog, LoopClients, SecretProvider, json_key
 
 from ..exceptions import (
     AuthenticationError,
@@ -205,7 +205,7 @@ class KubernetesProvider(SecretProvider):
 
         self._config = config
         self._namespace: str | None = config.namespace
-        self._client: httpx.AsyncClient | None = None
+        self._clients = LoopClients(self._build_async_client, lambda client: client.aclose())
         self._sync_client: httpx.Client | None = None
         self._health = HealthLog(logger, self.name)
 
@@ -254,15 +254,16 @@ class KubernetesProvider(SecretProvider):
         except OSError as e:
             raise ProviderError(self.name, f"cannot load the API server CA {self._config.ca_cert}: {e}")
 
+    def _build_async_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self._base_url(),
+            timeout=self._config.timeout_secs,
+            verify=self._ssl_verify(),
+        )
+
     async def _get_async_client(self) -> httpx.AsyncClient:
-        """Get or create the async HTTP client."""
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                base_url=self._base_url(),
-                timeout=self._config.timeout_secs,
-                verify=self._ssl_verify(),
-            )
-        return self._client
+        """Get or create the running event loop's HTTP client."""
+        return self._clients.get()
 
     def _get_sync_client(self) -> httpx.Client:
         """Get or create the sync HTTP client."""
@@ -705,9 +706,7 @@ class KubernetesProvider(SecretProvider):
 
     async def close(self) -> None:
         """Close HTTP clients."""
-        if self._client:
-            await self._client.aclose()
-            self._client = None
+        await self._clients.close()
         if self._sync_client:
             self._sync_client.close()
             self._sync_client = None
