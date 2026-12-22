@@ -35,6 +35,8 @@ from dynaconf.utils.files import get_local_filename
 from dynaconf.vendor.ruamel import yaml
 from dynaconf.vendor.ruamel.yaml.error import YAMLError, YAMLFutureWarning
 
+from scalo._yaml import hide_values
+
 # ruamel raises a duplicate key as a YAMLFutureWarning and a sequence used as a key as a
 # TypeError, not a YAMLError. All three parsers recurse per nesting level: ruamel
 # overflows near 500 levels, tomllib near 1,000.
@@ -171,6 +173,7 @@ def read_file(path: str) -> dict[str, Any]:
             with open(path, encoding="utf-8") as file:
                 data = json.load(file) if suffix == ".json" else _parse_yaml(file.read())
     except _PARSE_ERRORS as exc:
+        hide_values(exc)
         raise ValueError(f"config file {path} does not parse: {exc}") from exc
     if data is None:
         return {}

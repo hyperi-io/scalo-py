@@ -17,12 +17,14 @@ import signal
 import stat
 import tempfile
 import tomllib
+import traceback
 from pathlib import Path
 
 import pytest
 import yaml
 from dynaconf.utils.parse_conf import parse_conf_data
 
+from scalo._yaml import safe_load
 from scalo.config import file_layer
 from scalo.config.file_layer import overlay, read_file
 from scalo.config.merge import (
@@ -661,14 +663,32 @@ def test_read_file_refuses(tmp_path, name, text, error):
         read_file(str(path))
 
 
-@pytest.mark.parametrize("text", ["password: 'Zq9xSECRETv7\n", "password: Zq9xSECRETv7: x\n", "k: [Zq9xSECRETv7\n"])
-def test_a_yaml_error_does_not_quote_the_file(tmp_path, text):
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: 'Zq9xSECRETv7\n",
+        "password: Zq9xSECRETv7: x\n",
+        "k: [Zq9xSECRETv7\n",
+        "password: !Zq9xSECRETv7\n",
+        "password: !!Zq9xSECRETv7 x\n",
+        "password: *Zq9xSECRETv7\n",
+        "password: Zq9xSECRETv7\npassword: Zq9xSECRETv7\n",
+        'password: |\n  a "\n  Zq9xSECRETv7\npassword: b\n',
+    ],
+)
+def test_a_yaml_error_does_not_quote_a_value(tmp_path, text):
     path = tmp_path / "a.yaml"
     path.write_text(text, encoding="utf-8")
 
-    with pytest.raises(ValueError, match="does not parse") as caught:
+    with pytest.raises(ValueError, match="(?s)does not parse.*line") as caught:
         read_file(str(path))
-    assert "Zq9xSECRETv7" not in str(caught.value)
+    assert "Zq9xSECRETv7" not in "".join(traceback.format_exception(caught.value))
+    assert "Zq9xSECRETv7" not in repr(caught.value.__cause__)
+
+    try:
+        safe_load(text)
+    except yaml.YAMLError as error:
+        assert "Zq9xSECRETv7" not in f"{error} {error!r}"
 
 
 def test_read_file_parses_the_same_yaml_once(tmp_path, monkeypatch):
