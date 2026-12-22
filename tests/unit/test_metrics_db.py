@@ -6,248 +6,129 @@
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""Unit tests for scalo.metrics.db module."""
+"""Database query metrics, read back from a real Prometheus manager."""
 
-from unittest.mock import MagicMock, patch
+import asyncio
+import functools
+import gc
+import weakref
 
 import pytest
 
-
-class TestDbQueryContextManager:
-    """Tests for db_query context manager."""
-
-    def test_import(self):
-        """Test that db_query can be imported."""
-        from scalo.metrics.db import db_query
-
-        assert db_query is not None
-
-    def test_records_success_metrics(self):
-        """Test context manager records success metrics."""
-        from scalo.metrics.db import _metrics_cache, db_query
-
-        # Clear cache for clean test
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_duration = MagicMock()
-        mock_counter = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=mock_duration)
-        mock_metrics.counter = MagicMock(return_value=mock_counter)
-
-        with db_query(mock_metrics, "postgres", "select"):
-            pass  # Simulate successful query
-
-        # Verify metrics were recorded
-        mock_duration.labels.assert_called_with(db_type="postgres", operation="select", status="success")
-        mock_counter.labels.assert_called_with(db_type="postgres", operation="select", status="success")
-
-    def test_records_error_metrics(self):
-        """Test context manager records error metrics on exception."""
-        from scalo.metrics.db import _metrics_cache, db_query
-
-        # Clear cache for clean test
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_duration = MagicMock()
-        mock_counter = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=mock_duration)
-        mock_metrics.counter = MagicMock(return_value=mock_counter)
-
-        with pytest.raises(ValueError), db_query(mock_metrics, "clickhouse", "insert"):
-            raise ValueError("Test error")
-
-        # Verify error status recorded
-        mock_duration.labels.assert_called_with(db_type="clickhouse", operation="insert", status="error")
-        mock_counter.labels.assert_called_with(db_type="clickhouse", operation="insert", status="error")
-
-    def test_reraises_exception(self):
-        """Test context manager re-raises the original exception."""
-        from scalo.metrics.db import _metrics_cache, db_query
-
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=MagicMock())
-        mock_metrics.counter = MagicMock(return_value=MagicMock())
-
-        with pytest.raises(RuntimeError, match="Original error"), db_query(mock_metrics, "mysql", "get"):
-            raise RuntimeError("Original error")
+from scalo.metrics import MetricsManager
+from scalo.metrics.db import db_query, track_db_query, track_db_query_async
 
 
-class TestTrackDbQueryDecorator:
-    """Tests for track_db_query decorator."""
+def _manager(name: str = "db_test") -> MetricsManager:
+    return MetricsManager(name, backend="prometheus", enable_auto_update=False)
 
-    def test_import(self):
-        """Test that track_db_query can be imported."""
-        from scalo.metrics.db import track_db_query
 
-        assert track_db_query is not None
+def _recorded(manager: MetricsManager) -> dict[str, float]:
+    """Return each query count and duration count sample, by its series."""
+    return {
+        series: float(value)
+        for line in manager.get_metrics_text().splitlines()
+        if line.startswith(("db_query_total{", "db_query_duration_seconds_count{"))
+        for series, _, value in [line.rpartition(" ")]
+    }
 
-    def test_decorator_wraps_function(self):
-        """Test decorator wraps function correctly."""
-        from scalo.metrics.db import _metrics_cache, track_db_query
 
-        _metrics_cache.clear()
+def _one(db_type: str, operation: str, status: str) -> dict[str, float]:
+    labels = f'{{db_type="{db_type}",operation="{operation}",status="{status}"}}'
+    return {f"db_query_total{labels}": 1.0, f"db_query_duration_seconds_count{labels}": 1.0}
 
-        mock_metrics = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=MagicMock())
-        mock_metrics.counter = MagicMock(return_value=MagicMock())
 
-        @track_db_query(mock_metrics, db_type="postgres")
-        def my_query(sql: str) -> str:
-            return f"Result: {sql}"
+@pytest.mark.parametrize(
+    ("raised", "status"),
+    [
+        pytest.param(None, "success", id="returns"),
+        pytest.param(ValueError("bad sql"), "error", id="raises"),
+        pytest.param(asyncio.CancelledError(), "error", id="cancelled"),
+        pytest.param(KeyboardInterrupt(), "error", id="interrupted"),
+    ],
+)
+def test_the_context_manager_records_how_the_query_ended(raised, status):
+    manager = _manager()
 
-        result = my_query("SELECT 1")
-        assert result == "Result: SELECT 1"
+    def run() -> None:
+        with db_query(manager, "clickhouse", "insert"):
+            if raised is not None:
+                raise raised
 
-    def test_decorator_preserves_function_name(self):
-        """Test decorator preserves original function name."""
-        from scalo.metrics.db import _metrics_cache, track_db_query
+    if raised is None:
+        run()
+    else:
+        with pytest.raises(type(raised)) as caught:
+            run()
+        assert caught.value is raised
 
-        _metrics_cache.clear()
+    assert _recorded(manager) == _one("clickhouse", "insert", status)
 
-        mock_metrics = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=MagicMock())
-        mock_metrics.counter = MagicMock(return_value=MagicMock())
 
-        @track_db_query(mock_metrics, db_type="postgres")
-        def my_custom_query():
+def _lookup(table: str, key: int = 0) -> str:
+    return f"{table}:{key}"
+
+
+@pytest.mark.parametrize(
+    ("func", "operation", "label"),
+    [
+        pytest.param(_lookup, None, "_lookup", id="its-name"),
+        pytest.param(_lookup, "analytics", "analytics", id="given"),
+        pytest.param(functools.partial(_lookup, key=7), None, "partial", id="no-name-so-its-type"),
+    ],
+)
+def test_the_decorator_labels_the_operation_and_keeps_the_function(func, operation, label):
+    manager = _manager()
+    tracked = track_db_query(manager, db_type="postgres", operation=operation)(func)
+
+    assert tracked("users") == func("users")
+    if hasattr(func, "__name__"):
+        assert getattr(tracked, "__name__", None) == func.__name__
+    assert _recorded(manager) == _one("postgres", label, "success")
+
+
+async def test_the_async_decorator_records_success_and_error():
+    manager = _manager()
+
+    @track_db_query_async(manager, db_type="mysql")
+    async def fetch(fail: bool) -> str:
+        if fail:
+            raise ConnectionError("lost")
+        return "row"
+
+    assert await fetch(False) == "row"
+    with pytest.raises(ConnectionError, match="lost"):
+        await fetch(True)
+
+    assert _recorded(manager) == _one("mysql", "fetch", "success") | _one("mysql", "fetch", "error")
+
+
+async def test_a_cancelled_async_query_is_not_a_success():
+    manager = _manager()
+    started = asyncio.Event()
+
+    @track_db_query_async(manager, db_type="postgres")
+    async def slow() -> None:
+        started.set()
+        await asyncio.Event().wait()
+
+    task = asyncio.create_task(slow())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert _recorded(manager) == _one("postgres", "slow", "error")
+
+
+def test_each_manager_records_its_own_queries_after_others_are_freed():
+    # CPython hands a freed object's address, its id(), to the next one of that size.
+    for number in range(20):
+        manager = _manager(f"app{number}")
+        with db_query(manager, "postgres", "select"):
             pass
-
-        assert my_custom_query.__name__ == "my_custom_query"
-
-    def test_decorator_uses_function_name_as_operation(self):
-        """Test decorator uses function name as operation by default."""
-        from scalo.metrics.db import _metrics_cache, track_db_query
-
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_duration = MagicMock()
-        mock_counter = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=mock_duration)
-        mock_metrics.counter = MagicMock(return_value=mock_counter)
-
-        @track_db_query(mock_metrics, db_type="postgres")
-        def get_user_by_id(user_id: int):
-            return {"id": user_id}
-
-        get_user_by_id(123)
-
-        # Verify operation is function name
-        mock_duration.labels.assert_called_with(db_type="postgres", operation="get_user_by_id", status="success")
-
-    def test_decorator_with_custom_operation(self):
-        """Test decorator with custom operation name."""
-        from scalo.metrics.db import _metrics_cache, track_db_query
-
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_duration = MagicMock()
-        mock_counter = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=mock_duration)
-        mock_metrics.counter = MagicMock(return_value=mock_counter)
-
-        @track_db_query(mock_metrics, db_type="clickhouse", operation="analytics")
-        def run_complex_report():
-            return []
-
-        run_complex_report()
-
-        # Verify custom operation used
-        mock_duration.labels.assert_called_with(db_type="clickhouse", operation="analytics", status="success")
-
-
-class TestOperationNameFallback:
-    """A callable with no ``__name__`` is labelled by its type instead of failing to decorate."""
-
-    def test_partial_records_under_its_type_name(self):
-        import functools
-
-        from scalo.metrics import MetricsManager
-        from scalo.metrics.db import _metrics_cache, track_db_query
-
-        _metrics_cache.clear()
-        manager = MetricsManager("db_partial_test", backend="prometheus", enable_auto_update=False)
-
-        def lookup(table: str, key: int) -> str:
-            return f"{table}:{key}"
-
-        tracked = track_db_query(manager, db_type="postgres")(functools.partial(lookup, "users"))
-
-        assert tracked(7) == "users:7"
-        assert 'operation="partial"' in manager.get_metrics_text()
-
-
-class TestTrackDbQueryAsyncDecorator:
-    """Tests for track_db_query_async decorator."""
-
-    def test_import(self):
-        """Test that track_db_query_async can be imported."""
-        from scalo.metrics.db import track_db_query_async
-
-        assert track_db_query_async is not None
-
-    @pytest.mark.asyncio
-    async def test_async_decorator_wraps_function(self):
-        """Test async decorator wraps function correctly."""
-        from scalo.metrics.db import _metrics_cache, track_db_query_async
-
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=MagicMock())
-        mock_metrics.counter = MagicMock(return_value=MagicMock())
-
-        @track_db_query_async(mock_metrics, db_type="postgres")
-        async def async_query(sql: str) -> str:
-            return f"Async Result: {sql}"
-
-        result = await async_query("SELECT 1")
-        assert result == "Async Result: SELECT 1"
-
-    @pytest.mark.asyncio
-    async def test_async_decorator_records_success(self):
-        """Test async decorator records success metrics."""
-        from scalo.metrics.db import _metrics_cache, track_db_query_async
-
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_duration = MagicMock()
-        mock_counter = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=mock_duration)
-        mock_metrics.counter = MagicMock(return_value=mock_counter)
-
-        @track_db_query_async(mock_metrics, db_type="postgres")
-        async def fetch_users():
-            return [{"id": 1}]
-
-        await fetch_users()
-
-        mock_duration.labels.assert_called_with(db_type="postgres", operation="fetch_users", status="success")
-
-    @pytest.mark.asyncio
-    async def test_async_decorator_records_error(self):
-        """Test async decorator records error metrics."""
-        from scalo.metrics.db import _metrics_cache, track_db_query_async
-
-        _metrics_cache.clear()
-
-        mock_metrics = MagicMock()
-        mock_duration = MagicMock()
-        mock_counter = MagicMock()
-        mock_metrics.histogram = MagicMock(return_value=mock_duration)
-        mock_metrics.counter = MagicMock(return_value=mock_counter)
-
-        @track_db_query_async(mock_metrics, db_type="mysql")
-        async def failing_query():
-            raise ConnectionError("Connection lost")
-
-        with pytest.raises(ConnectionError):
-            await failing_query()
-
-        mock_duration.labels.assert_called_with(db_type="mysql", operation="failing_query", status="error")
+        assert _recorded(manager) == _one("postgres", "select", "success"), number
+        freed = weakref.ref(manager)
+        del manager
+        gc.collect()
+        assert freed() is None

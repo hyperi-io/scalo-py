@@ -35,14 +35,15 @@ import time
 from contextlib import contextmanager
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable, Generator, TypeVar
+from weakref import WeakKeyDictionary
 
 if TYPE_CHECKING:
     from .manager import MetricsManager
 
 T = TypeVar("T")
 
-# Module-level metrics cache to avoid recreating metrics
-_metrics_cache: dict[int, tuple[Any, Any]] = {}
+# Each manager's duration and count metrics. Weak, because a freed manager's id() can come back as another's.
+_metrics_cache: WeakKeyDictionary[MetricsManager, tuple[Any, Any]] = WeakKeyDictionary()
 
 
 def _get_db_metrics(metrics: MetricsManager) -> tuple[Any, Any]:
@@ -54,8 +55,8 @@ def _get_db_metrics(metrics: MetricsManager) -> tuple[Any, Any]:
     Returns:
         Tuple of (duration_histogram, query_counter)
     """
-    cache_key = id(metrics)
-    if cache_key not in _metrics_cache:
+    cached = _metrics_cache.get(metrics)
+    if cached is None:
         duration = metrics.histogram(
             "db_query_duration_seconds",
             "Database query duration in seconds",
@@ -66,8 +67,8 @@ def _get_db_metrics(metrics: MetricsManager) -> tuple[Any, Any]:
             "Total database queries",
             labels=["db_type", "operation", "status"],
         )
-        _metrics_cache[cache_key] = (duration, counter)
-    return _metrics_cache[cache_key]
+        cached = _metrics_cache[metrics] = (duration, counter)
+    return cached
 
 
 def _operation_name(func: Callable[..., object]) -> str:
@@ -103,7 +104,7 @@ def db_query(
 
     Metrics recorded:
         - db_query_duration_seconds: Query execution time
-        - db_query_total: Query count (success/error)
+        - db_query_total: Query count, a cancelled query as an error
     """
     duration_metric, counter_metric = _get_db_metrics(metrics)
 
@@ -111,7 +112,7 @@ def db_query(
     status = "success"
     try:
         yield
-    except Exception:
+    except BaseException:
         status = "error"
         raise
     finally:
@@ -147,7 +148,7 @@ def track_db_query(
 
     Metrics recorded:
         - db_query_duration_seconds: Query execution time
-        - db_query_total: Query count (success/error)
+        - db_query_total: Query count, a cancelled query as an error
     """
 
     def decorator(func: Callable[..., T]) -> Callable[..., T]:
@@ -186,7 +187,7 @@ def track_db_query_async(
 
     Metrics recorded:
         - db_query_duration_seconds: Query execution time
-        - db_query_total: Query count (success/error)
+        - db_query_total: Query count, a cancelled query as an error
     """
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
@@ -200,7 +201,7 @@ def track_db_query_async(
             status = "success"
             try:
                 return await func(*args, **kwargs)
-            except Exception:
+            except BaseException:
                 status = "error"
                 raise
             finally:
