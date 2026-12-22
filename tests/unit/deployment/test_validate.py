@@ -36,9 +36,7 @@ def test_validate_dockerfile_flags_wrong_expose(tmp_path: Path):
 def test_validate_dockerfile_flags_wrong_base(tmp_path: Path):
     p = tmp_path / "Dockerfile.runtime"
     p.write_text(
-        generate_runtime_stage(py_contract()).replace(
-            "FROM python:3.15-slim AS runtime", "FROM ubuntu:24.04 AS runtime"
-        ),
+        generate_runtime_stage(py_contract()).replace("FROM ubuntu:26.04 AS runtime", "FROM ubuntu:24.04 AS runtime"),
         encoding="utf-8",
     )
     issues = validate_dockerfile(py_contract(), p)

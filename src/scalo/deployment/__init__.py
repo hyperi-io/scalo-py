@@ -11,7 +11,7 @@
 scalo-py is the Tier-2 producer of the scalo deployment contract (scalo-rs is
 Tier 1 for Rust). The serialised JSON stays schema-compatible across both, but
 artefact *generation* here is Python-native (uv venv runtime stage,
-console-script entrypoint, ``python:*-slim`` base) -- it does not emit Rust
+console-script entrypoint, Ubuntu base with uv's Python) -- it does not emit Rust
 artefacts.
 
 This subsystem is opt-in via the ``[deployment]`` extra; importing
@@ -128,8 +128,7 @@ if not DEPLOYMENT_AVAILABLE and not TYPE_CHECKING:
         DEFAULT_BUILDER_IMAGE,
         DEFAULT_DISTRO_CODENAME,
         DEFAULT_PYTHON_VERSION,
-        default_base_image,
-        default_builder_image,
+        DEFAULT_UV_IMAGE,
     )
 else:
     from scalo.deployment.addon import ADDON_ARCHES, AddonBinary
@@ -198,9 +197,8 @@ else:
         DEFAULT_BUILDER_IMAGE,
         DEFAULT_DISTRO_CODENAME,
         DEFAULT_PYTHON_VERSION,
+        DEFAULT_UV_IMAGE,
         base_image_from_cascade,
-        default_base_image,
-        default_builder_image,
         image_registry_from_cascade,
     )
     from .validate import validate_base_image, validate_dockerfile
@@ -220,6 +218,7 @@ __all__ = [
     "DEFAULT_DISTRO_CODENAME",
     "DEFAULT_LABEL_NAMESPACE",
     "DEFAULT_PYTHON_VERSION",
+    "DEFAULT_UV_IMAGE",
     "DEPLOYMENT_AVAILABLE",
     "DIAL_KEYWORD",
     "DIAL_TIERS",
@@ -269,8 +268,6 @@ __all__ = [
     "base_image_from_cascade",
     "check_config_artifact_drift",
     "config_schema_json",
-    "default_base_image",
-    "default_builder_image",
     "emit_config_artifacts",
     "generate_argocd_app_project",
     "generate_builder_stage",

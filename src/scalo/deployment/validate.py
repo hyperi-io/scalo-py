@@ -28,7 +28,7 @@ def validate_base_image(contract: DeploymentContract) -> list[ContractMismatch]:
     falls back to compiling from source -- a slower build producing a slower
     runtime -- and the C libraries scalo links against (librdkafka, OpenSSL)
     differ enough on musl to turn a working image into a debugging session.
-    Debian slim is the estate-wide base.
+    Ubuntu is the default base.
 
     This is a warning-shaped check: it returns a mismatch so callers can
     surface it, and does not raise.
@@ -40,7 +40,7 @@ def validate_base_image(contract: DeploymentContract) -> list[ContractMismatch]:
     ):
         lowered = value.lower()
         if "alpine" in lowered or "musl" in lowered:
-            issues.append(ContractMismatch(field, "a glibc base (Debian slim)", value))
+            issues.append(ContractMismatch(field, "a glibc base (such as Ubuntu)", value))
     return issues
 
 

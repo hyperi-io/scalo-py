@@ -57,9 +57,9 @@ The fields, grouped by what they configure. Each line gives the field, its type 
 The image fields and the registry, base and builder images they resolve:
 
 - `image_registry` -- `str`, required. Container registry base. A blank value is refused at construction.
-- `base_image` -- `str`, default `""` -> `python:{python_version}-slim`. Runtime base for the Dockerfile, read via `effective_base_image()`.
-- `builder_image` -- `str`, default `""` -> uv image for `python_version`. Builder stage, read via `effective_builder_image()`.
-- `python_version` -- `str`, default `DEFAULT_PYTHON_VERSION` (`scalo.deployment.registry`). Drives BOTH default images.
+- `base_image` -- `str`, default `""` -> `DEFAULT_BASE_IMAGE` (`ubuntu:26.04`). Runtime base for the Dockerfile, read via `effective_base_image()`. It needs no Python.
+- `builder_image` -- `str`, default `""` -> `DEFAULT_BUILDER_IMAGE`, the same image with uv copied in. Builder stage, read via `effective_builder_image()`. An image named here needs uv and CA certificates in it.
+- `python_version` -- `str`, default `DEFAULT_PYTHON_VERSION` (`scalo.deployment.registry`). The Python the builder stage installs with uv, whatever the images are.
 - `image_profile` -- `ImageProfile`, default `PRODUCTION`. See [`ImageProfile`](contract-models.md#imageprofile).
 - `emit_healthcheck` -- `bool`, default `True`. A Dockerfile `HEALTHCHECK` on the liveness path. Kubernetes ignores it and Compose uses it, so set False for a cluster-only image. scalo-py only.
 - `oci_labels` -- `OciLabels`, defaults to `OciLabels()`. Static OCI labels and the namespace of scalo's keys -- see [`OciLabels`](contract-models.md#ocilabels)
@@ -72,32 +72,29 @@ The image fields and the registry, base and builder images they resolve:
 image_registry=image_registry_from_cascade() or "registry.example.com/team"
 ```
 
-`base_image` and `builder_image` both default to empty and resolve
-through their accessors, so `python_version` is the single knob: bump it
-and both images move together. Set either field to override (a digest
-pin belongs here).
+Python comes from uv, not from the image. The builder stage installs `python_version` in `/opt/python`, and the runtime stage copies that directory to the same path, because the virtualenv's `python` is a link into it.
 
-Both ends are on Debian 13 trixie. The runtime is `python:{python_version}-slim`, and the builder names `-trixie-slim`, as Astral publishes no bookworm image for the Python version `DEFAULT_PYTHON_VERSION` names. The rule is `glibc(runtime) >= glibc(build)` -- a binary built against older glibc runs on newer. If that ever inverts, the failure is `version 'GLIBC_x.yz' not found` at container exec, in the target environment rather than at build time.
+uv's version picks the Python patch release and the OpenSSL compiled into it, so `apt upgrade` patches neither. The default builder stage copies uv from `DEFAULT_UV_IMAGE`, pinned by tag and digest, and a newer scalo brings a newer uv. A `builder_image` you name uses its own uv.
+
+Both stages are on one Ubuntu release. The rule is `glibc(runtime) >= glibc(build)` -- a binary built against older glibc runs on newer. Break it by overriding one stage and the container fails at start with `version 'GLIBC_x.yz' not found`.
 
 ### Pin a digest for anything you ship
 
-Bare tags are fine while iterating. Anything shipped should pin a digest, because a tag is a moving pointer. `python:{python_version}-slim` is rebuilt regularly, so the "same" contract can produce a different image tomorrow. A build you cannot reproduce is a build you cannot bisect.
+Bare tags are fine while iterating. Anything shipped should pin a digest, because a tag is a moving pointer. `ubuntu:26.04` is rebuilt regularly, so the "same" contract can produce a different image tomorrow. A build you cannot reproduce is a build you cannot bisect.
 
-Both fields take a digest-suffixed reference:
+Both fields take a digest-suffixed reference. The builder here is an image of your own with uv in it:
 
 ```python
 DeploymentContract(
     ...,
     image_registry="registry.example.com/team",
-    base_image="python:3.15-slim@sha256:<digest>",
-    builder_image="ghcr.io/astral-sh/uv:python3.15-trixie-slim@sha256:<digest>",
+    base_image="ubuntu:26.04@sha256:<digest>",
+    builder_image="registry.example.com/team/uv-builder:1.4.0@sha256:<digest>",
 )
 ```
 
 Renovate updates digest pins the same way it updates versions, so this
-costs nothing ongoing. Note that pinning `base_image` opts out of the
-`python_version` derivation -- pin both ends or neither, or a
-`python_version` bump will move only the unpinned one.
+costs nothing ongoing. `python_version` applies whether the images are pinned or not.
 
 ## Pod fields
 

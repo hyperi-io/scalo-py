@@ -7,17 +7,19 @@ The generators for the image itself: `generate_dockerfile`, the builder and runt
 One-shot Dockerfile for local development and standalone container
 builds -- the convenience composition of `generate_builder_stage` +
 `generate_runtime_stage`, so it is multi-stage. The build toolchain
-stays in the builder stage, and the runtime stage copies `/app` (including `.venv`) forward.
+stays in the builder stage, and the runtime stage copies `/opt/python` and `/app` (including `.venv`) forward.
 
 A `# License` and a `# Copyright` header line appear only when `oci_labels.licenses` and `oci_labels.copyright` are set.
 
-The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` hitting `health.liveness_path` over `curl`. Each `addons` entry adds fetch stages ahead of it and copies its binary and licences in before `useradd` (see [addons.md](addons.md)).
+The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. Ubuntu's image has an `ubuntu` user at uid 1000, which the stage removes first. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` hitting `health.liveness_path` over `curl`. Each `addons` entry adds fetch stages ahead of it and copies its binary and licences in before `useradd` (see [addons.md](addons.md)).
 
 `ENTRYPOINT` is `["<binary>"]`, and `entrypoint_args` becomes the trailing `CMD [...]` line when non-empty. Both are exec-form, so PID 1 receives `SIGTERM`.
 
 ## `generate_builder_stage`
 
-The reference uv builder, emitted as `FROM <builder_image> AS builder`. It sets `UV_COMPILE_BYTECODE=1` so bytecode compiles at build time instead of on first import. It then installs in two phases, with `UV_NO_BUILD=1` on the dependency phase only, so no dependency is silently compiled from source while the project itself still installs:
+The reference uv builder, emitted as `FROM <builder_image> AS builder`. On the default image it installs CA certificates and copies uv from `DEFAULT_UV_IMAGE`. A `builder_image` you name uses the uv it has.
+
+It installs the contract's `python_version` with `uv python install` in `/opt/python`, with `UV_PYTHON_PREFERENCE=only-managed` so the virtualenv never links to a Python the runtime image lacks. It sets `UV_COMPILE_BYTECODE=1` so bytecode compiles at build time instead of on first import. It then installs in two phases, with `UV_NO_BUILD=1` on the dependency phase only, so no dependency is silently compiled from source while the project itself still installs:
 
 ```dockerfile
 COPY pyproject.toml uv.lock ./
@@ -33,18 +35,26 @@ It has **no credentials** and no private-index support: it emits no `ARG`, no `-
 
 ## `generate_runtime_stage`
 
-The runtime stage alone, as a multi-stage fragment starting with `FROM <base_image> AS runtime`. This is the artefact CI uses (`Dockerfile.runtime`): CI composes the full Dockerfile by prepending its builder stage that produces `/app/.venv`.
-
-The fragment emits the `org.opencontainers.image.*` static labels (`vendor` and `licenses` only when the contract sets them) and the four `ARG`-fed dynamic labels, with the build args `OCI_SOURCE`, `OCI_REVISION`, `OCI_VERSION` and `OCI_CREATED` (each defaults to empty) that CI sets via `--build-arg`. It then copies the uv-built virtualenv forward and puts it on `PATH`:
+The runtime stage alone, as a multi-stage fragment starting with `FROM <base_image> AS runtime`. This is the artefact CI uses (`Dockerfile.runtime`): CI composes the full Dockerfile by prepending its builder stage that produces `/app/.venv` and `/opt/python`. A builder stage of your own needs these lines before its `uv sync`:
 
 ```dockerfile
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy
+RUN uv python install --no-bin 3.15
+```
+
+The fragment emits the `org.opencontainers.image.*` static labels (`vendor` and `licenses` only when the contract sets them) and the four `ARG`-fed dynamic labels, with the build args `OCI_SOURCE`, `OCI_REVISION`, `OCI_VERSION` and `OCI_CREATED` (each defaults to empty) that CI sets via `--build-arg`. It then copies Python and the uv-built virtualenv forward and puts the virtualenv on `PATH`:
+
+```dockerfile
+COPY --from=builder /opt/python /opt/python
 COPY --from=builder /app /app
 ENV PATH="/app/.venv/bin:$PATH"
 ```
 
+The stage runs `python --version` as uid 1000 last, so a virtualenv linked to a Python the image lacks fails the build.
+
 The copy lands before `useradd`, so `/app` (and the venv in it) stays root-owned and `appuser` gets read-only access. An app that expects to write under `/app` needs a `--chown` or its writable path.
 
-The apt packages it installs (`ca-certificates`, `curl`, `netcat-openbsd`, `iputils-ping`) have no version pins, so hadolint's DL3008 is off in `.hadolint.yaml`. Debian drops superseded package versions from its archive, so a pinned build fails once a package is replaced, and a pin holds the image on a version with a known CVE. A digest-pinned base image holds the base layers fixed, but a reproducible build also needs the lock file (`uv sync --frozen`), a pinned uv version in the builder image and fixed timestamps (bytecode compile and `OCI_CREATED`). hadolint's DL3022 is off as well, because the runtime stage is linted alone and cannot see the `builder` alias the builder stage defines, which CI joins to it.
+The apt packages it installs (`ca-certificates`, `curl`, `netcat-openbsd`, `iputils-ping`) have no version pins, so hadolint's DL3008 is off in `.hadolint.yaml`. Ubuntu drops superseded package versions from its archive, so a pinned build fails once a package is replaced, and a pin holds the image on a version with a known CVE. A digest-pinned base image holds the base layers fixed, but a reproducible build also needs the lock file (`uv sync --frozen`), a pinned uv (the default builder stage's is) and fixed timestamps (bytecode compile and `OCI_CREATED`). hadolint's DL3022 is off as well, because the runtime stage is linted alone and cannot see the `builder` alias the builder stage defines, which CI joins to it.
 
 A `HEALTHCHECK` is emitted by default. Kubernetes ignores it (it uses the pod spec's probes) but Compose honours it, so set `emit_healthcheck=False` for an image that only ever runs in a cluster. `curl` stays in the image either way, as a debug utility.
 
@@ -61,7 +71,7 @@ A JSON document hyperi-ci reads to plan the build. It holds the subset of the co
   "schema_version": "1",
   "app_name": "...",
   "binary_name": "...",
-  "base_image": "python:{python_version}-slim",
+  "base_image": "ubuntu:26.04",
   "image_registry": "registry.example.com/team",
   "image_profile": "production",
   "runtime_packages": { "apt_repos": [...], "apt_packages": [...] },

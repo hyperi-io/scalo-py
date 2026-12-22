@@ -17,60 +17,45 @@ Cascade keys::
 
     deployment:
       image_registry: registry.example.com/team          # no default -- required
-      base_image: python:3.15-slim                       # default: python:3.15-slim
+      base_image: ubuntu:26.04                           # default: ubuntu:26.04
 
 There is no default registry: where an organisation pushes its images is not
 something a library can guess, and a guess sends images to someone else's.
 """
 
 DEFAULT_PYTHON_VERSION = "3.15"
-"""Default Python version driving both the runtime base and builder images.
+"""Python version the builder stage installs with uv.
 
-The single source for the version -- ``DeploymentContract.python_version``
-defaults to it, and both image helpers below format it in, so a bump cannot
-leave one path on an older tag than the other.
+The single source for the version: ``DeploymentContract.python_version`` defaults to it.
 """
 
+DEFAULT_BASE_IMAGE = "ubuntu:26.04"
+"""Default image for the runtime and builder stages, scalo-rs's default as well.
 
-DEFAULT_DISTRO_CODENAME = "trixie"
-"""Base-image distro suite (Debian 13) that ``python:*-slim`` resolves to.
-
-Stated explicitly and kept beside the image defaults it belongs to, because
-package selection must never sniff the codename out of the base-image string
--- ``debian:13-slim``, ``debian:stable-slim`` and any digest-pinned reference
-all defeat substring matching.
+Both stages on one release keep the rule ``glibc(runtime) >= glibc(build)``. Break it and
+the container fails at start with ``version 'GLIBC_x.yz' not found``. Override the runtime
+per environment through the ``deployment.base_image`` cascade key.
 """
 
+DEFAULT_BUILDER_IMAGE = DEFAULT_BASE_IMAGE
+"""Default builder image. It has no uv, so the builder stage copies uv from :data:`DEFAULT_UV_IMAGE`."""
 
-def default_base_image(python_version: str = DEFAULT_PYTHON_VERSION) -> str:
-    """Default runtime base image for Python apps.
+# renovate: datasource=docker depName=ghcr.io/astral-sh/uv
+_UV_TAG = "0.13.15"
+_UV_DIGEST = "sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027"
+DEFAULT_UV_IMAGE = f"ghcr.io/astral-sh/uv:{_UV_TAG}@{_UV_DIGEST}"
+"""Image the default builder stage copies uv from.
 
-    ``python:*-slim`` is Debian 13 (trixie) underneath, which is the
-    estate-wide base OS. Override per-environment via the
-    ``deployment.base_image`` cascade key.
-    """
-    return f"python:{python_version}-slim"
+Its version picks the Python patch release and the OpenSSL compiled into it, so ``apt
+upgrade`` patches neither: a newer uv does.
+"""
 
+DEFAULT_DISTRO_CODENAME = "resolute"
+"""Release of :data:`DEFAULT_BASE_IMAGE`, which runtime package names are chosen for.
 
-def default_builder_image(python_version: str = DEFAULT_PYTHON_VERSION) -> str:
-    """Default Astral uv builder image.
-
-    Pinned to ``-trixie-slim`` (Debian 13), the release the ``-slim`` runtime
-    is on, as Astral publishes no bookworm image for Python 3.15. The rule is
-    ``glibc(runtime) >= glibc(build)``: a binary built against older glibc runs
-    on newer, not the reverse. Naming the builder's release keeps it from
-    moving past the runtime if Astral repoints its tags -- if these ever invert,
-    the failure is ``version 'GLIBC_x.yz' not found`` at container exec, in the
-    target environment rather than at build time.
-    """
-    return f"ghcr.io/astral-sh/uv:python{python_version}-trixie-slim"
-
-
-DEFAULT_BASE_IMAGE = default_base_image()
-"""Default runtime base image (see :func:`default_base_image`)."""
-
-DEFAULT_BUILDER_IMAGE = default_builder_image()
-"""Default uv builder image (see :func:`default_builder_image`)."""
+Stated beside the image it belongs to, because a base image does not always say its
+release: ``debian:stable-slim`` and a digest-only reference name none.
+"""
 
 
 def _from_settings(key: str) -> str | None:
@@ -117,8 +102,7 @@ __all__ = [
     "DEFAULT_BUILDER_IMAGE",
     "DEFAULT_DISTRO_CODENAME",
     "DEFAULT_PYTHON_VERSION",
+    "DEFAULT_UV_IMAGE",
     "base_image_from_cascade",
-    "default_base_image",
-    "default_builder_image",
     "image_registry_from_cascade",
 ]

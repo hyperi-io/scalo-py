@@ -4,6 +4,23 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.54 -- Generated images are Ubuntu 26.04 with uv's Python (BEHAVIOUR CHANGE)
+
+The builder and runtime stages default to `ubuntu:26.04`. They were Debian 13 images that came with Python. The builder installs `python_version` with uv in `/opt/python`, and the runtime stage copies that directory. The app still runs as uid 1000.
+
+A contract that sets `base_image` keeps that image, and its Python comes from `/opt/python` too. Set `builder_image` to the same release or an older one if the project compiles anything. A `builder_image` you name needs uv and CA certificates in it.
+
+`distro_codename` defaults to `resolute`, where it was `trixie`. `default_base_image()` and `default_builder_image()` are gone from `scalo.deployment`: use `DEFAULT_BASE_IMAGE` and `DEFAULT_BUILDER_IMAGE`. `DEFAULT_UV_IMAGE` is the image uv is copied from.
+
+**Consumer adjustment** -- regenerate the artefacts. A service that writes its own builder stage installs uv's Python in it, before `uv sync`, or the build stops at `COPY --from=builder /opt/python`:
+
+```dockerfile
+ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy
+RUN uv python install --no-bin 3.15
+```
+
+Name `distro_codename` when `base_image` stays on Debian and the contract uses `for_scalo_features` or an `AptRepoContract` with no `codename`.
+
 ## 2.32.53 -- A `DYNACONF_*` list replaces the file's (BEHAVIOUR CHANGE)
 
 A list set by a `DYNACONF_*` variable replaces the list in the settings file, as one under the app's prefix does. It was added to it before.

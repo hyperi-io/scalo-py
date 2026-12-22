@@ -17,6 +17,7 @@ base image spelled in more than one place.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -24,11 +25,9 @@ from scalo.deployment import (
     DEFAULT_BASE_IMAGE,
     DEFAULT_BUILDER_IMAGE,
     DEFAULT_DISTRO_CODENAME,
-    DEFAULT_PYTHON_VERSION,
+    DEFAULT_UV_IMAGE,
     DeploymentContract,
     NativeDepsContract,
-    default_base_image,
-    default_builder_image,
     generate_builder_stage,
     generate_dockerignore,
     generate_runtime_stage,
@@ -70,11 +69,10 @@ class TestLibgit2SuiteResolution:
         with pytest.raises(ValueError, match="No libgit2 package is known"):
             libgit2_runtime_package(codename)
 
-    def test_default_codename_is_trixie(self):
-        # python:*-slim is trixie underneath; the default must follow it.
-        assert DEFAULT_DISTRO_CODENAME == "trixie"
+    def test_default_codename_is_the_default_image_s_release(self):
+        assert (DEFAULT_BASE_IMAGE, DEFAULT_DISTRO_CODENAME) == ("ubuntu:26.04", "resolute")
 
-    def test_git_feature_emits_trixie_package_by_default(self):
+    def test_git_feature_emits_the_default_release_s_package(self):
         deps = NativeDepsContract.for_scalo_features(["directory-config-git"], DEFAULT_BASE_IMAGE)
         assert "libgit2-1.9" in deps.apt_packages
         assert "libgit2-1.7" not in deps.apt_packages
@@ -186,21 +184,22 @@ class TestBuilderStageUvPosture:
 class TestBuilderImageContractField:
     """The builder image is overridable and pinned deliberately."""
 
-    def test_default_builder_image_matches_python_version(self):
-        c = py_contract()
-        assert c.effective_builder_image() == default_builder_image(c.python_version)
+    def test_default_builder_copies_a_digest_pinned_uv(self):
+        assert re.fullmatch(r"ghcr\.io/astral-sh/uv:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}", DEFAULT_UV_IMAGE)
+        assert f"COPY --from={DEFAULT_UV_IMAGE} /uv /usr/local/bin/uv" in generate_builder_stage(py_contract())
 
-    def test_explicit_builder_image_wins(self):
+    def test_named_builder_image_uses_the_uv_it_has(self):
         c = py_contract().model_copy(update={"builder_image": "internal/uv:pinned"})
         assert c.effective_builder_image() == "internal/uv:pinned"
-        assert "FROM internal/uv:pinned AS builder" in generate_builder_stage(c)
+        text = generate_builder_stage(c)
+        assert "FROM internal/uv:pinned AS builder" in text
+        assert DEFAULT_UV_IMAGE not in text
+        assert "apt-get" not in text
 
-    def test_builder_names_the_runtime_debian_release(self):
-        # glibc(runtime) >= glibc(build): naming trixie keeps the builder from
-        # moving past the trixie-based runtime.
+    def test_builder_and_runtime_share_a_release(self):
+        # glibc(runtime) >= glibc(build)
         c = py_contract()
-        assert c.effective_builder_image().endswith("-trixie-slim")
-        assert c.effective_base_image().endswith("-slim")
+        assert c.effective_builder_image() == c.effective_base_image()
 
 
 class TestSingleSourcedImageDefaults:
@@ -217,23 +216,6 @@ class TestSingleSourcedImageDefaults:
         )
         assert c.effective_base_image() == DEFAULT_BASE_IMAGE
         assert c.effective_builder_image() == DEFAULT_BUILDER_IMAGE
-
-    def test_python_version_bump_moves_both_images_together(self):
-        c = DeploymentContract(
-            app_name="x",
-            metrics_port=9090,
-            env_prefix="X",
-            metric_prefix="x",
-            config_mount_path="/etc/x.yaml",
-            image_registry="registry.example.com",
-            python_version="3.13",
-        )
-        assert c.effective_base_image() == "python:3.13-slim"
-        assert "python3.13" in c.effective_builder_image()
-
-    def test_default_python_version_is_single_sourced(self):
-        assert default_base_image(DEFAULT_PYTHON_VERSION) == DEFAULT_BASE_IMAGE
-        assert default_builder_image(DEFAULT_PYTHON_VERSION) == DEFAULT_BUILDER_IMAGE
 
 
 class TestHealthcheckIsContractGated:
@@ -317,9 +299,9 @@ class TestAptRepoKeyIsPinned:
 
 
 class TestAlpineGuard:
-    """musl/Alpine bases are flagged; Debian is the supported base."""
+    """musl/Alpine bases are flagged; a glibc base is the supported one."""
 
-    def test_clean_on_the_default_debian_base(self):
+    def test_clean_on_the_default_base(self):
         assert validate_base_image(py_contract()) == []
 
     def test_flags_alpine_runtime(self):
