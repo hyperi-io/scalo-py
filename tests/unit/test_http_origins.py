@@ -17,6 +17,7 @@ from typing import Any, cast
 import httpx
 import pytest
 
+from scalo.config import settings
 from scalo.crypto import TlsException
 from scalo.crypto.iana import data_text
 from scalo.http import AsyncHttpClient, HttpClient, OriginError
@@ -122,3 +123,32 @@ def test_an_exception_needs_origins(client_class, origins, message):
     exception = TlsException("old-api", "TLS 1.2 only", versions="tls12")
     with pytest.raises(ValueError, match=message):
         client_class(tls_exception=exception, origins=origins)
+
+
+@pytest.fixture
+def http_client_section():
+    """Set the cascade's ``http_client`` section for one test."""
+    yield lambda section: settings.set("http_client", section)
+    settings.unset("http_client", force=True)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["https://a.example,https://b.example", " https://a.example , https://b.example, "],
+    ids=["plain", "spaced-and-trailing"],
+)
+def test_a_comma_separated_origins_setting_names_each_origin(http_client_section, value):
+    http_client_section({"origins": value})
+
+    with HttpClient.from_cascade() as client:
+        hook = client._client.event_hooks["request"][0]
+        for allowed in ("https://a.example/x", "https://b.example/y"):
+            hook(httpx.Request("GET", allowed))
+        with pytest.raises(OriginError):
+            hook(httpx.Request("GET", "https://c.example/"))
+
+
+def test_an_origins_setting_of_separators_alone_fails_the_load(http_client_section):
+    http_client_section({"origins": " , "})
+    with pytest.raises(ValueError, match="not an http or https URL"):
+        HttpClient.from_cascade()
