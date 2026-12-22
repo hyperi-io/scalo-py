@@ -211,7 +211,8 @@ def _apply_request_headers(
     """Inject W3C traceparent + Idempotency-Key headers if provided."""
     if traceparent is None and idempotency_key is None:
         return
-    headers = dict(kwargs.get("headers") or {})
+    # httpx.Headers replaces a name whatever its case, where a dict would send both spellings.
+    headers = httpx.Headers(kwargs.get("headers"))
     if traceparent is not None:
         headers["traceparent"] = traceparent
     if idempotency_key is not None:
@@ -241,7 +242,10 @@ def _cascade_kwargs() -> dict[str, Any]:
         kwargs["headers"] = {"User-Agent": str(section["user_agent"])}
     if section.get("origins"):
         origins = section["origins"]
-        kwargs["origins"] = [str(origins)] if isinstance(origins, str) else [str(url) for url in origins]
+        if isinstance(origins, str):
+            # A string of separators alone stays whole, so it fails the load rather than lifting the limit.
+            origins = [part.strip() for part in origins.split(",") if part.strip()] or [origins]
+        kwargs["origins"] = [str(url) for url in origins]
     tls = section.get("tls") or {}
     if tls.get("profile") is not None:
         kwargs["crypto_profile"] = CryptoProfile.parse(str(tls["profile"]))

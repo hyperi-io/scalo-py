@@ -51,6 +51,28 @@ def _ok_transport(seen_headers: list[dict[str, str]]):
     return httpx.MockTransport(handler)
 
 
+@pytest.mark.parametrize(
+    ("headers", "kwargs", "name", "expected"),
+    [
+        ({"Traceparent": "old"}, {"traceparent": "new"}, "traceparent", ["new"]),
+        ({"idempotency-key": "old"}, {"idempotency_key": "new"}, "idempotency-key", ["new"]),
+        ([("x-tag", "a"), ("x-tag", "b")], {"traceparent": "new"}, "x-tag", ["a", "b"]),
+    ],
+    ids=["traceparent", "idempotency-key", "repeated-header-kept"],
+)
+def test_an_injected_header_replaces_the_callers_whatever_its_case(headers, kwargs, name, expected):
+    sent: list[list[str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get_list(name))
+        return httpx.Response(200)
+
+    with HttpClient(transport=httpx.MockTransport(handler)) as client:
+        client.get("https://example.com/", headers=headers, **kwargs)
+
+    assert sent == [expected]
+
+
 def test_traceparent_rides_every_retry():
     """Same traceparent on attempt 1 (fails) and attempt 2 (succeeds)."""
     seen: list[dict[str, str]] = []
