@@ -13,8 +13,10 @@ files are read and merged here and handed to Dynaconf as one mapping. A mapping 
 into the mapping beneath it. Any other value, a list included, replaces the one beneath.
 """
 
+import copy
 import functools
 import hashlib
+import io
 import json
 import logging
 import os
@@ -142,6 +144,13 @@ def _append(base: Any, top: list[Any]) -> list[Any]:
     return merged
 
 
+@functools.lru_cache(maxsize=16)
+def _parse_yaml(text: str) -> Any:
+    """Parse ``text`` once a process: ruamel takes 70 ms on 90 KB. The result is shared, so copy it."""
+    # Given text itself, ruamel quotes the failing line in its error, a password included.
+    return yaml.safe_load(io.StringIO(text))
+
+
 def read_file(path: str) -> dict[str, Any]:
     """Return the mapping in the config file at ``path``.
 
@@ -160,7 +169,7 @@ def read_file(path: str) -> dict[str, Any]:
                 data = tomllib.load(file)
         else:
             with open(path, encoding="utf-8") as file:
-                data = json.load(file) if suffix == ".json" else yaml.safe_load(file)
+                data = json.load(file) if suffix == ".json" else _parse_yaml(file.read())
     except _PARSE_ERRORS as exc:
         raise ValueError(f"config file {path} does not parse: {exc}") from exc
     if data is None:
@@ -169,7 +178,7 @@ def read_file(path: str) -> dict[str, Any]:
         raise ValueError(f"config file {path} holds a {type(data).__name__}, not a mapping")
     if _nests_deeper_than(data, _MAX_NESTING):
         raise ValueError(f"config file {path} nests more than {_MAX_NESTING} levels")
-    return data
+    return copy.deepcopy(data)
 
 
 # serde_json's nesting limit. The merge recurses once per level, so a deeper file
