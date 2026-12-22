@@ -16,13 +16,18 @@ cold-start window). Generic over the dependency - the caller injects the error
 classifiers + a name, so it serves any pooled backend, a ClickHouse client
 among them. Tracks an :class:`OutageState` a
 readiness surface can read.
+
+Callers of one instance share an outage: the warm-up hook is asked once, its
+longer budget covers every caller waiting it out, and one reconnect serves every
+caller that failed on the same connection.
 """
 
+import itertools
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from threading import Lock
 from typing import TypeVar
 
 from scalo.backoff import jitter
@@ -68,6 +73,17 @@ class ResilienceConfig:
     waking_budget_seconds: float = 300.0  # extended budget once WAKING (cold start)
 
 
+@dataclass(slots=True)
+class _Outage:
+    """One connection outage, shared by every caller waiting it out."""
+
+    since: int
+    callers: int = 0
+    asker: int | None = None  # the thread running the warm-up hook
+    waking: bool | None = None  # the hook's answer, None until it gives one
+    ask_again: bool = False  # set when a caller gives up with others still waiting
+
+
 class ReconnectingResilience:
     """Run an operation with reconnecting back-off + outage-state tracking.
 
@@ -84,9 +100,11 @@ class ReconnectingResilience:
             pool between attempts); False for a transient-but-connected error (e.g.
             a rate-limit) where a reconnect would be wrong.
         reconnect: tears down the pooled client so the next op rebuilds a fresh one.
+            Called once for the callers that failed on the same connection.
         on_connect_failure: OPTIONAL warm-up hook. Called once when a CONNECTION
-            outage begins; returns True if it initiated a wake (extends the budget
-            to the cold-start window and flips the state to WAKING). Default None.
+            outage begins, however many callers meet it; returns True if it
+            initiated a wake (extends their budgets to the cold-start window and
+            flips the state to WAKING). Default None.
         unavailable_exc: the exception TYPE raised when the budget is exhausted
             (a :class:`ServiceUnavailable` subclass, so a backend keeps its own
             typed exception that its surface already catches).
@@ -116,8 +134,16 @@ class ReconnectingResilience:
         self._unavailable_exc = unavailable_exc
         self._sleep = sleep
         self._now = now
-        self._lock = Lock()
+        # Guards everything below, and is never held across a hook or the op.
+        self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
         self._state = OutageState.HEALTHY
+        self._sequence = itertools.count(1)
+        self._outage: _Outage | None = None
+        self._recovered_at = 0
+        self._healthy_at = 0  # the last success, outage or not
+        self._generation = 0  # which connection the pool holds, counted by finished reconnects
+        self._rebuilder: int | None = None  # the thread running reconnect
 
     @property
     def state(self) -> OutageState:
@@ -130,9 +156,11 @@ class ReconnectingResilience:
         """True when the last operation succeeded (readiness = this)."""
         return self.state == OutageState.HEALTHY
 
-    def _set_state(self, state: OutageState) -> None:
+    def _mark_dead(self, call: tuple[int, int]) -> None:
         with self._lock:
-            self._state = state
+            # A peer that succeeded after this call began has shown the dependency is back.
+            if call[1] > self._healthy_at:
+                self._state = OutageState.DEAD
 
     def run(self, op: Callable[[], T]) -> T:
         """Execute *op*, retrying a TRANSIENT error with exponential back-off.
@@ -146,54 +174,80 @@ class ReconnectingResilience:
         """
         if not self._config.enabled:
             return op()
+        call = self._start_call()
         try:
             result = op()
         except Exception as exc:
             if not self._is_transient(exc):
                 raise
-            return self._recover(op, exc)
+            return self._recover(op, exc, call)
         else:
-            self._mark_healthy()
+            self._mark_healthy(call)
             return result
 
-    def _recover(self, op: Callable[[], T], first_exc: Exception) -> T:
+    def _recover(self, op: Callable[[], T], first_exc: Exception, call: tuple[int, int]) -> T:
         """Back-off loop after the first transient failure.
 
-        A CONNECTION outage rebuilds the pooled client before each retry (and may
-        fire the warm-up hook); a transient-but-connected error just backs off -
-        the connection is fine, so a reconnect/wake would be wrong.
+        Every failure is classified. A CONNECTION outage rebuilds the pooled
+        client before the next attempt (and may fire the warm-up hook); a
+        transient-but-connected error just backs off - the connection is fine, so
+        a reconnect/wake would be wrong.
         """
-        is_conn = self._is_reconnectable(first_exc)
-        waking = self._begin_outage(is_conn)
-        budget = self._config.waking_budget_seconds if waking else self._config.budget_seconds
-        deadline = self._now() + budget
-        wait = self._config.wait_initial
-        last_exc: Exception = first_exc
-        # The call that raised first_exc is attempt one, so the count is calls made, not retries.
-        attempts = 1
+        outage: _Outage | None = None
+        gave_up = False
+        try:
+            outage, stale = self._note_failure(first_exc, call, outage)
+            if stale is not None:
+                self._wake(outage)
+            start = self._now()
+            waking = outage is not None and outage.waking is True
+            if not waking:
+                logger.warning(f"{self._name} unavailable - backing off to retry")
+            wait = self._config.wait_initial
+            last_exc: Exception = first_exc
+            # The call that raised first_exc is attempt one, so the count is calls made, not retries.
+            attempts = 1
 
-        while self._now() < deadline:
-            remaining = deadline - self._now()
-            # Spread so a fleet that lost the dependency together doesn't retry in step.
-            self._sleep(min(jitter(wait), max(0.0, remaining)))
-            attempts += 1
-            try:
-                if is_conn:
-                    self._reconnect()  # rebuild the pooled client (connection outage only)
-                result = op()
-            except Exception as exc:
-                if not self._is_transient(exc):
-                    # A real (non-transient) error while probing: surface it.
-                    raise
-                last_exc = exc
-                wait = min(wait * self._config.wait_multiplier, self._config.wait_max)
-                continue
-            else:
-                logger.info(f"{self._name} recovered", attempts=attempts, was_waking=waking)
-                self._mark_healthy()
-                return result
+            while True:
+                waking = waking or (outage is not None and outage.waking is True)
+                budget = self._config.waking_budget_seconds if waking else self._config.budget_seconds
+                remaining = start + budget - self._now()
+                if remaining <= 0:
+                    # A wake hook still running may yet grant the longer budget.
+                    if not waking and self._await_wake(outage, start + self._config.waking_budget_seconds):
+                        waking = True
+                        continue
+                    gave_up = True
+                    break
+                # Spread so a fleet that lost the dependency together doesn't retry in step.
+                self._sleep(min(jitter(wait), remaining))
+                try:
+                    if stale is not None:
+                        if not self._rebuild(stale, start + budget):
+                            continue
+                        stale = None
+                    call = self._start_call()
+                    attempts += 1
+                    result = op()
+                except Exception as exc:
+                    if not self._is_transient(exc):
+                        # A real (non-transient) error while probing: surface it.
+                        raise
+                    last_exc = exc
+                    outage, failed = self._note_failure(exc, call, outage)
+                    if failed is not None:
+                        stale = failed
+                        self._wake(outage)
+                    wait = min(wait * self._config.wait_multiplier, self._config.wait_max)
+                    continue
+                else:
+                    logger.info(f"{self._name} recovered", attempts=attempts, was_waking=waking)
+                    self._mark_healthy(call)
+                    return result
+        finally:
+            self._leave(outage, gave_up=gave_up)
 
-        self._set_state(OutageState.DEAD)
+        self._mark_dead(call)
         logger.error(
             f"{self._name} unavailable after resilience budget exhausted",
             budget_seconds=budget,
@@ -206,29 +260,130 @@ class ReconnectingResilience:
             waking=waking,
         ) from last_exc
 
-    def _begin_outage(self, is_conn: bool) -> bool:
-        """Enter an outage: fire the warm-up hook (connection outage only) and pick the state.
+    def _start_call(self) -> tuple[int, int]:
+        """Return the connection a call starts on and its place in the order of events."""
+        with self._lock:
+            return self._generation, next(self._sequence)
 
-        Returns True when a wake was initiated (state WAKING, extended budget);
-        False for a plain TRANSIENT outage (incl. every rate-limit back-off).
-        """
-        waking = False
-        if is_conn and self._on_connect_failure is not None:
+    def _note_failure(
+        self, exc: Exception, call: tuple[int, int], outage: _Outage | None
+    ) -> tuple[_Outage | None, int | None]:
+        """Classify one failed call, and return the caller's outage and the connection to rebuild, if any."""
+        generation = None
+        if self._is_reconnectable(exc):
+            generation, started = call
+            with self._lock:
+                # A call that started before the last recovery failed in that outage, so it opens no new one.
+                if started >= self._recovered_at:
+                    if self._outage is None:
+                        self._outage = _Outage(since=next(self._sequence))
+                    if outage is not self._outage:
+                        self._outage.callers += 1
+                        outage = self._outage
+        self._show_outage(call)
+        return outage, generation
+
+    def _wake(self, outage: _Outage | None) -> None:
+        """Ask the warm-up hook about ``outage``, unless it has answered or another caller is asking."""
+        hook = self._on_connect_failure
+        if hook is None:
+            return
+        with self._lock:
+            if outage is None or outage is not self._outage or outage.asker is not None:
+                return
+            if outage.waking is not None and not outage.ask_again:
+                return
+            outage.asker = threading.get_ident()
+        answer: bool | None = None
+        try:
             try:
-                waking = bool(self._on_connect_failure())
+                answer = bool(hook())
             except Exception as exc:
                 logger.warning(f"{self._name} warm-up hook failed", error=str(exc))
-                waking = False
-        if waking:
-            self._set_state(OutageState.WAKING)
+                answer = False
+        finally:
+            # A hook that dies on a BaseException leaves no answer, so the next caller to fail asks again.
+            with self._changed:
+                outage.asker = None
+                if answer is not None:
+                    # A wake once confirmed stands, so a later "already starting" takes no budget back.
+                    outage.waking, outage.ask_again = answer or outage.waking is True, False
+                # Another caller may have recovered while the hook ran, and that state stands.
+                if outage is self._outage:
+                    self._state = OutageState.WAKING if outage.waking else OutageState.TRANSIENT
+                self._changed.notify_all()
+        if answer:
             logger.info(f"{self._name} warming up (auto-wake fired) - waiting, not dead")
-        else:
-            self._set_state(OutageState.TRANSIENT)
-            logger.warning(f"{self._name} unavailable - backing off to retry")
-        return waking
 
-    def _mark_healthy(self) -> None:
+    def _await_wake(self, outage: _Outage | None, deadline: float) -> bool:
+        """Wait for a running hook's answer, and return True when a wake is on or still being asked for."""
+        if outage is None:
+            return False
+        with self._changed:
+            if outage.waking:
+                return True
+            # A hook that calls run() must not wait for its own answer.
+            if outage.asker is None or outage.asker == threading.get_ident():
+                return False
+            self._changed.wait_for(lambda: outage.asker is None, timeout=self._left(deadline))
+            return outage.asker is not None or outage.waking is True
+
+    def _rebuild(self, stale: int, deadline: float) -> bool:
+        """Reconnect once for every caller that failed on connection ``stale``.
+
+        Returns False when ``deadline`` passed while another caller was still reconnecting.
+        """
+        with self._changed:
+            # A reconnect hook that calls run() must not wait for itself.
+            if self._rebuilder == threading.get_ident():
+                return True
+            free = self._changed.wait_for(
+                lambda: self._generation != stale or self._rebuilder is None, timeout=self._left(deadline)
+            )
+            if not free:
+                return False
+            if self._generation != stale:
+                return True
+            self._rebuilder = threading.get_ident()
+        rebuilt = False
+        try:
+            self._reconnect()
+            rebuilt = True
+        finally:
+            # On a failure the generation stands, so one of the waiters reconnects in its place.
+            with self._changed:
+                self._rebuilder = None
+                self._generation += rebuilt
+                self._changed.notify_all()
+        return True
+
+    def _left(self, deadline: float) -> float:
+        """Return the seconds until ``deadline``, as a timeout a condition variable takes."""
+        return min(max(0.0, deadline - self._now()), threading.TIMEOUT_MAX)
+
+    def _leave(self, outage: _Outage | None, *, gave_up: bool) -> None:
+        """Drop a caller from ``outage``, closing it when no caller is left waiting."""
         with self._lock:
+            if outage is not None and outage is self._outage:
+                outage.callers -= 1
+                outage.ask_again = outage.ask_again or gave_up
+                if outage.callers == 0:
+                    self._outage = None
+
+    def _show_outage(self, call: tuple[int, int]) -> None:
+        with self._lock:
+            if call[1] < self._healthy_at:
+                return
+            waking = self._outage is not None and self._outage.waking is True
+            self._state = OutageState.WAKING if waking else OutageState.TRANSIENT
+
+    def _mark_healthy(self, call: tuple[int, int]) -> None:
+        with self._lock:
+            self._healthy_at = next(self._sequence)
+            # Only a call that started during the outage shows it has ended.
+            if self._outage is not None and call[1] > self._outage.since:
+                self._outage = None
+                self._recovered_at = next(self._sequence)
             if self._state != OutageState.HEALTHY:
                 logger.info(f"{self._name} connection healthy")
             self._state = OutageState.HEALTHY
