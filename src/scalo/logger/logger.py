@@ -549,8 +549,9 @@ def _scrubbed_otel_span(tracer: Any, name: str, attributes: Mapping[str, Any]) -
             yield
         except Exception as exc:
             if current.is_recording():
-                message = _scrubbed_for_span(lambda: str(exc))
-                stacktrace = _scrubbed_for_span(lambda: "".join(traceback.format_exception(exc)))
+                # ruff reports exc as undefined in a lambda, though both run before the except block unbinds it.
+                message = _scrubbed_for_span(lambda: str(exc))  # noqa: F821
+                stacktrace = _scrubbed_for_span(lambda: "".join(traceback.format_exception(exc)))  # noqa: F821
                 current.record_exception(
                     exc, attributes={"exception.message": message, "exception.stacktrace": stacktrace}
                 )
