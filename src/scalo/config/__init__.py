@@ -1,5 +1,8 @@
 """scalo Config Module - Re-exports from config.py for backward compatibility."""
 
+import importlib
+from typing import TYPE_CHECKING, Any
+
 from .config import (
     ManagedSource,
     MountConfig,
@@ -23,7 +26,6 @@ from .config import (
     settings,
     setup,
 )
-from .directory_store import DirectoryConfigStore
 from .merge import (
     detect_file_type,
     merge_files,
@@ -32,8 +34,37 @@ from .merge import (
     merge_toml,
     merge_yaml,
 )
-from .reloader import ConfigReloader, ReloaderConfig
 from .typed import load_typed
+
+if TYPE_CHECKING:
+    from . import directory_store, reloader
+    from .directory_store import DirectoryConfigStore
+    from .reloader import ConfigReloader, ReloaderConfig
+
+# Loaded on first access: the store brings in dulwich and the logger, the reloader asyncio.
+_LAZY = {
+    "ConfigReloader": "reloader",
+    "DirectoryConfigStore": "directory_store",
+    "ReloaderConfig": "reloader",
+    "directory_store": "directory_store",
+    "reloader": "reloader",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _LAZY:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    # The module name comes from the fixed table above, never from the caller's input.
+    # nosemgrep: python.lang.security.audit.non-literal-import.non-literal-import
+    module = importlib.import_module(f".{_LAZY[name]}", __name__)
+    value = module if name == _LAZY[name] else getattr(module, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
+
 
 __all__ = [
     # Config reloader

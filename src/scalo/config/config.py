@@ -125,12 +125,14 @@ from dynaconf import Dynaconf
 
 from scalo._bools import TRUE_WORDS, read_bool
 from scalo._env_compat import control_flag, control_var, env_prefix
-from scalo._loguru import logger as _loguru_logger
+from scalo._loguru_guard import install as guard_loguru
 from scalo.config.env_layer import EnvLayer, warn_no_prefix
 from scalo.config.env_layer import loader_module as env_loader_module
 from scalo.config.file_layer import FileLayer
 from scalo.config.file_layer import loader_module as file_loader_module
 from scalo.config.managed import ManagedSource, loader_module
+
+guard_loguru()
 
 
 def _debug_log(msg: str) -> None:
@@ -141,7 +143,9 @@ def _debug_log(msg: str) -> None:
     get_logging_config() from this module before it has finished importing.
     """
     if control_var("DEBUG") or (os.getenv("LOG_LEVEL") == "DEBUG"):
-        _loguru_logger.debug(msg)
+        from scalo._loguru import logger
+
+        logger.debug(msg)
 
 
 # cgroup path segments only a containerised process sits under; host daemons such as docker.service do not match.
