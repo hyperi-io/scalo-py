@@ -16,11 +16,14 @@ fragments, enough to catch regressions.
 import json
 
 import pytest
+import yaml
 
 try:
     from scalo.deployment import (
         DEPLOYMENT_AVAILABLE,
         DeploymentContract,
+        EnabledCondition,
+        EqualsCondition,
         HealthContract,
         ImageProfile,
         KedaConfig,
@@ -28,6 +31,7 @@ try:
         MemoryProfile,
         NativeDepsContract,
         OciLabels,
+        OneOfCondition,
         PortContract,
         SecretEnvContract,
         SecretGroupContract,
@@ -485,13 +489,110 @@ class TestGenerateComposeFragment:
         assert '"8080:8080"' in text
         assert '"9090:9090"' not in text
 
-    def test_declares_resource_limits(self):
+    def test_resource_limits_take_an_override_from_the_environment(self):
         # An unlimited service on a single box is how one container takes the
         # host down.
         text = generate_compose_fragment(_full_contract())
-        assert "deploy:" in text
-        assert "limits:" in text
-        assert "reservations:" in text
+        assert 'cpus: "${DFE_LOADER_CPU_LIMIT:-2}"' in text
+        assert "memory: ${DFE_LOADER_MEM_LIMIT:-1G}" in text
+        # Docker refuses a container whose limit is below its reservation.
+        assert "reservations:" not in text
+
+    def test_the_command_leaves_the_binary_to_the_entrypoint(self):
+        contract = _full_contract()
+        assert contract.entrypoint_args
+        service = yaml.safe_load(generate_compose_fragment(contract))["services"]["dfe-loader"]
+        assert service["command"] == contract.entrypoint_args
+
+
+# -----------------------------------------------------------------------------
+# Ports by protocol and condition, in every artefact
+# -----------------------------------------------------------------------------
+
+
+def _gated_contract(default_config: dict | None) -> DeploymentContract:
+    """One plain port per protocol, then one gated port per kind of condition."""
+    return _full_contract().model_copy(
+        update={
+            "default_config": default_config,
+            "extra_ports": [
+                PortContract(name="http", port=8080),
+                PortContract(name="syslog", port=514, protocol="UDP"),
+                PortContract(name="diameter", port=3868, protocol="SCTP"),
+                PortContract(name="grpc", port=6000, when=EnabledCondition(path="config.grpc.enabled")),
+                PortContract(name="push", port=6001, when=EqualsCondition(path="config.source.kind", value="direct")),
+                PortContract(
+                    name="relay",
+                    port=6002,
+                    protocol="UDP",
+                    when=OneOfCondition(path="config.source.kind", values=["direct", "relay"]),
+                ),
+            ],
+        }
+    )
+
+
+class TestPortsByProtocolAndCondition:
+    def test_the_dockerfile_exposes_ungated_ports_and_names_the_rest(self):
+        assert (
+            "\nEXPOSE 9090 8080 514/udp 3868/sctp\n"
+            "# Conditional listeners, not EXPOSEd -- publish explicitly when enabled:\n"
+            "#   6000/tcp grpc -- when config.grpc.enabled is true\n"
+            '#   6001/tcp push -- when config.source.kind is "direct"\n'
+            '#   6002/udp relay -- when config.source.kind is one of "direct", "relay"\n'
+            "\n"
+        ) in generate_runtime_stage(_gated_contract(None))
+
+    def test_the_manifest_lists_gated_ports_apart(self):
+        manifest = json.loads(generate_container_manifest(_gated_contract(None)))
+        assert manifest["expose_ports"] == [9090, 8080, "514/udp", "3868/sctp"]
+        assert manifest["conditional_ports"][0] == {
+            "name": "grpc",
+            "port": 6000,
+            "protocol": "TCP",
+            "when": {"kind": "enabled", "path": "config.grpc.enabled"},
+        }
+        assert [p["port"] for p in manifest["conditional_ports"]] == [6000, 6001, 6002]
+
+    def test_a_manifest_with_no_gated_port_has_no_list_of_them(self):
+        assert "conditional_ports" not in json.loads(generate_container_manifest(_full_contract()))
+
+    @pytest.mark.parametrize(
+        ("default_config", "gated"),
+        [
+            pytest.param(None, [], id="no-default-config"),
+            pytest.param({"grpc": {"enabled": False}, "source": {"kind": "kafka"}}, [], id="all-off"),
+            pytest.param({"grpc": {"enabled": True}}, ["6000:6000"], id="a-path-that-names-nothing-stays-off"),
+            pytest.param(
+                {"grpc": {"enabled": "yes"}, "source": {"kind": "relay"}}, ["6000:6000", "6002:6002/udp"], id="one-of"
+            ),
+            pytest.param(
+                {"grpc": {"enabled": 0}, "source": {"kind": "direct"}}, ["6001:6001", "6002:6002/udp"], id="equals"
+            ),
+            pytest.param({"grpc": [{"enabled": True}], "source": "direct"}, [], id="a-path-through-the-wrong-type"),
+        ],
+    )
+    def test_compose_publishes_a_gated_port_only_when_the_default_config_opens_it(self, default_config, gated):
+        text = generate_compose_fragment(_gated_contract(default_config))
+        service = yaml.safe_load(text)["services"]["dfe-loader"]
+        assert service["ports"] == ["8080:8080", "514:514/udp", "3868:3868/sctp", *gated]
+        assert text.count("uncomment to publish") == 3 - len(gated)
+
+    @pytest.mark.parametrize("value", [True, 1, 1.5, "off", [0], {"a": 1}])
+    def test_a_value_the_chart_reads_as_true_opens_the_port(self, value):
+        assert '- "6000:6000"\n' in generate_compose_fragment(_gated_contract({"grpc": {"enabled": value}}))
+
+    @pytest.mark.parametrize(("value", "wanted"), [(True, "true"), (7, "7"), ("a", "a")])
+    def test_equals_compares_the_value_as_the_chart_writes_it(self, value, wanted):
+        port = PortContract(name="push", port=6001, when=EqualsCondition(path="config.mode", value=wanted))
+        contract = _full_contract().model_copy(update={"extra_ports": [port], "default_config": {"mode": value}})
+        assert '- "6001:6001"\n' in generate_compose_fragment(contract)
+
+    def test_compose_has_no_empty_ports_list_when_every_port_is_off(self):
+        port = PortContract(name="grpc", port=6000, when=EnabledCondition(path="config.grpc.enabled"))
+        text = generate_compose_fragment(_full_contract().model_copy(update={"extra_ports": [port]}))
+        assert "ports" not in yaml.safe_load(text)["services"]["dfe-loader"]
+        assert '# - "6000:6000"  # only when config.grpc.enabled is true' in text
 
 
 # -----------------------------------------------------------------------------
@@ -592,8 +693,6 @@ class TestGeneratedYamlParses:
 
     def test_compose_fragment_is_valid_yaml(self):
         text = generate_compose_fragment(_full_contract())
-        import yaml
-
         data = yaml.safe_load(text)
         assert isinstance(data, dict)
         assert "services" in data
@@ -775,18 +874,15 @@ class TestMinimalContractGenerators:
         assert "command:" not in text
 
     def test_compose_sizes_memory_from_the_memory_profile(self):
-        import yaml
-
-        def memory(contract: DeploymentContract) -> tuple[str, str]:
+        def memory(contract: DeploymentContract) -> str:
             service = next(iter(yaml.safe_load(generate_compose_fragment(contract))["services"].values()))
-            resources = service["deploy"]["resources"]
-            return resources["limits"]["memory"], resources["reservations"]["memory"]
+            return service["deploy"]["resources"]["limits"]["memory"]
 
         contract = self._minimal()
-        assert memory(contract) == ("1G", "256M")
+        assert memory(contract) == "${MA_MEM_LIMIT:-1G}"
         profile = memory_profile_json() | {"min_bytes": 1 << 20, "avg_bytes": 2 << 20, "max_bytes": 100 << 20}
         contract.memory = MemoryProfile.model_validate(profile)
-        assert memory(contract) == ("131072000b", "2097152b")
+        assert memory(contract) == "${MA_MEM_LIMIT:-131072000b}"
 
     def test_compose_names_the_contract_registry(self):
         assert "image: registry.example.com/minimal-app:" in generate_compose_fragment(self._minimal())

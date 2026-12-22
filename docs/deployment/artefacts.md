@@ -41,6 +41,8 @@ The Dockerfile, builder and runtime stages, `.dockerignore` and container manife
 
 A `services:\n  <app_name>:\n ...` snippet suitable for inlining into a local `docker-compose.yml`. It uses the image registry plus a `${<ENV>_VERSION:-latest}` interpolation so a developer pins a version with one env var. `depends_on` becomes `condition: service_healthy` deps. The Compose healthcheck is tighter than the Dockerfile's (10s interval, 5 retries) because compose deps wait on it.
 
+The limits are 2 CPUs and 1G, or the memory profile's limit, and `<ENV>_CPU_LIMIT` and `<ENV>_MEM_LIMIT` override them. `metrics_port` is reachable inside the compose network and is not published to the host.
+
 It has no identity labels.
 
 ## Kubernetes objects
