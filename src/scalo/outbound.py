@@ -10,10 +10,11 @@
 A webhook, a feed or an identity provider URL taken from a request decides where the
 service connects. :func:`confine_outbound_url` takes http and https only, and refuses a
 host that names or resolves to a loopback, link-local (the cloud metadata endpoint among
-them), unspecified, multicast or reserved address. A private RFC 1918 host passes, as
-internal services are legitimate. The check resolves the name, so the address the client
-connects to can still differ when DNS changes between the two. An async caller runs it
-off the event loop.
+them), unspecified, multicast or reserved address, or to an IPv6 metadata address. A host
+holding a percent sign is refused, because some clients decode it before they connect. A
+private RFC 1918 host passes, as internal services are legitimate. The check resolves the
+name, so the address the client connects to can still differ when DNS changes between the
+two. An async caller runs it off the event loop.
 """
 
 import ipaddress
@@ -24,6 +25,9 @@ from urllib.parse import urlsplit
 __all__ = ["BlockedUrlError", "confine_outbound_url", "refuse_blocked_host"]
 
 _BLOCKED_NAMES = frozenset({"localhost", "metadata", "metadata.google.internal"})
+
+# AWS's and Google's IPv6 metadata servers, unique local addresses rather than link-local ones.
+_METADATA_ADDRESSES = frozenset({ipaddress.ip_address("fd00:ec2::254"), ipaddress.ip_address("fd20:ce::254")})
 
 
 class BlockedUrlError(ValueError):
@@ -48,6 +52,7 @@ def _blocked(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
         or address.is_unspecified
         or address.is_multicast
         or address.is_reserved
+        or address in _METADATA_ADDRESSES
     )
 
 
@@ -62,6 +67,8 @@ def refuse_blocked_host(host: str, field: str, *, resolve_port: int | None = Non
         BlockedUrlError: ``host_blocked``.
     """
     name = host.strip("[]").rstrip(".").lower()
+    if "%" in name or "\0" in name:
+        raise BlockedUrlError(f"{field} host holds a percent sign or a null character", "host_blocked")
     if name in _BLOCKED_NAMES:
         raise BlockedUrlError(f"{field} host {name!r} is blocked", "host_blocked")
     try:
@@ -94,7 +101,10 @@ def confine_outbound_url(url: str, field: str, *, allowed_hosts: Collection[str]
     Raises:
         BlockedUrlError: ``bad_url_scheme``, ``bad_url``, ``host_blocked`` or ``host_not_allowed``.
     """
-    parsed = urlsplit(url.strip())
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        raise BlockedUrlError(f"{field} is not a URL", "bad_url") from None
     if parsed.scheme not in ("http", "https"):
         raise BlockedUrlError(f"{field} must be http(s)", "bad_url_scheme")
     host = (parsed.hostname or "").rstrip(".").lower()
