@@ -4,7 +4,11 @@
 
 A deployment contract scalo-rs emitted, copied from `hyperi-io/scalo-rs:tests/fixtures/contract-parity/deployment-contract.json` by the `vendor:` block in `.hyperi-ci.yaml`. scalo-rs pins it from its own serialiser in `tests/integration/contract_parity.rs`, which sets every optional field so none is left out of the file. `tests/unit/deployment/test_contract_parity.py` parses it with scalo-py's models, re-emits it and checks nothing was dropped or changed.
 
-Both files here come from scalo-rs at the `ref` that block pins. Never edit them by hand: move the ref and run `hyperi-ci vendor sync`.
+## compose.json
+
+The Compose fragment each library writes for that contract, with other `extra_ports` in some cases and the health check's `test:` line left out. `tests/unit/deployment/test_contract_parity.py` compares scalo-py's.
+
+The files here come from scalo-rs at the `ref` that block pins. Never edit them by hand: move the ref and run `hyperi-ci vendor sync`.
 
 ## v1-output.txt
 

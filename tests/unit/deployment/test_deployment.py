@@ -594,6 +594,11 @@ class TestPortsByProtocolAndCondition:
         assert "ports" not in yaml.safe_load(text)["services"]["dfe-loader"]
         assert '# - "6000:6000"  # only when config.grpc.enabled is true' in text
 
+        uncommented = text.replace("    # ports:", "    ports:").replace("      # - ", "      - ")
+        service = yaml.safe_load(uncommented)["services"]["dfe-loader"]
+        assert service["ports"] == ["6000:6000"]
+        assert service["expose"] == ["9090"]
+
 
 # -----------------------------------------------------------------------------
 # Cascade readers
