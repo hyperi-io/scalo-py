@@ -13,12 +13,17 @@ TDD approach: Write failing tests first, then implement to make them pass.
 
 import configparser
 import json
+import sys
 import time
 import traceback
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from confluent_kafka import TopicPartition
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from scalo.crypto import CryptoProfile, TlsException
 from scalo.crypto.iana import data_text
@@ -452,14 +457,60 @@ def test_the_tls_section_becomes_librdkafkas_ssl_properties(
     assert "enable.ssl.certificate.verification" not in merged
 
 
-def test_native_trust_puts_the_os_store_before_the_files(clean_settings, ca_files):
-    import ssl
+def _ca_certificate(name: str) -> str:
+    """Return a self-signed CA certificate in PEM."""
+    key = ec.generate_private_key(ec.SECP384R1())
+    subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA384())
+    )
+    return certificate.public_bytes(serialization.Encoding.PEM).decode()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows reads its own store, not SSL_CERT_DIR")
+@pytest.mark.parametrize(
+    ("bundle", "hashed", "trusted"),
+    [
+        ([], ["a", "b"], {"a", "b"}),
+        (["a", "b"], [], {"a", "b"}),
+        (["a"], ["a", "b"], {"a", "b"}),
+        ([], [], set()),
+    ],
+    ids=["directory", "bundle", "both", "no-store"],
+)
+def test_native_trust_puts_the_os_store_before_the_files(
+    clean_settings, monkeypatch, tmp_path, ca_files, bundle, hashed, trusted
+):
+    """The OS store counts whether OpenSSL has it as one file or as a directory it reads by hashed name."""
+    certificates = {name: _ca_certificate(name) for name in ("a", "b", "unhashed")}
+    store = tmp_path / "certs"
+    store.mkdir()
+    for number, name in enumerate(hashed):
+        (store / f"{number:08x}.0").write_text(certificates[name], encoding="utf-8")
+    (store / "unhashed.pem").write_text(certificates["unhashed"], encoding="utf-8")
+    (store / "ffffffff.0").write_text("not a certificate", encoding="utf-8")
+    bundle_file = tmp_path / "bundle.pem"
+    if bundle:
+        bundle_file.write_text("".join(certificates[name] for name in bundle), encoding="utf-8")
+    monkeypatch.setenv("SSL_CERT_FILE", str(bundle_file))
+    monkeypatch.setenv("SSL_CERT_DIR", str(store))
 
     one, two = ca_files
     merged = _merged({"security.protocol": "SSL", "tls": {"ca_paths": [one, two]}})
-    store = ssl.create_default_context().get_ca_certs(binary_form=True)
-    os_pem = "".join(ssl.DER_cert_to_PEM_cert(der) for der in store)
-    assert merged["ssl.ca.pem"] == os_pem + _CA_ONE + "\n" + _CA_TWO + "\n"
+
+    files = _CA_ONE + "\n" + _CA_TWO + "\n"
+    assert merged["ssl.ca.pem"].endswith(files)
+    found = x509.load_pem_x509_certificates(merged["ssl.ca.pem"].removesuffix(files).encode()) if trusted else []
+    assert sorted(c.subject.rfc4514_string() for c in found) == sorted(f"CN={name}" for name in trusted)
     assert "ssl.ca.location" not in merged
 
 
