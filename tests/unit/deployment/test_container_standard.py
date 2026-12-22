@@ -70,7 +70,8 @@ class TestLibgit2SuiteResolution:
             libgit2_runtime_package(codename)
 
     def test_default_codename_is_the_default_image_s_release(self):
-        assert (DEFAULT_BASE_IMAGE, DEFAULT_DISTRO_CODENAME) == ("ubuntu:26.04", "resolute")
+        assert re.fullmatch(r"ubuntu:26\.04@sha256:[0-9a-f]{64}", DEFAULT_BASE_IMAGE)
+        assert DEFAULT_DISTRO_CODENAME == "resolute"
 
     def test_git_feature_emits_the_default_release_s_package(self):
         deps = NativeDepsContract.for_scalo_features(["directory-config-git"], DEFAULT_BASE_IMAGE)

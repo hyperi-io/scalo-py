@@ -71,7 +71,7 @@ A JSON document hyperi-ci reads to plan the build. It holds the subset of the co
   "schema_version": "1",
   "app_name": "...",
   "binary_name": "...",
-  "base_image": "ubuntu:26.04",
+  "base_image": "ubuntu:26.04@sha256:...",
   "image_registry": "registry.example.com/team",
   "image_profile": "production",
   "runtime_packages": { "apt_repos": [...], "apt_packages": [...] },

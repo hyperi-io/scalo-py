@@ -57,7 +57,7 @@ The fields, grouped by what they configure. Each line gives the field, its type 
 The image fields and the registry, base and builder images they resolve:
 
 - `image_registry` -- `str`, required. Container registry base. A blank value is refused at construction.
-- `base_image` -- `str`, default `""` -> `DEFAULT_BASE_IMAGE` (`ubuntu:26.04`). Runtime base for the Dockerfile, read via `effective_base_image()`. It needs no Python.
+- `base_image` -- `str`, default `""` -> `DEFAULT_BASE_IMAGE` (`ubuntu:26.04`, pinned by digest). Runtime base for the Dockerfile, read via `effective_base_image()`. It needs no Python.
 - `builder_image` -- `str`, default `""` -> `DEFAULT_BUILDER_IMAGE`, the same image with uv copied in. Builder stage, read via `effective_builder_image()`. An image named here needs uv and CA certificates in it.
 - `python_version` -- `str`, default `DEFAULT_PYTHON_VERSION` (`scalo.deployment.registry`). The Python the builder stage installs with uv, whatever the images are.
 - `image_profile` -- `ImageProfile`, default `PRODUCTION`. See [`ImageProfile`](contract-models.md#imageprofile).
@@ -80,9 +80,9 @@ Both stages are on one Ubuntu release. The rule is `glibc(runtime) >= glibc(buil
 
 ### Pin a digest for anything you ship
 
-Bare tags are fine while iterating. Anything shipped should pin a digest, because a tag is a moving pointer. `ubuntu:26.04` is rebuilt regularly, so the "same" contract can produce a different image tomorrow. A build you cannot reproduce is a build you cannot bisect.
+Bare tags are fine while iterating. Anything shipped should pin a digest, because a tag is a moving pointer. `ubuntu:26.04` is rebuilt regularly, so an unpinned contract can produce a different image tomorrow. A build you cannot reproduce is a build you cannot bisect.
 
-Both fields take a digest-suffixed reference. The builder here is an image of your own with uv in it:
+The defaults have a digest already, which a newer scalo moves. Both fields take a digest-suffixed reference. The builder here is an image of your own with uv in it:
 
 ```python
 DeploymentContract(

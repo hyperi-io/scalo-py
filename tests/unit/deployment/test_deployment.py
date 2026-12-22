@@ -19,6 +19,7 @@ import pytest
 import yaml
 
 from scalo.deployment import (
+    DEFAULT_BASE_IMAGE,
     DeploymentContract,
     EnabledCondition,
     EqualsCondition,
@@ -155,7 +156,7 @@ class TestPythonRuntimeContract:
     def test_base_image_defaults_to_ubuntu(self):
         c = self._minimal()
         assert c.base_image == ""
-        assert c.effective_base_image() == "ubuntu:26.04"
+        assert c.effective_base_image() == DEFAULT_BASE_IMAGE
 
     def test_explicit_base_image_wins(self):
         c = self._minimal().model_copy(update={"base_image": "python:3.12-bookworm"})
@@ -171,9 +172,9 @@ class TestGenerateDockerfile:
     def test_basic_shape(self):
         df = generate_dockerfile(_full_contract())
         # Python multi-stage: uv builder + venv runtime.
-        assert "FROM ubuntu:26.04 AS builder" in df
+        assert f"FROM {DEFAULT_BASE_IMAGE} AS builder" in df
         assert "uv sync --frozen --no-dev" in df
-        assert "FROM ubuntu:26.04 AS runtime" in df
+        assert f"FROM {DEFAULT_BASE_IMAGE} AS runtime" in df
         assert "COPY --from=builder /app /app" in df
         assert 'ENV PATH="/app/.venv/bin:$PATH"' in df
         # No Rust cargo layout.
@@ -371,7 +372,7 @@ class TestGenerateBuilderStage:
         from scalo.deployment import generate_builder_stage
 
         text = generate_builder_stage(_full_contract())
-        assert "FROM ubuntu:26.04 AS builder" in text
+        assert f"FROM {DEFAULT_BASE_IMAGE} AS builder" in text
         assert "COPY pyproject.toml uv.lock ./" in text
         assert "COPY src/ src/" in text
         assert "uv sync --frozen --no-dev" in text
@@ -398,7 +399,7 @@ class TestGenerateBuilderStage:
 class TestGenerateRuntimeStage:
     def test_has_runtime_stage_marker(self):
         text = generate_runtime_stage(_full_contract())
-        assert "FROM ubuntu:26.04 AS runtime" in text
+        assert f"FROM {DEFAULT_BASE_IMAGE} AS runtime" in text
         assert "COPY --from=builder /app /app" in text
         assert 'ENV PATH="/app/.venv/bin:$PATH"' in text
         assert "ARG OCI_SOURCE=" in text
@@ -421,7 +422,7 @@ class TestGenerateContainerManifest:
         manifest = json.loads(text)
         assert manifest["app_name"] == "dfe-loader"
         assert manifest["binary_name"] == "dfe-loader"
-        assert manifest["base_image"] == "ubuntu:26.04"
+        assert manifest["base_image"] == DEFAULT_BASE_IMAGE
         assert manifest["image_profile"] == "production"
         assert manifest["expose_ports"] == [9090]
         assert manifest["healthcheck"]["path"] == "/livez"
@@ -817,7 +818,7 @@ class TestContractValidation:
         # Defaults applied
         assert c.schema_version == 4
         assert c.base_image == ""
-        assert c.effective_base_image() == "ubuntu:26.04"
+        assert c.effective_base_image() == DEFAULT_BASE_IMAGE
         assert c.image_profile == ImageProfile.PRODUCTION
         assert c.health.liveness_path == "/livez"
         assert c.keda is None
@@ -851,8 +852,8 @@ class TestMinimalContractGenerators:
 
     def test_dockerfile_works_on_minimal(self):
         df = generate_dockerfile(self._minimal())
-        assert "FROM ubuntu:26.04 AS builder" in df
-        assert "FROM ubuntu:26.04 AS runtime" in df
+        assert f"FROM {DEFAULT_BASE_IMAGE} AS builder" in df
+        assert f"FROM {DEFAULT_BASE_IMAGE} AS runtime" in df
         assert "COPY --from=builder /app /app" in df
         assert "EXPOSE 8080" in df
         # No CMD line when entrypoint_args is empty

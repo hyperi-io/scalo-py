@@ -1,10 +1,10 @@
 # --- Builder stage (reference; compose before the runtime stage) ---
-FROM ubuntu:26.04 AS builder
+FROM ${DEFAULT_BASE_IMAGE} AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 # This pin picks the Python patch release and the OpenSSL compiled into it.
-COPY --from=ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 /uv /usr/local/bin/uv
+COPY --from=${DEFAULT_UV_IMAGE} /uv /usr/local/bin/uv
 
 WORKDIR /app
 
