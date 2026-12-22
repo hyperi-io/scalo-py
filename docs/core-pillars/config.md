@@ -91,7 +91,7 @@ A double underscore after the prefix reads the same, so `MYAPP__DATABASE__HOST` 
 
 The module-level `settings` has none of these until a `ServiceApp` or `adopt_config()` replaces its content with a `get_config()` result. The flat Kafka lookup `config_from_env()` reads an empty var by the adopted config's two `env_empty_*` options.
 
-`load_typed(Model, **get_config_kwargs)` reads the same cascade into a pydantic model, as scalo-rs's `load_typed` does. The model's defaults sit beneath the cascade, and a value that doesn't fit the model raises `ValidationError`, so `extra="forbid"` catches a misspelt key. An all-caps key, as an env var writes it, matches the lowercase field.
+`load_typed(Model, **get_config_kwargs)` reads the same cascade into a pydantic model, as scalo-rs's `load_typed` does. The model's defaults sit beneath the cascade, and a value that doesn't fit the model raises `ValidationError`, which names the field and never the value, so `extra="forbid"` catches a misspelt key. An all-caps key, as an env var writes it, matches the lowercase field.
 
 ```python
 from scalo.config import load_typed
