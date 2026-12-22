@@ -22,7 +22,7 @@ That gives you:
 - Version-check probe (`from scalo.version_check import check_on_startup`)
 - `ContractIdentity`, which needs no pydantic
 
-Base runtime dependencies: anyio, asyncer, dulwich, dynaconf, grippo, loguru, mergedeep, python-dotenv, pyyaml, rich, tomli-w, typer. If that is all you need, stop here.
+Base runtime dependencies: anyio, dulwich, dynaconf, grippo, loguru, mergedeep, python-dotenv, pyyaml, rich, tomli-w, typer. If that is all you need, stop here.
 
 ## The extras
 

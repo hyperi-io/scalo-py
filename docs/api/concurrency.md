@@ -1,6 +1,6 @@
 # Concurrency
 
-Four async primitives, in the base package with no extra to install. `run_blocking`, `make_async` and `Bulkhead` are built on AnyIO and asyncer, so they run under asyncio or trio. `gather_with_timeouts` uses `asyncio.timeout` and `asyncio.gather`, so it needs asyncio. scalo's health checks, Kafka async wrappers and the sync-SDK secrets providers (AWS, Azure, file reads) go through `run_blocking`.
+Four async primitives, in the base package with no extra to install. `run_blocking`, `make_async` and `Bulkhead` are built on AnyIO, so they run under asyncio or trio. `gather_with_timeouts` uses `asyncio.timeout` and `asyncio.gather`, so it needs asyncio. scalo's health checks, Kafka async wrappers and the sync-SDK secrets providers (AWS, Azure, file reads) go through `run_blocking`.
 
 ```python
 from scalo.concurrency import (
@@ -90,7 +90,7 @@ class FileProvider:
     get_async = make_async(get_sync)
 ```
 
-`make_async` wraps `asyncer.asyncify` (taking `abandon_on_cancel` and `limiter`), so the async version always offloads to a worker thread. Bound as a class attribute, it needs `# ty: ignore[missing-argument, invalid-argument-type]` under `ty`, which types a `Callable` class attribute as unbound. The bad pattern, `async def foo(): return self.foo_sync()`, blocks the loop without a word. scalo's `tests/unit/test_async_correctness.py` fails on it in scalo's code, and your code needs a separate check.
+`make_async` calls `run_blocking` (taking `abandon_on_cancel` and `limiter`), so the async version always offloads to a worker thread and handles a cancel the same way. Bound as a class attribute, it needs `# ty: ignore[missing-argument, invalid-argument-type]` under `ty`, which types a `Callable` class attribute as unbound. The bad pattern, `async def foo(): return self.foo_sync()`, blocks the loop without a word. scalo's `tests/unit/test_async_correctness.py` fails on it in scalo's code, and your code needs a separate check.
 
 ## `Bulkhead` -- bounded concurrency per dependency
 
@@ -145,7 +145,7 @@ results = await gather_with_timeouts(
 healthy = {k: v for k, v in results.items() if not isinstance(v, Exception)}
 ```
 
-Pass **coroutine factories** as the dict values. A bare coroutine couples its lifetime to the gather call and prevents clean cancellation. Each factory must return an awaitable, so wrap a sync call in `run_blocking`.
+Pass **coroutine factories** as the dict values. A bare coroutine couples its lifetime to the gather call and prevents clean cancellation. Each factory must return an awaitable, so wrap a sync call in `run_blocking`. A task that ends in a `CancelledError` of its own comes back as a `RuntimeError`, and a cancel of the whole call still propagates.
 
 It returns `dict[str, T | Exception]`. Inspect with `isinstance(v, Exception)` to separate success from failure.
 

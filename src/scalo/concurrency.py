@@ -30,7 +30,9 @@ Discipline
 """
 
 import asyncio
+import functools
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from contextlib import suppress
 from typing import Any, ParamSpec, TypeVar, overload
 
 import anyio
@@ -101,8 +103,6 @@ async def run_blocking[T](
         >>> async def read_config(path: Path) -> bytes:
         ...     return await run_blocking(path.read_bytes)
     """
-    import functools
-
     call = functools.partial(fn, *args, **kwargs) if kwargs else functools.partial(fn, *args)
     if abandon_on_cancel or _current_asyncio_task() is None:
         return await anyio.to_thread.run_sync(call, abandon_on_cancel=abandon_on_cancel, limiter=limiter)
@@ -123,13 +123,14 @@ async def _hold_through_cancel[T](call: Callable[[], T], limiter: anyio.Capacity
     would otherwise return while the thread still runs.
     """
     worker = asyncio.ensure_future(anyio.to_thread.run_sync(call, abandon_on_cancel=False, limiter=limiter))
-    cancel: asyncio.CancelledError | None = None
-    while not worker.done():
-        try:
-            await asyncio.wait({worker})
-        except asyncio.CancelledError as exc:
-            cancel = cancel or exc
-    if cancel is not None:
+    try:
+        await asyncio.wait({worker})
+    except asyncio.CancelledError as cancel:
+        # anyio redelivers a cancelled scope's cancel on every loop turn, so the rest of the wait is shielded from it.
+        with anyio.CancelScope(shield=True):
+            while not worker.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.wait({worker})
         if not worker.cancelled():
             worker.exception()
         raise cancel
@@ -149,16 +150,15 @@ def make_async[**P, T](
     offloads to a worker thread, so it's safe to ``await`` from any
     async caller -- no blocking the event loop.
 
-    Built on ``asyncer.asyncify`` (which is itself built on AnyIO) for
-    type-checker visibility into the wrapped callable's signature.
+    Each call goes through :func:`run_blocking`, so a cancel is handled the
+    same way, a native ``Task.cancel()`` included.
 
     Args:
         sync_fn: The sync function to wrap.
         abandon_on_cancel: If True, async cancellation discards the
             wrapped call's outcome. The thread itself keeps running --
-            Python cannot interrupt threads. Default False matches
-            AnyIO's shield-by-default: the caller waits for the thread
-            to finish even if cancelled.
+            Python cannot interrupt threads. With the default False the
+            caller waits for the thread to finish, then gets the cancel.
         limiter: Optional ``anyio.CapacityLimiter`` for per-function
             concurrency bounds.
 
@@ -170,10 +170,14 @@ def make_async[**P, T](
         ...     def get_sync(self, path: str) -> bytes: ...
         ...     get_async = make_async(get_sync)
     """
-    from asyncer import asyncify
 
-    # asyncer types the wrapper as Awaitable, but it is an `async def`, so each call returns a coroutine.
-    return asyncify(sync_fn, abandon_on_cancel=abandon_on_cancel, limiter=limiter)  # ty: ignore[invalid-explicit-return]
+    @functools.wraps(sync_fn)
+    async def offload(*args: P.args, **kwargs: P.kwargs) -> T:
+        # Bound first, so a wrapped function's own `limiter` or `abandon_on_cancel` argument reaches it.
+        call = functools.partial(sync_fn, *args, **kwargs)
+        return await run_blocking(call, abandon_on_cancel=abandon_on_cancel, limiter=limiter)
+
+    return offload
 
 
 class Bulkhead:
@@ -234,7 +238,8 @@ async def gather_with_timeouts[T](
 
     Returns:
         Dict mapping the original task names to either the task's
-        result or the exception it raised.
+        result or the exception it raised. A task that ends in a cancel of its
+        own, not one of this call, is reported as a ``RuntimeError``.
 
     Example:
         >>> results = await gather_with_timeouts(
@@ -251,6 +256,13 @@ async def gather_with_timeouts[T](
         try:
             async with asyncio.timeout(per_task_timeout):
                 return (name, await fn())
+        except asyncio.CancelledError as e:
+            task = asyncio.current_task()
+            if task is None or task.cancelling():
+                raise
+            failure = RuntimeError(f"task {name!r} was cancelled")
+            failure.__cause__ = e
+            return (name, failure)
         except Exception as e:
             return (name, e)
 
