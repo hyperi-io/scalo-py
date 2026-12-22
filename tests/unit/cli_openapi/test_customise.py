@@ -119,8 +119,13 @@ class TestBranch:
         assert _names(app, "sources") == set()
         assert _names(app, "session") == {"whoami"}
 
-    def test_root_value_options_are_skipped(self, cli):
-        app = cli.app(["-o", "json", "--query", "items", "sources", "rules", "list"])
+    @pytest.mark.parametrize(
+        "options",
+        [["-o", "json", "--query", "items"], ["-vo", "json"], ["-dvo", "json"], ["-vojson"], ["-ojson", "-v"]],
+        ids=["separate", "clustered", "two-flags", "attached", "attached-short"],
+    )
+    def test_root_value_options_are_skipped(self, cli, options):
+        app = cli.app([*options, "sources", "rules", "list"])
 
         assert _names(app, "sources", "rules") == {"list"}
 

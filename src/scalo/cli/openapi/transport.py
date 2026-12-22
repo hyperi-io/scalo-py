@@ -191,7 +191,8 @@ class ScaloHttpTransport:
         verb = method.upper()
         attempts = self._retries if verb in _IDEMPOTENT else 1
         httpx = self._httpx
-        with self._client_class(timeout=timeout, retries=attempts, **self._client_kwargs) as client:
+        # HttpClient counts the retries after the first attempt, and resends a PUT or DELETE if it has any.
+        with self._client_class(timeout=timeout, retries=max(attempts - 1, 0), **self._client_kwargs) as client:
             send = getattr(client, verb.lower())
             try:
                 reply = send(url, headers={**headers, **credentials}, content=content)

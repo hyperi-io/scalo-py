@@ -108,11 +108,22 @@ class TestScaloHttp:
         assert reply.status == 200
         assert len(server.seen) == 2
 
-    def test_a_post_is_sent_once(self, http_server):
+    @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+    def test_a_write_is_sent_once(self, http_server, method):
         server = http_server()
-        server.route("POST", "/flaky", (503, {}, b""), (200, {}, b"{}"))
+        server.route(method, "/flaky", (503, {}, b""), (200, {}, b"{}"))
 
-        reply = _send(ScaloHttpTransport(retries=3), "POST", f"{server.url}/flaky", content=b"{}")
+        reply = _send(ScaloHttpTransport(retries=3), method, f"{server.url}/flaky")
 
         assert reply.status == 503
         assert len(server.seen) == 1
+
+    @pytest.mark.parametrize("attempts", [1, 2])
+    def test_retries_counts_the_attempts_a_read_gets(self, http_server, attempts):
+        server = http_server()
+        server.route("GET", "/down", (503, {}, b""))
+
+        reply = _send(ScaloHttpTransport(retries=attempts), "GET", f"{server.url}/down")
+
+        assert reply.status == 503
+        assert len(server.seen) == attempts

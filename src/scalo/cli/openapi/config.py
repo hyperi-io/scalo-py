@@ -178,7 +178,7 @@ class Store:
         self._ensure_home()
         path = self._profile_file(name)
         if not path.exists():
-            parser = configparser.ConfigParser()
+            parser = configparser.ConfigParser(interpolation=None)
             parser["core"] = {}
             with path.open("w", encoding="utf-8", newline="\n") as handle:
                 parser.write(handle)
@@ -192,7 +192,8 @@ class Store:
             self.set_active_profile(DEFAULT_PROFILE)
 
     def _read_profile(self, name: str) -> configparser.ConfigParser:
-        parser = configparser.ConfigParser()
+        # A URL holds `%`, which interpolation would read as a reference.
+        parser = configparser.ConfigParser(interpolation=None)
         path = self._profile_file(name)
         if path.exists():
             try:

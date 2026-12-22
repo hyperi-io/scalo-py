@@ -13,8 +13,9 @@ import sys
 
 import pytest
 import yaml
+from typer.testing import CliRunner
 
-from scalo.cli.openapi import Credential
+from scalo.cli.openapi import Credential, SpecCli
 from scalo.cli.openapi import app as app_module
 from scalo.cli.openapi.errors import ExitCode
 
@@ -375,6 +376,37 @@ class TestWrites:
 
         assert result.exit_code == ExitCode.CONFLICT
         assert "etag_mismatch" in result.stderr
+
+
+class TestGuards:
+    @pytest.mark.parametrize("value", [".", ".."])
+    def test_a_dot_segment_is_never_a_path_value(self, run, transport, value):
+        result = run(*URL, "--yes", "sources", "delete", "--source", value, "--if-match", "*")
+
+        assert result.exit_code == ExitCode.USAGE
+        assert "cannot be" in result.stderr
+        assert transport.sent == []
+
+    def test_dry_run_from_an_input_document_needs_a_declared_parameter(self, spec, transport, store):
+        delete = spec["paths"]["/api/v1/sources/{source}"]["delete"]
+        delete["parameters"] = [p for p in delete["parameters"] if p["name"] != "dry_run"]
+        cli = SpecCli(spec, name="svc", transport=transport, store=store)
+        args = [*URL, "sources", "delete", "--source", "src-01", "--if-match", "*"]
+        args += ["--cli-input-json", '{"query": {"dry_run": true}}']
+
+        result = CliRunner().invoke(cli.app(args), args, prog_name="svc")
+
+        assert result.exit_code == ExitCode.USAGE, result.output
+        assert transport.sent == []
+
+    def test_quiet_escapes_the_servers_control_characters(self, run):
+        name = "\x1b[2Jx\nsecond"
+        body = json.dumps({"name": name})
+        assert run(*URL, "sources", "apply", "--source", "esc", "--body", body, "--if-none-match", "*").exit_code == 0
+
+        result = run(*URL, "--quiet", "--query", "name", "sources", "get", "--source", "esc")
+
+        assert result.stdout == "\\u001b[2Jx\\nsecond\n"
 
 
 class TestErrors:
