@@ -18,7 +18,6 @@ Supports loading configuration from common file formats:
 - .ini - INI format with [kafka] section
 """
 
-import configparser
 import json
 import os
 import ssl
@@ -28,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from scalo._ini import read_ini
 from scalo.crypto import CryptoProfile, ExceptionAxis, TlsException, TlsExceptionError, exception_from_config
 from scalo.crypto.exception import widen
 from scalo.crypto.profile import check_cascade
@@ -908,8 +908,7 @@ def _parse_yaml(content: str) -> dict[str, Any]:
 
 def _parse_ini(content: str, section: str) -> dict[str, Any]:
     """Parse INI configuration from specified section."""
-    parser = configparser.ConfigParser()
-    parser.read_string(content)
+    parser = read_ini(content)
 
     if section not in parser:
         raise ValueError(f"Section [{section}] not found in INI file")

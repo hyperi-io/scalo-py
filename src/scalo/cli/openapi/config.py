@@ -34,6 +34,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from scalo._ini import read_ini
+
 from .errors import CliConfigError
 
 DEFAULT_PROFILE = "default"
@@ -192,14 +194,12 @@ class Store:
             self.set_active_profile(DEFAULT_PROFILE)
 
     def _read_profile(self, name: str) -> configparser.ConfigParser:
-        # A URL holds `%`, which interpolation would read as a reference.
-        parser = configparser.ConfigParser(interpolation=None)
         path = self._profile_file(name)
-        if path.exists():
-            try:
-                parser.read(path, encoding="utf-8")
-            except configparser.Error as exc:
-                raise CliConfigError(f"profile {name!r} is not a readable INI file: {exc}") from exc
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        try:
+            parser = read_ini(text)
+        except configparser.Error as exc:
+            raise CliConfigError(f"profile {name!r} is not a readable INI file: {exc}") from exc
         if not parser.has_section("core"):
             parser.add_section("core")
         return parser

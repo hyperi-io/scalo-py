@@ -10,7 +10,9 @@ A `load_typed` error names each field and what is wrong with it. It printed the 
 
 A YAML error gives the line, the column and the repeated key. It printed both values of a repeated key, and an unquoted value starting with `!` or `*`.
 
-**Consumer adjustment** -- check old startup logs for a config error, and rotate any password one printed. Code that reads `input` or `ctx` from a `load_typed` error reads the config file instead.
+`config_from_file` reads a `%` in a Kafka `.ini` file as written, where a password holding one failed to load. An `.ini` error gives the line number, where it printed the line.
+
+**Consumer adjustment** -- check old startup logs for a config error, and rotate any password one printed. Code that reads `input` or `ctx` from a `load_typed` error reads the config file instead. Write `%` for a `%%` in a Kafka `.ini` file.
 
 ## 2.32.51 -- `.env` files, registry text, cluster DDL and CLI messages (BEHAVIOUR CHANGE)
 
