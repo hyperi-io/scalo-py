@@ -38,6 +38,7 @@ The variant and its parameters always survive:
 ``ReplacingMergeTree(ver)`` becomes ``ReplicatedReplacingMergeTree(ver)``.
 """
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -131,6 +132,18 @@ def _engine_clause(spec: EngineSpec, topology: Topology) -> str:
     return f"Replicated{spec.variant}"
 
 
+# What ClickHouse reads as a name without backticks.
+_BARE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _identifier(name: str) -> str:
+    """Return ``name`` as ClickHouse takes it in DDL, backticked unless it reads bare."""
+    if _BARE_IDENTIFIER.fullmatch(name):
+        return name
+    escaped = name.replace("\\", "\\\\").replace("`", "\\`")
+    return f"`{escaped}`"
+
+
 def cluster_name(client: Any) -> str | None:
     """Return the cluster DDL fans out over: the ``cluster`` macro, else the first multi-host cluster.
 
@@ -191,7 +204,7 @@ class EngineResolver:
         on_cluster = ""
         if topology is Topology.REPLICATED_ON_CLUSTER:
             cluster = self._cluster_name(database)
-            on_cluster = f" ON CLUSTER {cluster}" if cluster else ""
+            on_cluster = f" ON CLUSTER {_identifier(cluster)}" if cluster else ""
         clause = _engine_clause(spec, topology)
         logger.debug(
             f"engine resolved: db={database} variant={spec.variant} "

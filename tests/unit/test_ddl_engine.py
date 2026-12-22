@@ -265,3 +265,20 @@ def test_topology_reports_the_coarse_form():
     assert single.topology == "single"
     assert clustered.topology == "replicated"
     assert Topology.REPLICATED_ON_CLUSTER.value == "replicated_on_cluster"
+
+
+@pytest.mark.parametrize(
+    ("cluster", "written"),
+    [
+        ("analytics_1", "analytics_1"),
+        ("prod-cluster", "`prod-cluster`"),
+        ("1st", "`1st`"),
+        ("we`ird\\name", "`we\\`ird\\\\name`"),
+    ],
+)
+def test_a_cluster_name_clickhouse_cannot_read_bare_is_quoted(cluster, written):
+    client = _FakeClient(db_engine="Atomic", macros=("shard", "replica"), clusters=[(cluster, 1, 1), (cluster, 1, 2)])
+
+    resolved = EngineResolver(client=client).resolve(EngineSpec("MergeTree"), "db")
+
+    assert resolved.on_cluster == f" ON CLUSTER {written}"
