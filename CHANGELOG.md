@@ -3,6 +3,16 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.52](https://github.com/hyperi-io/scalo-py/compare/v2.32.51...v2.32.52) (2026-12-22)
+
+### Bug Fixes
+
+* **deployment:** comment out the ports key above conditional ports ([04e76d3](https://github.com/hyperi-io/scalo-py/commit/04e76d3e383537695998e147b793b45a73c323e3))
+* **deps:** pin the shared fixtures to scalo-rs 2.14.85 ([2b38ee8](https://github.com/hyperi-io/scalo-py/commit/2b38ee88877419412c806ff8ab0165faef887f38))
+* **logger:** keep a message field and cut the longest string first ([64291c8](https://github.com/hyperi-io/scalo-py/commit/64291c82f65428299c0151b3c82aa2a3385dd9c6))
+* **secrets:** key the disk cache by principal ([5f7f3e9](https://github.com/hyperi-io/scalo-py/commit/5f7f3e942300778908232a4b210ba1ecdf9bcbb6))
+* **secrets:** trim the OpenBao namespace ([0e1232a](https://github.com/hyperi-io/scalo-py/commit/0e1232ad1a588d1297e6dbbaaa4cebc1834b9329))
+
 ## [2.32.51](https://github.com/hyperi-io/scalo-py/compare/v2.32.50...v2.32.51) (2026-12-22)
 
 ### Bug Fixes
