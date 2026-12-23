@@ -14,9 +14,13 @@ test that calls it clears the first two and puts the third back afterwards.
 """
 
 import io
+import json
 import logging
 from collections.abc import Generator
 from contextlib import contextmanager
+from pathlib import Path
+
+from scalo.config import adopt_config, get_config
 
 # Environment variables that change what setup() writes.
 LOGGER_ENV_VARS = (
@@ -67,3 +71,10 @@ def preserved_stdlib_logging() -> Generator[None]:
         for name, (handlers, propagate) in saved.items():
             logging.getLogger(name).handlers[:] = handlers
             logging.getLogger(name).propagate = propagate
+
+
+def adopt_logger_config(folder: Path, **section: object) -> None:
+    """Load a ``settings.yaml`` in ``folder`` that holds ``section`` under ``logger``, and make it the process's config."""
+    settings = folder / "settings.yaml"
+    settings.write_text(json.dumps({"logger": section}), encoding="utf-8")
+    adopt_config(get_config(additional_files=[str(settings)], merge_existing=False, load_dotenv=False))

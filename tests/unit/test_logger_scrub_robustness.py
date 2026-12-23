@@ -28,14 +28,13 @@ from loguru import logger
 from scalo.config import config as config_module
 from scalo.logger.filters import SensitiveDataFilter, credential_scrubber
 from scalo.logger.logger import (
-    _FIELD_SCRUB_BUDGET,
-    _MAX_FIELD_DEPTH,
     _add_emoji_to_record,
     _get_log_format,
     _unrecognised_format,
     flush,
     setup,
 )
+from scalo.logger.record_cap import MAX_FIELD_DEPTH, MAX_FIELD_STRINGS
 from scalo.logger.scrub import NoOpScrubber, ScrubConfig, build_scrubber
 from scalo.logger.scrub.chain import LayeredScrubber
 
@@ -158,13 +157,13 @@ def test_a_field_nested_past_the_depth_limit_is_logged(monkeypatch, log_format):
 def test_the_depth_limit_keeps_the_levels_above_it(monkeypatch):
     stream = _setup(monkeypatch)
     node: list = ["leaf"]
-    for _ in range(_MAX_FIELD_DEPTH + 5):
+    for _ in range(MAX_FIELD_DEPTH + 5):
         node = [node]
 
     logger.warning("deep", tree=node)
 
     tree = _only_json(stream)["fields"]["tree"]
-    for _ in range(_MAX_FIELD_DEPTH):
+    for _ in range(MAX_FIELD_DEPTH):
         assert isinstance(tree, list)
         (tree,) = tree
     assert tree == "<depth limit>"
@@ -392,7 +391,7 @@ def test_a_large_field_scrubs_at_most_the_budget_and_says_what_it_elided(monkeyp
 
     fields = _only_json(stream)["fields"]
     # The budget's strings, then the message, both keys, the top-level value and the elided marker.
-    assert scrubber.calls <= _FIELD_SCRUB_BUDGET + 5
+    assert scrubber.calls <= MAX_FIELD_STRINGS + 5
     # A list the budget cuts partway goes out whole as its marker, so no value leaves without the keys beside it.
     assert fields["data"] == ["<elided: 10000 more items>"]
     assert fields["sigma_id"] == "abc123"

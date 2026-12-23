@@ -46,16 +46,16 @@ A signature is the level, the call site, the logger name, the message and every 
 
 `RateLimitFilter` in `scalo.logger.filters` is a fixed window for one call site, which code puts in front of one event itself. It holds back a repeat inside `period_sec` and ends the next line out with `(suppressed N similar)`.
 
-A record passes the throttle once, whatever number of sinks it reaches, then the scrubber, then the emoji conversion and the formatter. A dropped record never reaches the scrubber.
+A record passes the throttle once, whatever number of sinks it reaches. It is then cut to `max_line_bytes` and scrubbed. Its emoji are converted last, before the formatter. A dropped record never reaches the scrubber.
 
 ```mermaid
 flowchart LR
     accTitle: L4 Detail -- Log record path
-    accDescr: A logger call goes to the throttle. A record with no token is dropped. An allowed record is scrubbed by layers L1, L2 and L3, gets its emoji conversion and format, and is written by the sink.
+    accDescr: A logger call goes to the throttle. A record with no token is dropped. An allowed record is cut to max_line_bytes, scrubbed by layers L1, L2 and L3, gets its emoji conversion and format, and is written by the sink.
 
     logcall(["logger.info()"])
     rate{"Throttle has<br/>a token?"}
-    scrub["Scrub L1, L2, L3"]
+    scrub["Cut if long,<br/>scrub L1, L2, L3"]
     drop["Dropped"]
     emoji["Emoji and<br/>format"]
     sink(["Sink"])
@@ -86,9 +86,9 @@ The keys sit under `logger.` (`logging.` is a deprecated alias). A console log c
 | `buffer.max_bytes` | `65536` | Bytes in one write |
 | `queue_max_lines` | `16384` | Lines the queue holds |
 | `queue_max_bytes` | `8388608` | Bytes the queue holds (8 MiB) |
-| `max_line_bytes` | `16000` | Longest line |
+| `max_line_bytes` | `16000` | Text kept of one record, and where a console line is cut |
 
-With `buffer.enabled` false, the queue and drop rules stay. containerd and Docker split a line longer than `max_line_bytes`, so a text line is cut there. A JSON line has the longest strings in `fields` cut first, the message and traceback among them, and gets `fields.truncated: true`. No string is cut below 64 bytes, so a line of many short fields can stay over the limit.
+With `buffer.enabled` false, the queue and drop rules stay. containerd and Docker split a line longer than `max_line_bytes`, so a text line is cut there, its message first and then its end. A JSON line has the longest strings in `fields` cut first, the message and traceback among them, and gets `fields.truncated: true`. No string is cut below 64 bytes here. A JSON line can stay over the limit when its level has scrubbing off, or when masks make many short fields longer.
 
 - A line that would pass either queue bound is dropped, but an empty queue takes a WARN or above line of any size. DEBUG and INFO drop first, once 20% or less of either bound would be left after the line, so WARN and above still fit. WARN and above wait up to 10 ms for room on a full queue.
 - A line from the `security` target or bound with an `audit` field (`logger.bind(audit=True)`), whatever its value, is never dropped by the queue. The throttle can still drop it, so leave `LOG_THROTTLE_ENABLED` unset (it is off by default) or pass `ThrottleConfig(enabled=False)` where audit lines must all arrive.
@@ -97,3 +97,28 @@ With `buffer.enabled` false, the queue and drop rules stay. containerd and Docke
 - `logger.remove()`, interpreter exit and a forked multiprocessing child's exit drain the queue, giving a stalled stderr 2 s. `logger.complete()` does not wait for it: call `scalo.logger.flush()` before any exit that skips those, such as `os._exit`.
 
 `LOG_ENQUEUE=0` writes each console line in the calling thread instead, which audit logs and pytest fixtures asserting on captured output need. The file sink and the GitHub Actions sink keep loguru's own `enqueue`, and `scalo.logger.flush()` waits for them too.
+
+## Long records
+
+A record that would pass `max_line_bytes` as a JSON line, escapes and punctuation included, is cut before it is scrubbed. This bounds the scrub's work per log line at every sink. The record gets `truncated: true`, and so does a cut OpenTelemetry span or its exception event. `logger.info("upload failed", body="lorem ipsum " * 5000, status=413)` logs these fields, the `...` standing for more of the same:
+
+```json
+{"message": "upload failed", "body": "lorem ipsum ... lorem ipsum lorem", "status": 413, "truncated": true}
+```
+
+- The longest string is cut first, then the next longest. A cut string ends at a white space, before any secret the cut went through. One with no white space reads `<elided>`. So does a string to cut that holds a JSON object or array.
+- Long span names are cut to share a quarter of the line. Each has room for at least 128 bytes.
+- At most 16 strings of a record are cut. Any other that is too long reads `<elided>`.
+- A list or dict past the scrubber's 64 keys and strings counts as the placeholder it becomes, which doesn't set `truncated`.
+- A custom rule can miss a secret at the cut if it needs more than 4,096 characters after it to match.
+- A traceback keeps its error and the frames nearest it. `<elided>` stands for the rest. Several long errors, such as an exception group's, share the room. In text format a nested field full of quotes can still push the traceback out.
+- If that isn't enough, fields read `<elided>`, the largest first. One with a name over 128 bytes is left out instead. Fields are then left out, the innermost span's first and the record's own last. The message is never left out, but it can be cut or read `<elided>`.
+- A log file or GitHub Actions line can be longer by its time, level and call site.
+
+Some values go with the key that says what they are:
+
+- When a key ending in `name`, `key`, `field`, `header`, `type` or `label` is cut or left out, a `value` beside it reads `<elided>`. A lost `cs1Label` hides `cs1` too.
+- When the first item of a two-item list is cut, the second reads `<elided>`.
+- When a `type`, or a key like it such as `kind`, `scheme` or `object`, is cut or left out, a field beside it with 6 or more digits reads `<elided>`, because it may be a card number.
+
+A level whose scrubbing is off is not cut here. `SensitiveDataFilter` has no limit.

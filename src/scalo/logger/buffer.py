@@ -41,8 +41,10 @@ and the stdlib ``MemoryHandler`` has no writer thread, so this is written here.
 """
 
 import _thread
+import bisect
 import contextlib
 import io
+import json
 import multiprocessing.util
 import os
 import re
@@ -54,7 +56,10 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from json.encoder import encode_basestring
 from typing import Any
+
+from grippo.text import escape_line_breaks
 
 from scalo._bools import FALSE_WORDS, TRUE_WORDS
 from scalo._ignored import warn_ignored
@@ -140,12 +145,41 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 
 def escape_surrogates(text: str, prefix: str = "\\u") -> str:
     r"""Return ``text`` with each surrogate, which UTF-8 can't write, spelt out as its ``\udXXX`` escape."""
+    if text.isascii():
+        return text
     return _SURROGATE.sub(lambda found: f"{prefix}{ord(found[0]):04x}", text)
 
 
 def utf8_length(text: str) -> int:
     """Return the bytes ``text`` takes on the stream."""
     return len(text.encode("utf-8", "surrogateescape"))
+
+
+def json_text(value: Any) -> str:
+    """Return ``value`` as the JSON line writes it."""
+    text = json.dumps(value, default=str, ensure_ascii=False, separators=(",", ":"))
+    # A doubled backslash: some JSON readers reject a lone \udXXX escape.
+    text = escape_surrogates(text, "\\\\u")
+    # JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
+    return escape_line_breaks(text)
+
+
+def written_length(text: str) -> int:
+    """Return the bytes ``text`` takes inside its quotes in a JSON line."""
+    # json.dumps with options builds an encoder on every call.
+    quoted = encode_basestring(text)
+    if quoted.isascii():
+        return len(quoted) - 2
+    return utf8_length(escape_line_breaks(escape_surrogates(quoted, "\\\\u"))) - 2
+
+
+def cut_written(text: str, room: int) -> str:
+    """Return the longest start of ``text`` that takes at most ``room`` bytes in a JSON line."""
+    # Every character takes a byte or more, so the cut is within the first `room` of them.
+    text = text[:room]
+    if written_length(text) <= room:
+        return text
+    return text[: bisect.bisect_right(range(len(text)), room, key=lambda end: written_length(text[:end])) - 1]
 
 
 def cut_line(line: str, limit: int) -> str:
@@ -213,7 +247,8 @@ class LogWriter:
             self._stream.write(line)
             self._stream.flush()
             return
-        kept = record["name"] == "security" or "audit" in record["extra"]
+        extra = record["extra"]
+        kept = record["name"] == "security" or "audit" in extra or getattr(extra, "audit", False)
         level_no = record["level"].no
         with self._condition:
             admitted = kept or self._admits(level_no, size)
