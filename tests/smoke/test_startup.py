@@ -10,6 +10,7 @@
 These run on every push. If any of these fail, something fundamental is broken.
 """
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -163,7 +164,7 @@ class TestImportWithoutMetricsExtra:
     `import scalo` crashes here.
     """
 
-    def _run_with_blocked(self, *blocked: str) -> subprocess.CompletedProcess[str]:
+    def _run_with_blocked(self, *blocked: str, backend: str | None = None) -> subprocess.CompletedProcess[str]:
         code = textwrap.dedent(
             f"""
             import sys
@@ -197,6 +198,8 @@ class TestImportWithoutMetricsExtra:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            env={k: v for k, v in os.environ.items() if k != "METRICS_BACKEND"}
+            | ({"METRICS_BACKEND": backend} if backend else {}),
         )
 
     def test_import_scalo_without_psutil(self):
@@ -204,3 +207,12 @@ class TestImportWithoutMetricsExtra:
         result = self._run_with_blocked("psutil", "prometheus_client")
         assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
         assert "OK" in result.stdout
+
+    @pytest.mark.parametrize(("backend", "errors"), [(None, 0), ("opentelemetry", 1)], ids=["default", "chosen"])
+    def test_only_a_chosen_backend_that_is_missing_logs_an_error(self, backend, errors):
+        result = self._run_with_blocked("psutil", "prometheus_client", "opentelemetry", backend=backend)
+        logged = result.stdout + result.stderr
+        assert result.returncode == 0, logged
+        assert logged.count("OpenTelemetry backend not available") == errors, logged
+        assert logged.count("Metrics are off") == 1, logged
+        assert "Metrics initialized" not in logged
