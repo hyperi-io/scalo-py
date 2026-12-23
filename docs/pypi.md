@@ -1,6 +1,6 @@
 # scalo
 
-Python DevOps in a crate
+Python DevOps in a package
 
 scalo pre-integrates what an enterprise app or service at scale needs into a single package: auto-configuration, best-practice logging, telemetry, CNSA 2.0 post-quantum TLS as standard and generated deployment artefacts, all integrated and opinionated. Focus on what your app needs to do, then attach scalo for the enterprise requirements you'll be asked to meet. It still falls back to local for simple use cases and testing.
 
@@ -22,8 +22,11 @@ Config, logging, TLS and the service CLI are in the core package, and the rest a
 A service is one subclass:
 
 ```console
+# needs Python 3.15 or later
 uv add scalo
 ```
+
+On an older Python, pip and uv can install an old scalo release with no warning.
 
 ```python
 from scalo.cli import ServiceApp, VersionInfo
@@ -43,7 +46,7 @@ if __name__ == "__main__":
     Greeter().cli()
 ```
 
-`GREETER_TARGET=team python greeter.py run` logs `hello` with `target=team`, and `python greeter.py config-check` validates the config without starting anything.
+`GREETER_TARGET=team uv run python greeter.py run` logs `hello` with `target=team`, and `uv run python greeter.py config-check` validates the config without starting anything.
 
 Each extra adds one capability:
 
@@ -65,4 +68,4 @@ The `api` conventions are operation ids, ETag and If-Match, problem+json errors 
 
 Pick the secrets backend you use rather than `secrets`, since the AWS, GCP and Azure backends each bring a cloud SDK.
 
-Docs and source are at <https://github.com/hyperi-io/scalo-py>. Needs the Python version that `requires-python` sets in `pyproject.toml`. Licensed Apache-2.0: <https://github.com/hyperi-io/scalo-py/blob/main/LICENSE>.
+Docs and source are at <https://github.com/hyperi-io/scalo-py>. Licensed Apache-2.0: <https://github.com/hyperi-io/scalo-py/blob/main/LICENSE>.
