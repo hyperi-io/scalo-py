@@ -189,7 +189,7 @@ Limits, all from ClickHouse:
 
 - A path declared with a type in the column (`JSON(port UInt16)`) has no typed sub-columns. List only columns whose filtered paths are dynamic.
 - JSON `null` is stored as an absent path, so `== null` and `has()` cannot tell the two apart.
-- A string ClickHouse infers as a date or time is not a String. Insert with `input_format_try_infer_dates=0` and `input_format_try_infer_datetimes=0` to keep it one.
+- A pushed-down filter matches CEL on date strings only if the writer inserted them with `input_format_try_infer_dates=0` and `input_format_try_infer_datetimes=0`. Without both, ClickHouse stores a date string as a date, drops its UTC offset, and a filter on the text misses it. Which forms it takes depends on `date_time_input_format`, which clickhouse-connect sets to `best_effort`.
 
 A table that keeps its known fields as columns and the rest in one JSON column takes `columns` and `json_fallback`. A name whose root is not in `columns` reads as a path under the fallback column, typed as above, so a rule written against the record's field names runs on either layout:
 

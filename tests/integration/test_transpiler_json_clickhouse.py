@@ -33,7 +33,12 @@ ROWS: dict[int, dict] = {
     7: {"a": 18446744073709551615},
     8: {"a": -3, "n": {"m": "one"}},
     9: {"u": "\u00e9t\u00e9"},
+    10: {"d": "2026-01-02T03:04:05.5+10:00"},
+    11: {"d": "2026-01-02"},
 }
+
+# Without these a date string is stored as a date and loses its UTC offset.
+DATES_AS_TEXT = {"input_format_try_infer_dates": 0, "input_format_try_infer_datetimes": 0}
 
 EXPRESSIONS = [
     "doc.a == 42",
@@ -79,6 +84,8 @@ EXPRESSIONS = [
     "doc.a % 2 == 0",
     "doc.a / 2 > 1",
     "doc.a * 1.5 > 6.0",
+    'doc.d == "2026-01-02T03:04:05.5+10:00"',
+    'doc.d.startsWith("2026-01-02")',
     "doc.n.m == 1",
     'doc.n.m == "one"',
     'doc.a > 10 || doc.a == "forty"',
@@ -113,7 +120,7 @@ def events(client, shared_clickhouse):
     table = f"`{database}`.events"
     client.command(f"CREATE TABLE {table} (n UInt8, doc JSON) ENGINE = MergeTree ORDER BY n")
     values = ", ".join(f"({n}, {_sql_string(json.dumps(row))})" for n, row in ROWS.items())
-    client.command(f"INSERT INTO {table} VALUES {values}")
+    client.command(f"INSERT INTO {table} VALUES {values}", settings=DATES_AS_TEXT)
     yield table
     shared_clickhouse.drop_database(database)
 
