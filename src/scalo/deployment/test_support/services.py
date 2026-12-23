@@ -38,10 +38,9 @@ CLICKHOUSE_USER = "default"
 CLICKHOUSE_CLUSTER = "default"
 
 # The JVM image: apache/kafka-native before 4.4.0 segfaults in getpwuid on about 2% of starts.
-# DFE deploys 4.2.0 (Strimzi 0.51's ceiling). scalo tests the newer broker its other consumers run.
 # renovate: datasource=docker depName=apache/kafka
-KAFKA_TAG = "4.3.1"
-KAFKA_DIGEST = "sha256:77e3df9054047a88b520d0cc46e16696d3b22022e1d580aeccd2632df6532837"
+KAFKA_TAG = "4.3.2"
+KAFKA_DIGEST = "sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7"
 KAFKA_IMAGE = f"apache/kafka:{KAFKA_TAG}@{KAFKA_DIGEST}"
 KAFKA_PORT = 9092
 
