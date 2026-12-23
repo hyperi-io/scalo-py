@@ -32,7 +32,9 @@ latency = m.histogram(
 latency.labels(method="GET").observe(0.123)
 ```
 
-Stick to Prometheus conventions. The OTel backend renames metrics in its `PROMETHEUS_TO_OTEL` table (such as `http_requests_total` to `http.server.request.count`), converts any label in `LABEL_MAP` to OTel semantic conventions, and leaves other names as written. `auto_convert_names: false` turns that off.
+Stick to Prometheus conventions. The OTel backend renames metrics in its `PROMETHEUS_TO_OTEL` table (such as `http_requests_total` to `http.server.request.count`), converts any label in `LABEL_MAP` to OTel semantic conventions, and leaves other names as written. `auto_convert_names: false` turns that off. `/metrics` serves the renamed series in Prometheus spelling, so `http_requests_total` scrapes as `http_server_request_count_total` and its `method` label as `http_method`.
+
+The metric objects take prometheus_client's calls on both backends: positional `labels()`, `time()`, `count_exceptions()`, `track_inprogress()`, `set_to_current_time()`, `set_function()`, `remove()`, `remove_by_labels()` and `clear()`. OpenTelemetry can't drop a counter or histogram series, so the last three log one warning on those and the series stays. On a gauge they work, and a label set you stop setting is reported until you remove it.
 
 | Type | Convention |
 | --- | --- |
@@ -253,7 +255,7 @@ In OTLP-only mode (`prometheus_scrape: false`, no Prometheus reader),
 the endpoint returns an informational message -- scraping is
 unnecessary because metrics push to the collector.
 
-`HttpServerMetricsMiddleware` records one histogram, `http_server_request_duration_seconds` (`http.server.request.duration` over OTLP), labelled `method`, `endpoint` (the route template) and `status_code`. It skips `/healthz`, `/livez`, `/metrics` and `/readyz`.
+`HttpServerMetricsMiddleware` records one histogram, `http_server_request_duration_seconds` (`http.server.request.duration` over OTLP), labelled `method`, `endpoint` (the route template) and `status_code`. It skips `/healthz`, `/livez`, `/metrics` and `/readyz`. A `text/event-stream` response is timed to its headers, not to the end of the stream. A client that disconnects before the response starts is recorded as 499.
 
 The route label is the full template from the app root, with every router prefix and mount path above the route: `/api/v1/accounts/{username}`, never `/api/v1/accounts/alice`. A mount keeps its template, so `/orgs/{org}` is one label for every org. A request that leaves no route on the scope is labelled `__unmatched__`. Under a FastAPI app that includes a 404 or 307 inside a mount, `/docs`, `/openapi.json` and `add_route` routes, because FastAPI's router records its API routes and no others.
 

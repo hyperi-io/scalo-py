@@ -41,6 +41,7 @@ from .._bools import read_bool
 from ..logger import logger
 from ..otel_backoff import DEFAULT_ENDPOINTS, append_signal_path, normalise_protocol, signal_env
 from .base import MetricsBackend, NoOpMetric
+from .otel_adapters import OtelCounterAdapter, OtelGaugeAdapter, OtelHistogramAdapter
 from .prometheus import _utf8
 
 # Re-exported under the older name for consumers that import it from here.
@@ -51,163 +52,6 @@ SHUTDOWN_FLUSH_MILLIS = 2_000
 
 # prometheus_client's default buckets, without its +Inf (OTLP carries that bucket implicitly).
 DEFAULT_HISTOGRAM_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0)
-
-# ---------------------------------------------------------------------------
-# Prometheus-compatible adapter wrappers for OTel instruments
-#
-# fastapi.py and db.py use prometheus-client-style API:
-#   counter.labels(method="GET", endpoint="/api").inc()
-#   histogram.labels(db_type="postgres").observe(0.1)
-#
-# OTel instruments use:
-#   counter.add(1, attributes={"method": "GET", "endpoint": "/api"})
-#   histogram.record(0.1, attributes={"db_type": "postgres"})
-#
-# These adapters bridge the two so callers need not know which backend is active.
-# ---------------------------------------------------------------------------
-
-
-class _BoundCounter:
-    """OTel counter with pre-bound attribute set."""
-
-    def __init__(self, counter: Any, attributes: dict[str, Any]) -> None:
-        self._counter = counter
-        self._attributes = attributes
-
-    def inc(self, amount: float = 1) -> None:
-        self._counter.add(amount, attributes=self._attributes)
-
-
-class _BoundGauge:
-    """OTel gauge with pre-bound attribute set."""
-
-    def __init__(self, adapter: OtelGaugeAdapter, attributes: dict[str, Any]) -> None:
-        self._adapter = adapter
-        self._attributes = attributes
-
-    def set(self, value: float) -> None:
-        self._adapter._set(value, self._attributes)
-
-    def inc(self, amount: float = 1) -> None:
-        self._adapter._add(amount, self._attributes)
-
-    def dec(self, amount: float = 1) -> None:
-        self._adapter._add(-amount, self._attributes)
-
-
-class _BoundHistogram:
-    """OTel histogram with pre-bound attribute set."""
-
-    def __init__(self, histogram: Any, attributes: dict[str, Any]) -> None:
-        self._histogram = histogram
-        self._attributes = attributes
-
-    def observe(self, value: float) -> None:
-        self._histogram.record(value, attributes=self._attributes)
-
-
-class OtelCounterAdapter:
-    """Wraps an OTel Counter with prometheus-client-compatible API.
-
-    Translates ``.labels(k=v).inc()`` into ``counter.add(1, attributes={...})``.
-    """
-
-    def __init__(
-        self,
-        counter: Any,
-        label_converter: Callable[[dict[str, Any]], dict[str, Any]],
-    ) -> None:
-        self._counter = counter
-        self._label_converter = label_converter
-
-    def labels(self, **kwargs: Any) -> _BoundCounter:
-        """Return the counter bound to the attributes ``kwargs`` convert to."""
-        return _BoundCounter(self._counter, self._label_converter(kwargs))
-
-    def inc(self, amount: float = 1) -> None:
-        """Add ``amount`` with no attributes."""
-        self._counter.add(amount)
-
-    def add(self, amount: float, attributes: dict[str, Any] | None = None) -> None:
-        """Native OTel API passthrough (for tests/advanced use)."""
-        self._counter.add(amount, attributes=attributes)
-
-
-class OtelGaugeAdapter:
-    """Backs an OTel observable gauge with a prometheus-client-compatible API.
-
-    Holds the current value of every labelset and reports all of them on each
-    collection. A synchronous OTel Gauge exports a value only in the collection
-    after it was set, so a value set once (a service's info or start time) would
-    vanish from every later export.
-    """
-
-    def __init__(self, label_converter: Callable[[dict[str, Any]], dict[str, Any]]) -> None:
-        self._label_converter = label_converter
-        self._current: dict[tuple[tuple[str, Any], ...], float] = {}
-        self._lock = threading.Lock()
-
-    def _key(self, attributes: dict[str, Any]) -> tuple[tuple[str, Any], ...]:
-        return tuple(sorted(attributes.items()))
-
-    def _set(self, value: float, attributes: dict[str, Any]) -> None:
-        with self._lock:
-            self._current[self._key(attributes)] = float(value)
-
-    def _add(self, delta: float, attributes: dict[str, Any]) -> None:
-        key = self._key(attributes)
-        with self._lock:
-            self._current[key] = self._current.get(key, 0.0) + delta
-
-    def observe(self, options: Any) -> list[Any]:
-        """Report every labelset's current value; the SDK calls this on each collection."""
-        with self._lock:
-            readings = list(self._current.items())
-        return [Observation(attributes=dict(key) or None, value=value) for key, value in readings]
-
-    def labels(self, **kwargs: Any) -> _BoundGauge:
-        """Return the gauge bound to the attributes ``kwargs`` convert to."""
-        return _BoundGauge(self, self._label_converter(kwargs))
-
-    def set(self, value: float) -> None:
-        """Set the unlabelled value to ``value``."""
-        self._set(value, {})
-
-    def inc(self, amount: float = 1) -> None:
-        """Raise the unlabelled value by ``amount``."""
-        self._add(amount, {})
-
-    def dec(self, amount: float = 1) -> None:
-        """Lower the unlabelled value by ``amount``."""
-        self._add(-amount, {})
-
-
-class OtelHistogramAdapter:
-    """Wraps an OTel Histogram with prometheus-client-compatible API.
-
-    Translates ``.labels(k=v).observe(v)`` into ``histogram.record(v, attributes={...})``.
-    """
-
-    def __init__(
-        self,
-        histogram: Any,
-        label_converter: Callable[[dict[str, Any]], dict[str, Any]],
-    ) -> None:
-        self._histogram = histogram
-        self._label_converter = label_converter
-
-    def labels(self, **kwargs: Any) -> _BoundHistogram:
-        """Return the histogram bound to the attributes ``kwargs`` convert to."""
-        return _BoundHistogram(self._histogram, self._label_converter(kwargs))
-
-    def observe(self, value: float) -> None:
-        """Record ``value`` with no attributes."""
-        self._histogram.record(value)
-
-    def record(self, value: float, attributes: dict[str, Any] | None = None) -> None:
-        """Native OTel API passthrough (for tests/advanced use)."""
-        self._histogram.record(value, attributes=attributes)
-
 
 # Try to import OpenTelemetry SDK
 try:
@@ -706,7 +550,7 @@ class OpenTelemetryBackend(MetricsBackend):
         Args:
             name: Metric name (Prometheus format, e.g., "http_requests_total")
             description: Description
-            labels: Label names (not used in OTel, labels set at observation time)
+            labels: Label names, in the order ``labels()`` takes positional values
 
         Returns:
             Counter instance
@@ -727,7 +571,7 @@ class OpenTelemetryBackend(MetricsBackend):
                 unit="1",
             )
 
-            adapter = OtelCounterAdapter(counter, self._convert_labels)
+            adapter = OtelCounterAdapter(counter, self._convert_labels, name, labels or ())
             self._metrics_cache[cache_key] = adapter
             return adapter
 
@@ -757,7 +601,7 @@ class OpenTelemetryBackend(MetricsBackend):
             if cache_key in self._metrics_cache:
                 return self._metrics_cache[cache_key]
 
-            adapter = OtelGaugeAdapter(label_converter=self._convert_labels)
+            adapter = OtelGaugeAdapter(self._convert_labels, name, labels or ())
             self._meter.create_observable_gauge(
                 callbacks=[adapter.observe],
                 description=description,
@@ -839,7 +683,7 @@ class OpenTelemetryBackend(MetricsBackend):
                 unit="s" if name.endswith("_seconds") else "1",
             )
 
-            adapter = OtelHistogramAdapter(histogram, self._convert_labels)
+            adapter = OtelHistogramAdapter(histogram, self._convert_labels, name, labels or ())
             self._metrics_cache[cache_key] = adapter
             return adapter
 

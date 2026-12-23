@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.56 -- HTTP metrics time an event stream to its headers, and count a client abort as 499 (BEHAVIOUR CHANGE)
+
+`HttpServerMetricsMiddleware` recorded a `text/event-stream` response for as long as the client listened, which skewed the latency percentiles. A client that disconnected before the response started was recorded as a 500.
+
+**Consumer adjustment** -- check an alert that counts every 4xx, or one that watched stream length through this histogram.
+
 ## 2.32.56 -- Kafka offset queries use no consumer group (BEHAVIOUR CHANGE)
 
 `describe_topic`, `get_watermark_offsets`, `get_topic_message_count` and `get_offsets_for_times` built a consumer in the group `<group.id>-admin` and closed it. On a TLS or SASL broker that could log `FAIL [thrd:GroupCoordinator]` on a healthy connection. They ask through the admin client. `KafkaAdmin`'s offset resets read the offsets the same way.
