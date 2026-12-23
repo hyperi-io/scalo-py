@@ -615,6 +615,7 @@ class TestJsonFallback:
             pytest.param({"columns": ["a"], "json_fallback": "a.b"}, "not a column name", id="dotted"),
             pytest.param({"columns": ["a"], "json_fallback": "1x"}, "not a column name", id="bad-identifier"),
             pytest.param({"columns": ["a"], "json_fallback": ""}, "not a column name", id="empty"),
+            pytest.param({"columns": ["a"], "json_fallback": "doc\n"}, "not a column name", id="trailing-newline"),
         ],
     )
     def test_refuses_a_bad_fallback(self, kwargs, match):

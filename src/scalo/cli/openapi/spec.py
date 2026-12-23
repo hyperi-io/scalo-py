@@ -151,14 +151,16 @@ def load_spec(
         )
         if not reply.ok:
             raise SpecError(f"{text} answered {reply.status} {reply.reason}".rstrip())
-        return _checked(_parse(reply.content.decode("utf-8", errors="replace"), text), text)
+        return _checked(_parse(reply.content, text), text)
     path = Path(source)
-    return _checked(_parse(path.read_text(encoding="utf-8"), str(path)), str(path))
+    return _checked(_parse(path.read_bytes(), str(path)), str(path))
 
 
-def _parse(text: str, origin: str) -> Any:
+def _parse(content: bytes, origin: str) -> Any:
     try:
-        return read_document(text)
+        return read_document(content.decode("utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise SpecError(f"{origin} is not UTF-8: {exc}") from exc
     except DocumentError as exc:
         raise SpecError(f"{origin} is {exc}") from exc
 

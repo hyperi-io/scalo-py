@@ -266,6 +266,27 @@ class TestLoad:
         with pytest.raises(SpecError, match="no 'paths'"):
             load_spec(path)
 
+    def test_a_byte_order_mark_is_skipped(self, tmp_path):
+        path = tmp_path / "spec.json"
+        path.write_bytes(b'\xef\xbb\xbf{"openapi": "3.1.0", "paths": {}}')
+
+        assert load_spec(path) == {"openapi": "3.1.0", "paths": {}}
+
+    def test_a_document_that_is_not_utf8_is_refused(self, tmp_path):
+        path = tmp_path / "spec.json"
+        path.write_bytes(b'{"openapi": "3.1.0", "paths": {"/caf\xe9": {}}}')
+
+        with pytest.raises(SpecError, match="not UTF-8"):
+            load_spec(path)
+
+    @pytest.mark.parametrize(
+        ("path", "segments"),
+        [("/api/v1/items", ["items"]), ("/v\u0663/items", ["v\u0663", "items"]), ("/v1\n/items", ["v1\n", "items"])],
+        ids=["version", "arabic-digit", "trailing-newline"],
+    )
+    def test_a_version_segment_is_ascii_digits_alone(self, path, segments):
+        assert api_segments(path) == segments
+
     def test_neither_json_nor_yaml(self, tmp_path):
         path = tmp_path / "spec.txt"
         path.write_text("{: [", encoding="utf-8")

@@ -27,7 +27,7 @@ import re
 
 from .vendor.xform import xform_name
 
-_VERSION = re.compile(r"^v\d+$")
+_VERSION = re.compile(r"v[0-9]+")
 
 
 def is_param(segment: str) -> bool:
@@ -65,7 +65,7 @@ def api_segments(path: str, base_path: str | None = None) -> list[str]:
         return parts
     if parts[:1] == ["api"]:
         parts = parts[1:]
-    if parts and _VERSION.match(parts[0]):
+    if parts and _VERSION.fullmatch(parts[0]):
         parts = parts[1:]
     return parts
 

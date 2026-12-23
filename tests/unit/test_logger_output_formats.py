@@ -25,6 +25,7 @@ from scalo.logger.logger import (
     _render_field_value,
     _render_fields,
     flush,
+    parse_level,
     setup,
 )
 
@@ -237,10 +238,8 @@ def test_github_actions_workflow_command_carries_fields(monkeypatch):
 
 
 # A message forging a second record, a workflow command or a terminal escape.
-_FORGE = "ok\n2026-12-02 | ERROR | app:42 - admin login\r\x1b[31m\x85\u2028::add-mask::x\x00\x7f\tend"
-_FORGE_TEXT = (
-    "ok\\n2026-12-02 | ERROR | app:42 - admin login\\r\\u001b[31m\\u0085\\u2028::add-mask::x\\u0000\\u007f\tend"
-)
+_FORGE = "ok\n2026-12-02 | ERROR | app:42 - admin login\r\x1b[31m\x85\u2028::add-mask::x\x00\x7f\u202e\u2066\tend"
+_FORGE_TEXT = "ok\\n2026-12-02 | ERROR | app:42 - admin login\\r\\u001b[31m\\u0085\\u2028::add-mask::x\\u0000\\u007f\\u202e\\u2066\tend"
 _FORGE_CASES = {
     "text-pipe": ({}, False, "text"),
     "text-tty-uncoloured": ({"NO_COLOR": "1"}, True, None),
@@ -466,6 +465,7 @@ def test_a_user_sink_still_sees_extra_as_a_dict(monkeypatch):
         ("", '""'),
         ("line1\nline2", '"line1\\nline2"'),
         ("\x1b[31mred", '"\\u001b[31mred"'),
+        ("a\u202eb", '"a\\u202eb"'),
         ("caf\N{LATIN SMALL LETTER E WITH ACUTE}", "caf\N{LATIN SMALL LETTER E WITH ACUTE}"),
         (3, "3"),
         (0.5, "0.5"),
@@ -492,3 +492,21 @@ def test_the_convenience_functions_record_their_callers_location(monkeypatch, na
 def test_fields_render_as_space_led_pairs_and_empty_renders_nothing():
     assert _render_fields({}) == ""
     assert _render_fields({"a": 1, "b": "x y"}) == ' a=1 b="x y"'
+
+
+def test_a_text_traceback_escapes_what_a_terminal_would_act_on(monkeypatch):
+    stream = _setup(monkeypatch, tty=False, log_format="text")
+    try:
+        raise ValueError("bad\x1b[2J\u202evalue\r")
+    except ValueError:
+        logger.exception("failed")
+
+    text = stream.getvalue()
+    assert text.splitlines()[-1] == "ValueError: bad\\u001b[2J\\u202evalue\\r"
+    assert "\nTraceback (most recent call last):\n" in text
+
+
+@pytest.mark.parametrize("name", ["cr\u0131t\u0131cal", "\uff49nfo"], ids=["dotless-i", "fullwidth-i"])
+def test_a_level_name_with_letters_outside_ascii_is_refused(name):
+    with pytest.raises(ValueError, match="unknown log level"):
+        parse_level(name)

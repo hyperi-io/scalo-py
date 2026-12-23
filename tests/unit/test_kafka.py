@@ -756,7 +756,8 @@ class TestMessage:
         assert msg.timestamp == 1234567890
         assert msg.headers == [("header1", b"value1")]
 
-    def test_message_value_as_json(self):
+    @pytest.mark.parametrize("mark", [b"", b"\xef\xbb\xbf"], ids=["plain", "byte-order-mark"])
+    def test_message_value_as_json(self, mark):
         """Message should parse JSON value."""
         from scalo.kafka.types import Message
 
@@ -765,7 +766,7 @@ class TestMessage:
             partition=0,
             offset=0,
             key=None,
-            value=b'{"name": "test", "count": 42}',
+            value=mark + b'{"name": "test", "count": 42}',
             timestamp=0,
             headers=None,
         )
