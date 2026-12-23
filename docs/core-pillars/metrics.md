@@ -80,6 +80,8 @@ per the OTel spec.
 
 Disable the scrape endpoint separately with `prometheus_scrape: false`.
 
+An `https://` endpoint runs on scalo's TLS profiles, from `metrics.otel.tls`. The keys, the OTel certificate variables and what gRPC can't do are in [tracing.md](tracing.md#over-tls).
+
 Laptops and CI runners have no collector, and neither does a service during a collector outage. `scalo.otel_backoff` wraps both exporters in a backoff gate. The first failure logs one warning and starts a wait that doubles up to 15 minutes. A 20% jitter spreads retries, so a fleet that lost its collector together does not come back in lockstep. One success resets it and logs what the outage cost. Suppressed exports report success to the SDK -- OTLP metrics are cumulative, so the next export that lands has the full value.
 
 The exit flush caps at 2 seconds for the meter provider and 2 seconds for spans. That stays inside a Kubernetes termination grace period, so an unreachable collector cannot hold a pod open until SIGKILL.

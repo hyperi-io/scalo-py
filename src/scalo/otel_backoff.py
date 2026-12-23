@@ -230,8 +230,9 @@ class GatedMetricExporter:
     INNER exporter's, so they are mirrored here rather than re-declared.
     """
 
-    def __init__(self, inner: Any, base_seconds: float) -> None:
+    def __init__(self, inner: Any, base_seconds: float, endpoint: str = "the collector") -> None:
         self._inner = inner
+        self._endpoint = endpoint
         self._gate = BackoffGate(base_seconds)
         self._shut_down = False
         self._preferred_temporality = getattr(inner, "_preferred_temporality", None)
@@ -254,12 +255,12 @@ class GatedMetricExporter:
         except Exception as exc:
             # Broad on purpose: an exporter runs on the reader's thread and must
             # never take the app down, whatever the transport raises.
-            self._gate.record_failure("metric", str(exc))
+            self._gate.record_failure("metric", f"{self._endpoint}: {exc}")
             return MetricExportResult.SUCCESS
         if result == MetricExportResult.SUCCESS:
             self._gate.record_success("metric")
             return result
-        self._gate.record_failure("metric", "exporter reported failure")
+        self._gate.record_failure("metric", f"exporter reported failure to {self._endpoint}")
         # Reported as handled: the SDK logs every failure it is given, and the
         # gate has already said what happened, once.
         return MetricExportResult.SUCCESS
@@ -285,8 +286,9 @@ class GatedMetricExporter:
 class GatedSpanExporter:
     """Wraps an OTLP span exporter so failures back off."""
 
-    def __init__(self, inner: Any, base_seconds: float) -> None:
+    def __init__(self, inner: Any, base_seconds: float, endpoint: str = "the collector") -> None:
         self._inner = inner
+        self._endpoint = endpoint
         self._gate = BackoffGate(base_seconds)
         self._shut_down = False
 
@@ -305,12 +307,12 @@ class GatedSpanExporter:
             result = self._inner.export(spans)
         except Exception as exc:
             # Broad on purpose, same reason as the metric exporter above.
-            self._gate.record_failure("span", str(exc))
+            self._gate.record_failure("span", f"{self._endpoint}: {exc}")
             return SpanExportResult.SUCCESS
         if result == SpanExportResult.SUCCESS:
             self._gate.record_success("span")
             return result
-        self._gate.record_failure("span", "exporter reported failure")
+        self._gate.record_failure("span", f"exporter reported failure to {self._endpoint}")
         return SpanExportResult.SUCCESS
 
     def force_flush(self, timeout_millis: int = 30_000) -> bool:
