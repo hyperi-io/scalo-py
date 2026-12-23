@@ -30,9 +30,9 @@ from pathlib import Path
 from typing import Any, Literal
 
 from scalo._ini import read_ini
-from scalo.crypto import CryptoProfile, ExceptionAxis, TlsException, TlsExceptionError, exception_from_config
+from scalo.crypto import CryptoProfile, ExceptionAxis, TlsException, TlsExceptionError
+from scalo.crypto.client_tls import ClientTls, UnreadableCaError
 from scalo.crypto.exception import widen
-from scalo.crypto.profile import check_cascade
 from scalo.kafka.openssl_floor import Floor
 from scalo.logger.filters import is_credential_name
 
@@ -142,19 +142,12 @@ def _idempotence_refused(config: dict[str, Any]) -> bool:
 # The protocols that run TLS, as librdkafka names them in any letter case.
 _TLS_PROTOCOLS = ("ssl", "sasl_ssl")
 
-_TRUST_CHOICES = ("native", "platform", "bundle")
-
-_TLS_FIELDS = (
-    "profile",
-    "trust",
-    "ca_paths",
-    "client_cert_path",
-    "client_key_path",
-    "pin_sha256",
-    "server_name",
-    "key_share",
-    "exception",
-)
+# Why a Kafka client takes none of these ``tls`` keys.
+_REFUSED_TLS_FIELDS = {
+    "pin_sha256": "librdkafka checks the broker's chain and name, not a key pin",
+    "server_name": "librdkafka checks each broker's own name",
+    "key_share": "librdkafka sends its OpenSSL's own key share",
+}
 
 # The librdkafka keys that set a TLS list, and the exception axis that widens each instead.
 _TLS_LIST_KEYS = (
@@ -211,41 +204,13 @@ def librdkafka_tls_settings(profile: CryptoProfile, exception: TlsException | No
     return settings
 
 
-# Keys scalo-rs's ClientTlsConfig removed, and the key each became.
-_REMOVED_TLS_FIELDS = {
-    "ca_path": "ca_paths, one path or a list",
-    "native_roots": "trust: native, or trust: bundle to leave the OS store out",
-    "extra_roots": "ca_paths",
-    "exclusive": "trust: bundle",
-    "domain": "server_name",
-    "client_cert": "client_cert_path",
-    "client_key": "client_key_path",
-}
-
-
 @dataclass(frozen=True, slots=True)
-class KafkaTls:
-    """The ``tls`` section of a Kafka config, scalo-rs's ``ClientTlsConfig`` as librdkafka can honour it.
+class KafkaTls(ClientTls):
+    """The ``tls`` section of a Kafka config, as librdkafka can honour it.
 
     It sits under ``tls`` in the config dict a client takes, or under ``kafka.tls`` in the config
-    cascade when the dict has none.
-
-    Attributes:
-        profile: The TLS profile, ``cnsa2`` by default.
-        trust: ``native`` (default) trusts the OS store and ``ca_paths``, ``bundle`` trusts
-            ``ca_paths`` alone, and ``platform`` is Windows' own store.
-        ca_paths: CA PEM files, one path or a list.
-        client_cert_path: Client certificate PEM for mutual TLS, with ``client_key_path``.
-        client_key_path: Client private key PEM for mutual TLS, with ``client_cert_path``.
-        exception: What the brokers need beyond the profile: groups, signatures and TLS 1.2 suites.
+    cascade when the dict has none. The exception takes groups, signatures and TLS 1.2 suites.
     """
-
-    profile: CryptoProfile = CryptoProfile.DEFAULT
-    trust: str = "native"
-    ca_paths: tuple[str, ...] = ()
-    client_cert_path: str | None = None
-    client_key_path: str | None = None
-    exception: TlsException | None = None
 
     @property
     def tls12_exception(self) -> str | None:
@@ -255,74 +220,23 @@ class KafkaTls:
         return self.exception.name
 
     @classmethod
-    def from_mapping(cls, raw: Mapping[str, Any]) -> KafkaTls:
+    def from_mapping(cls, raw: Any) -> KafkaTls:
         """Read a ``tls`` section, refusing what librdkafka can't honour as scalo-rs does.
 
         Raises:
-            ValueError: A removed or unknown key, an unknown profile or trust, a pin, a
-                ``server_name``, a classical ``key_share``, ``platform`` off Windows or beside CA
-                files, ``bundle`` with no CA file, half a client identity, a malformed
-                ``tls.profiles`` cascade section, or an exception librdkafka can't take.
+            ValueError: The refusals of :meth:`~scalo.crypto.client_tls.ClientTls.read`, a
+                client-only profile, or an exception librdkafka can't take.
         """
-        fields = {str(key).lower(): value for key, value in raw.items()}
-        for key in fields:
-            if key in _REMOVED_TLS_FIELDS:
-                raise ValueError(f"kafka: tls: `{key}` is removed: set {_REMOVED_TLS_FIELDS[key]} (docs/migrations.md)")
-            if key not in _TLS_FIELDS:
-                raise ValueError(f"kafka: tls: unknown field `{key}`, expected one of {', '.join(_TLS_FIELDS)}")
-        if fields.get("pin_sha256"):
-            raise ValueError(
-                "kafka: tls.pin_sha256 is not taken: librdkafka checks the broker's chain and name, not a key pin"
-            )
-        if fields.get("server_name") is not None:
-            raise ValueError("kafka: tls.server_name is not taken: librdkafka checks each broker's own name")
-        key_share = str(fields.get("key_share", "profile"))
-        if key_share == "classical":
-            raise ValueError(
-                "kafka: tls.key_share classical is not taken: librdkafka sends its OpenSSL's own key share"
-            )
-        if key_share != "profile":
-            raise ValueError(f"kafka: tls.key_share: unknown `{key_share}`, expected profile or classical")
+        tls = cls.read(raw, "kafka", refused=_REFUSED_TLS_FIELDS)
         try:
-            profile = CryptoProfile(fields.get("profile", CryptoProfile.DEFAULT.value)).for_server()
+            tls.profile.for_server()
         except ValueError as e:
             raise ValueError(f"kafka: tls.profile: {e}") from e
-        trust = str(fields.get("trust", "native"))
-        if trust not in _TRUST_CHOICES:
-            raise ValueError(f"kafka: tls.trust: unknown `{trust}`, expected native, platform or bundle")
-        raw_paths = fields.get("ca_paths", ())
-        ca_paths = (str(raw_paths),) if isinstance(raw_paths, str | os.PathLike) else tuple(map(str, raw_paths))
-        if trust == "platform" and sys.platform != "win32":
-            raise ValueError(
-                "kafka: tls.trust platform is Windows only for Kafka: use native, which reads the OS store, or bundle"
-            )
-        if trust == "platform" and ca_paths:
-            raise ValueError(
-                "kafka: tls.trust platform reads the Windows certificate store alone and takes no ca_paths: "
-                "use native for the store and the files"
-            )
-        if trust == "bundle" and not ca_paths:
-            raise ValueError("kafka: tls.trust bundle needs a CA file in ca_paths")
-        cert, key = fields.get("client_cert_path"), fields.get("client_key_path")
-        if (cert is None) != (key is None):
-            raise ValueError("kafka: tls: mutual TLS needs both client_cert_path and client_key_path")
         try:
-            check_cascade()
-        except ValueError as e:
-            raise ValueError(f"kafka: {e}") from e
-        try:
-            exception = exception_from_config(fields.get("exception"))
-            librdkafka_tls_settings(profile, exception)
+            librdkafka_tls_settings(tls.profile, tls.exception)
         except ValueError as e:
             raise ValueError(f"kafka: tls: {e}") from e
-        return cls(
-            profile=profile,
-            trust=trust,
-            ca_paths=ca_paths,
-            client_cert_path=None if cert is None else str(cert),
-            client_key_path=None if key is None else str(key),
-            exception=exception,
-        )
+        return tls
 
     def librdkafka_properties(self, security_protocol: Any) -> dict[str, str]:
         """Return the librdkafka properties this section sets, the profile's lists only when the protocol runs TLS.
@@ -336,8 +250,8 @@ class KafkaTls:
                 properties["ssl.ca.location"] = self.ca_paths[0]
             else:
                 try:
-                    properties["ssl.ca.pem"] = _ca_pem(self.trust == "native", self.ca_paths)
-                except _UnreadableCaError as e:
+                    properties["ssl.ca.pem"] = self.ca_pem()
+                except UnreadableCaError as e:
                     properties["ssl.ca.location"] = e.path
         if self.client_cert_path is not None and self.client_key_path is not None:
             properties["ssl.certificate.location"] = self.client_cert_path
@@ -347,53 +261,6 @@ class KafkaTls:
             if self.exception is not None:
                 widen(self.profile, self.exception).log_once("kafka")
         return properties
-
-
-class _UnreadableCaError(Exception):
-    """A CA file in ``ca_paths`` that can't be read."""
-
-    def __init__(self, path: str) -> None:
-        self.path = path
-        super().__init__(path)
-
-
-# The names OpenSSL looks CAs up by in a directory: the subject's hash, then a counter.
-_HASHED_CA_NAME = re.compile(r"[0-9a-f]{8}\.[0-9]+")
-
-
-def _os_ca_certs() -> list[bytes]:
-    """Return the OS root store's CAs, in DER.
-
-    OpenSSL reads a CA directory during a handshake, so ``get_ca_certs`` leaves its files out until
-    they are loaded here. uv's Python has the directory alone on Debian and Ubuntu.
-    """
-    context = ssl.create_default_context()
-    defaults = ssl.get_default_verify_paths()
-    directories = os.environ.get(defaults.openssl_capath_env) or defaults.openssl_capath
-    for directory in filter(None, directories.split(os.pathsep)):
-        with contextlib.suppress(OSError):
-            for path in sorted(Path(directory).iterdir()):
-                if _HASHED_CA_NAME.fullmatch(path.name):
-                    with contextlib.suppress(OSError):
-                        context.load_verify_locations(cafile=path)
-    return context.get_ca_certs(binary_form=True)
-
-
-def _ca_pem(with_os: bool, paths: tuple[str, ...]) -> str:
-    """Return the CA files at ``paths``, after the OS root store when ``with_os``, as one PEM string.
-
-    Raises:
-        _UnreadableCaError: A file can't be read.
-    """
-    parts: list[str] = []
-    if with_os:
-        parts.extend(ssl.DER_cert_to_PEM_cert(der) for der in _os_ca_certs())
-    for path in paths:
-        try:
-            parts.append(Path(path).read_text(encoding="utf-8") + "\n")
-        except OSError, UnicodeDecodeError:
-            raise _UnreadableCaError(path) from None
-    return "".join(parts)
 
 
 def _runs_tls(security_protocol: Any) -> bool:
@@ -412,10 +279,6 @@ def _tls_section(user_config: Mapping[str, Any]) -> KafkaTls:
         from scalo.config import settings
 
         raw = settings.get("kafka.tls", None)
-    if raw is None:
-        return KafkaTls.from_mapping({})
-    if not isinstance(raw, Mapping):
-        raise ValueError("kafka: tls is not a mapping")
     return KafkaTls.from_mapping(raw)
 
 

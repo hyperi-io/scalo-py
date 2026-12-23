@@ -587,7 +587,7 @@ _TLS_REFUSALS = [
     ({"exception": "Public-Rest"}, "tls: TLS exception `Public-Rest` is not a built-in one: name `public-rest`"),
     ({"exception": ["public-rest"]}, "tls: TLS exception: `exception` is neither a built-in exception's name nor"),
     ({"trust": "system"}, "tls.trust: unknown `system`, expected native, platform or bundle"),
-    ({"trust": "platform"}, "tls.trust platform is Windows only for Kafka"),
+    ({"trust": "platform"}, "tls.trust platform is Windows only"),
     ({"trust": "bundle"}, "tls.trust bundle needs a CA file in ca_paths"),
     ({"client_cert_path": "/c.pem"}, "mutual TLS needs both client_cert_path and client_key_path"),
     ({"client_key_path": "/k.pem"}, "mutual TLS needs both client_cert_path and client_key_path"),

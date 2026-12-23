@@ -26,6 +26,7 @@ Configuration (settings.yaml), all env-overridable::
       batch_max_queue_size: 2048
       batch_max_export_batch_size: 512
       export_timeout_ms: 10000
+      tls: {}                                 # an https endpoint's settings, see scalo.otel_tls
 
 Mirrors ``scalo-rs/src/otel_tracing/mod.rs``, with one deliberate difference.
 scalo-rs filters its own export path (tonic, hyper, h2) out of the OTel layer,
@@ -121,6 +122,9 @@ class OtelTracingConfig:
     deadline that bites is the one on the exporter.
     """
 
+    tls: Any = None
+    """The ``tls`` section for an ``https://`` endpoint. None is cnsa2 and the OS trust store."""
+
     def is_active(self) -> bool:
         """Whether span export should be wired up, after env-var resolution."""
         resolved = resolve(self)
@@ -196,6 +200,7 @@ def config_from_cascade(settings: Any | None = None) -> OtelTracingConfig:
             renamed_key(section, "export_timeout_ms", "export_timeout_millis", "otel_tracing"),
             defaults.export_timeout_millis,
         ),
+        tls=section.get("tls"),
     )
 
 
@@ -231,11 +236,14 @@ def resolve(config: OtelTracingConfig) -> OtelTracingConfig:
         batch_max_queue_size=config.batch_max_queue_size,
         batch_max_export_batch_size=config.batch_max_export_batch_size,
         export_timeout_millis=config.export_timeout_millis,
+        tls=config.tls,
     )
 
 
 def _build_span_exporter(resolved: OtelTracingConfig) -> Any:
     """Build the OTLP span exporter for the resolved protocol and endpoint."""
+    from scalo.otel_tls import grpc_credentials, http_session
+
     timeout_seconds = max(resolved.export_timeout_millis / 1000, 1)
     if resolved.protocol == "http":
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -243,11 +251,13 @@ def _build_span_exporter(resolved: OtelTracingConfig) -> Any:
         endpoint = resolved.endpoint
         if not resolved.endpoint_verbatim:
             endpoint = append_signal_path(endpoint, "v1/traces")
-        return OTLPSpanExporter(endpoint=endpoint, timeout=timeout_seconds)
+        session = http_session(endpoint, resolved.tls, "TRACES", "otel_tracing")
+        return OTLPSpanExporter(endpoint=endpoint, timeout=timeout_seconds, session=session)
 
     from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 
-    return OTLPSpanExporter(endpoint=resolved.endpoint, timeout=timeout_seconds)
+    credentials = grpc_credentials(resolved.endpoint, resolved.tls, "TRACES", "otel_tracing")
+    return OTLPSpanExporter(endpoint=resolved.endpoint, timeout=timeout_seconds, credentials=credentials)
 
 
 # Tracer provider, retained for the bounded flush on shutdown.
@@ -321,7 +331,7 @@ def _build_provider(resolved: OtelTracingConfig) -> Any:
     exporter = _build_span_exporter(resolved)
     # Backoff starts at one scheduled delay so the first retry is the next
     # batch, then doubles while the collector stays unreachable.
-    exporter = GatedSpanExporter(exporter, resolved.batch_scheduled_delay_millis / 1000)
+    exporter = GatedSpanExporter(exporter, resolved.batch_scheduled_delay_millis / 1000, resolved.endpoint)
 
     processor = BatchSpanProcessor(
         # Duck-typed, not a subclass: otel_backoff loads on a base install, which has no SDK.

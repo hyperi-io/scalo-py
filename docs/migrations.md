@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.56 -- OTLP export over https runs on scalo's TLS profile (BEHAVIOUR CHANGE)
+
+Span and metric export to an `https://` endpoint over `protocol: http` runs on `cnsa2`. It ran on the OTel SDK's TLS, which took any public certificate. `otel_tracing.tls` and `metrics.otel.tls` set the CA, the client certificate and an exception. See [core-pillars/tracing.md](core-pillars/tracing.md#over-tls).
+
+Export over gRPC keeps grpcio's TLS and logs a warning for an `https://` endpoint. A plaintext endpoint, the default included, is unchanged.
+
+**Consumer adjustment** -- for a collector on a public CA, set `exception: public-rest` in both `tls` sections. Name a private CA in `ca_paths` or `OTEL_EXPORTER_OTLP_CERTIFICATE`, not `REQUESTS_CA_BUNDLE`.
+
 ## 2.32.56 -- A text log indents its tracebacks (BEHAVIOUR CHANGE)
 
 Each line of a traceback in a text log starts with 4 spaces, on the console and in a log file. A line break in an exception message started a line that could pass for a log record. JSON lines are unchanged.

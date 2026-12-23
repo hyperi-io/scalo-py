@@ -30,6 +30,7 @@ Configuration (settings.yaml):
         prometheus_scrape: true                  # also expose /metrics (default: true)
         auto_convert_names: true                 # Prometheus->OTEL name conversion
         service_version: "2.4.1"                # else SERVICE_VERSION, else none
+        tls: {}                                  # an https endpoint's settings, see scalo.otel_tls
 """
 
 import os
@@ -99,6 +100,8 @@ class ResolvedOtelConfig:
     # Deployment tier (dev/staging/prod), tagged on the OTel resource as the
     # stable semconv attribute deployment.environment.name.
     deployment_environment: str = "development"
+    # The ``tls`` section for an https:// endpoint. None is cnsa2 and the OS trust store.
+    tls: Any = None
 
     @property
     def push_active(self) -> bool:
@@ -165,6 +168,7 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
         headers=dict(otel_config.get("headers") or {}),
         resource_attributes=dict(otel_config.get("resource_attributes") or {}),
         deployment_environment=get_app_env(),
+        tls=otel_config.get("tls"),
     )
 
 
@@ -188,6 +192,7 @@ def _create_otlp_exporter(
     timeout_millis: int,
     headers: dict[str, str],
     endpoint_verbatim: bool = False,
+    tls: Any = None,
 ) -> Any:
     """Create the OTLP metric exporter for the given protocol and endpoint.
 
@@ -195,19 +200,28 @@ def _create_otlp_exporter(
     connection and then stalls fails the attempt instead of holding the exporter
     open past the next interval.
     """
+    from ..otel_tls import grpc_credentials, http_session
+
     timeout_seconds = max(timeout_millis / 1000, 1)
     if protocol == "http":
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 
+        url = endpoint if endpoint_verbatim else append_signal_path(endpoint, "v1/metrics")
         return OTLPMetricExporter(
-            endpoint=endpoint if endpoint_verbatim else append_signal_path(endpoint, "v1/metrics"),
+            endpoint=url,
             timeout=timeout_seconds,
             headers=headers or None,
+            session=http_session(url, tls, "METRICS", "metrics.otel"),
         )
 
     from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
 
-    return OTLPMetricExporter(endpoint=endpoint, timeout=timeout_seconds, headers=headers or None)
+    return OTLPMetricExporter(
+        endpoint=endpoint,
+        timeout=timeout_seconds,
+        headers=headers or None,
+        credentials=grpc_credentials(endpoint, tls, "METRICS", "metrics.otel"),
+    )
 
 
 def _bucket_boundaries(name: str, buckets: tuple[float, ...] | None) -> list[float] | None:
@@ -390,13 +404,16 @@ class OpenTelemetryBackend(MetricsBackend):
                         resolved.export_timeout_millis,
                         resolved.headers,
                         resolved.endpoint_verbatim,
+                        resolved.tls,
                     )
                     # Backoff starts at one export interval so the first retry is
                     # the next scheduled tick, then doubles while the collector
                     # stays unreachable.
                     from ..otel_backoff import GatedMetricExporter
 
-                    otlp_exporter = GatedMetricExporter(otlp_exporter, resolved.export_interval_millis / 1000)
+                    otlp_exporter = GatedMetricExporter(
+                        otlp_exporter, resolved.export_interval_millis / 1000, resolved.endpoint
+                    )
                     otlp_reader = PeriodicExportingMetricReader(
                         # Duck-typed on purpose: the reader must see the inner exporter's preferences (otel_backoff.py).
                         exporter=otlp_exporter,  # ty: ignore[invalid-argument-type]

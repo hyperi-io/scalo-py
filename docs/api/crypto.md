@@ -1,6 +1,6 @@
 # TLS profiles
 
-Every TLS client and listener scalo builds runs on a profile, `cnsa2` unless the config names `cnsa2-strict`, or `public-web` on a client. A peer that can't do `cnsa2` gets a TLS exception on that one connection, with a reason that is logged. The profiles are scalo-rs's, by name and by content. The HTTP client, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport, Kafka and the version check all mint their context here.
+Every TLS client and listener scalo builds runs on a profile, `cnsa2` unless the config names `cnsa2-strict`, or `public-web` on a client. A peer that can't do `cnsa2` gets a TLS exception on that one connection, with a reason that is logged. The profiles are scalo-rs's, by name and by content. The HTTP client, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport, Kafka, the OTLP http exporters and the version check all mint their context here.
 
 ```python
 from scalo.crypto import CryptoProfile, TlsException, ssl_context
