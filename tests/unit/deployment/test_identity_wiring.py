@@ -121,6 +121,12 @@ def test_container_manifest_identity_none_unchanged() -> None:
     assert generate_container_manifest(c, identity=None) == generate_container_manifest(c)
 
 
+def test_container_manifest_writes_text_outside_ascii_as_itself() -> None:
+    contract = _make_contract()
+    contract.oci_labels.description = "Kaf\u00e9 loader"
+    assert "Kaf\u00e9 loader" in generate_container_manifest(contract, identity=None)
+
+
 def test_container_manifest_identity_none_has_no_contract_keys() -> None:
     out = generate_container_manifest(_make_contract(), identity=None)
     assert "io.scalo.contract" not in out

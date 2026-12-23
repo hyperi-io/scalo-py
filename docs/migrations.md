@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.56 -- The container manifest writes text outside ASCII as itself (BEHAVIOUR CHANGE)
+
+`container-manifest.json` writes a label such as `Kafé loader` as it is, as scalo-rs does. It was written with a `\u00e9` escape.
+
+An OpenAPI spec that isn't UTF-8 raises `SpecError`. A log level name with a letter outside ASCII is rejected.
+
+**Consumer adjustment** -- regenerate the artefacts if a label has text outside ASCII.
+
 ## 2.32.56 -- HTTP metrics time an event stream to its headers, and count a client abort as 499 (BEHAVIOUR CHANGE)
 
 `HttpServerMetricsMiddleware` recorded a `text/event-stream` response for as long as the client listened, which skewed the latency percentiles. A client that disconnected before the response started was recorded as a 500.

@@ -387,7 +387,7 @@ def generate_container_manifest(
     if conditional_ports:
         manifest["conditional_ports"] = conditional_ports
 
-    return json.dumps(manifest, indent=2, sort_keys=False)
+    return json.dumps(manifest, indent=2, ensure_ascii=False, sort_keys=False)
 
 
 # ============================================================================

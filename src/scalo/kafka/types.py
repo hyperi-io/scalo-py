@@ -35,14 +35,14 @@ class Message:
         """Parse message value as JSON.
 
         Returns:
-            Parsed JSON data, or None if parsing fails or value is None. Nesting past
-            the interpreter's recursion limit (about 65,000 levels) and an integer
-            over 4,300 digits fail to parse.
+            Parsed JSON data, or None if parsing fails or value is None. A byte
+            order mark is skipped. Nesting past the interpreter's recursion limit
+            (about 65,000 levels) and an integer over 4,300 digits fail to parse.
         """
         if self.value is None:
             return None
         try:
-            return json.loads(self.value.decode("utf-8"))
+            return json.loads(self.value.decode("utf-8-sig"))
         except ValueError, RecursionError:
             return None
 

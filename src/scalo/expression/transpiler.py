@@ -43,8 +43,8 @@ class TranspileError(Exception):
     """Raised when a valid CEL expression cannot be transpiled to SQL."""
 
 
-_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_.]*$")
-_SEGMENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+_IDENT_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_.]*")
+_SEGMENT_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 
 # Binary operator mapping: CEL -> ClickHouse SQL.
 _OP_MAP: dict[str, str] = {
@@ -196,7 +196,7 @@ def _column_name(node: Node) -> str | None:
     if node.kind not in ("ident", "select") or node.path_segments is None:
         return None
     for segment in node.path_segments:
-        if not _SEGMENT_RE.match(segment):
+        if not _SEGMENT_RE.fullmatch(segment):
             raise TranspileError(f"Invalid identifier: {segment!r}")
     return ".".join(node.path_segments)
 
@@ -524,7 +524,7 @@ def transpile_to_clickhouse(
     if json_fallback is not None:
         if columns is None:
             raise ValueError("json_fallback needs columns, to tell which identifiers have no column")
-        if "." in json_fallback or not _IDENT_RE.match(json_fallback):
+        if "." in json_fallback or not _IDENT_RE.fullmatch(json_fallback):
             raise ValueError(f"json_fallback is not a column name: {json_fallback!r}")
 
     # Gate: validate CEL syntax + expression profile.

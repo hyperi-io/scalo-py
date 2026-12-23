@@ -4,7 +4,7 @@ Covers CI and emoji output, token-bucket throttling and buffered console writes.
 
 ## CI and emoji output
 
-`setup()` switches to ASCII-only output and disables colours when any of these are set: `CI=true`, `GITHUB_ACTIONS=true`, `GITLAB_CI=true`, `JENKINS_URL`, `CIRCLECI=true`, `TRAVIS=true`. GitHub Actions gets a custom sink that emits workflow commands -- `::error::`, `::warning::`, `::debug::` -- so log messages annotate the run UI. A command's text is percent-encoded, so a traceback stays one annotation, and plain output holding a `::` line goes between `::stop-commands::` markers.
+`setup()` writes no emojis and no colours when any of these are set: `CI=true`, `GITHUB_ACTIONS=true`, `GITLAB_CI=true`, `JENKINS_URL`, `CIRCLECI=true`, `TRAVIS=true`. GitHub Actions gets a custom sink that emits workflow commands -- `::error::`, `::warning::`, `::debug::` -- so log messages annotate the run UI. A command's text is percent-encoded, so a traceback stays one annotation, and plain output holding a `::` line goes between `::stop-commands::` markers.
 
 CI mode implies `use_emojis=False`. Override via `setup(ci_mode=False)` if you really need colours in CI. CI turns `auto` into text, and an explicit `json` still writes JSON.
 

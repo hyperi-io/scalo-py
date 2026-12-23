@@ -272,7 +272,8 @@ def parse_level(name: str | None) -> str | None:
     """
     if name is None or not name.strip():
         return None
-    key = name.strip().upper()
+    # upper() turns some letters outside ASCII into ASCII ones, a dotless i into I for one.
+    key = name.strip().upper() if name.isascii() else name
     level = _LEVEL_ALIASES.get(key, key)
     if level not in _LEVEL_NAMES:
         raise ValueError(f"unknown log level {name!r}: use trace, debug, info, warn, error, critical or 1-5")
@@ -315,7 +316,7 @@ class _Fields(dict):
             return _render_fields(self)
         if spec == "exception":
             text = getattr(self, "exception_text", "")
-            return f"\n{text}" if text else ""
+            return f"\n{text.translate(_TRACEBACK_ESCAPES)}" if text else ""
         return super().__format__(spec)
 
 
@@ -327,6 +328,8 @@ _FIELD_SCRUB_BUDGET = 64
 
 # A text line's message keeps tab, but any other control or line separator would forge a line or a terminal escape.
 _TEXT_ESCAPES = control_escapes(keep="\t")
+# A traceback spans lines, and a field value is already a JSON string on one line.
+_TRACEBACK_ESCAPES = control_escapes(keep="\t\n")
 
 
 def _scrub_strings(value, scrub: Callable[[str], str]):
@@ -351,7 +354,7 @@ def _render_field_value(value) -> str:
     text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
     # A space, `=` or `"` would split the pair; a control or separator character would break the line.
     if not text or not text.isprintable() or any(char in ' ="' for char in text):
-        return escape_line_breaks(escape_surrogates(json.dumps(text, ensure_ascii=False)))
+        return escape_surrogates(json.dumps(text, ensure_ascii=False)).translate(_TEXT_ESCAPES)
     return text
 
 
@@ -832,7 +835,7 @@ def _get_log_format(
     ``{extra:fields}`` and ``{extra:exception}`` format specs.
 
     Args:
-        is_file: True if logging to file (ASCII-only), False for console
+        is_file: True for a log file (no colour, no emojis), False for the console
         color_scheme: Color scheme to use ("solarized" or "loguru")
         ci_mode: True to use CI-compatible format (no colors, simple prefix)
 
@@ -841,7 +844,7 @@ def _get_log_format(
     """
     tail = "{extra:fields}{extra:exception}\n"
 
-    # File logging: Plain ASCII only (CHARS-POLICY.md requirement)
+    # A log file takes no colour codes.
     if is_file:
         return _fixed_format(
             "{time:YYYY-MM-DDTHH:mm:ss.SSS[Z]!UTC} [{level: <8}] {name}:{function}:{line} - {message}" + tail
@@ -1355,7 +1358,7 @@ def setup(
                 ),
             )
 
-    # Add file handler if specified (ALWAYS ASCII-only per CHARS-POLICY.md)
+    # A log file never takes emojis. Other text stays as it was logged.
     log_file = config.get("file")
     if log_file:
         file_format = _get_log_format(is_file=True, color_scheme=color_scheme)
