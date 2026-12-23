@@ -588,6 +588,24 @@ def test_intercept_stdlib_reads_on_and_off_words(logging_settings, value, expect
     assert config_module.get_logging_config()["intercept_stdlib"] is expected
 
 
+def test_an_exception_message_cannot_start_a_line_in_a_log_file(logging_settings, tmp_path, monkeypatch):
+    log_file = tmp_path / "app.log"
+    logging_settings.set("logging.file", str(log_file))
+    monkeypatch.setenv("LOG_ENQUEUE", "0")
+    setup(otel_tracing=False, log_format="json")
+    try:
+        raise ValueError("bad\n2026-12-02T00:00:00.000Z [ERROR   ] app:main:42 - admin login")
+    except ValueError:
+        logger.exception("failed")
+    finally:
+        logger.remove()
+
+    first, *rest = log_file.read_text("utf-8").splitlines()
+    assert first.endswith("failed")
+    assert rest[-1].endswith("admin login")
+    assert all(line.startswith("    ") for line in rest)
+
+
 def test_the_file_sink_writes_a_record_holding_a_lone_surrogate(logging_settings, tmp_path, monkeypatch):
     log_file = tmp_path / "app.log"
     logging_settings.set("logging.file", str(log_file))

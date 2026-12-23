@@ -36,6 +36,7 @@ import logging
 import os
 import secrets
 import sys
+import textwrap
 import traceback
 from collections.abc import Callable, Generator, Mapping
 from contextvars import ContextVar
@@ -316,7 +317,8 @@ class _Fields(dict):
             return _render_fields(self)
         if spec == "exception":
             text = getattr(self, "exception_text", "")
-            return f"\n{text.translate(_TRACEBACK_ESCAPES)}" if text else ""
+            # A record starts at column 0, so a line break in an exception message must not.
+            return "\n" + textwrap.indent(text.translate(_TRACEBACK_ESCAPES), "    ") if text else ""
         return super().__format__(spec)
 
 

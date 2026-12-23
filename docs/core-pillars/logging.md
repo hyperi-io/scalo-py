@@ -54,7 +54,7 @@ The filter never fails the record. A value whose `str()` raises renders as `<unp
 
 After the filter has run, `record["extra"]` holds the scrubbed fields as plain JSON data, which is what a sink you add yourself sees.
 
-A text line escapes its message too: LF and CR as `\n` and `\r`, every other control but tab, DEL, U+2028, U+2029 and the characters that reorder text (U+202A to U+202E, U+2066 to U+2069) as `\uXXXX`. A traceback keeps its line breaks and has the rest escaped. JSON writes both as logged.
+A text line escapes its message too: LF and CR as `\n` and `\r`, every other control but tab, DEL, U+2028, U+2029 and the characters that reorder text (U+202A to U+202E, U+2066 to U+2069) as `\uXXXX`. A traceback keeps its line breaks, each line indented by 4 spaces so an exception message can't pass for a log line, and has the rest escaped. JSON writes both as logged.
 
 ## JSON records
 
