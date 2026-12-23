@@ -27,7 +27,6 @@ ENV overrides:
 See docs/core-pillars/logging.md for examples and configuration details.
 """
 
-import bisect
 import contextlib
 import inspect
 import itertools
@@ -40,11 +39,10 @@ import textwrap
 import traceback
 from collections.abc import Callable, Generator, Mapping
 from contextvars import ContextVar
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
-from grippo.text import escape_line_breaks
 
 from scalo._env_compat import control_flag, control_var
 from scalo._ignored import note_ignored
@@ -54,11 +52,14 @@ from scalo.logger.buffer import (
     LogWriter,
     WriterConfig,
     cut_line,
+    cut_written,
     escape_surrogates,
     flush,
+    json_text,
     set_loguru_queued,
     tracing_level,
     utf8_length,
+    written_length,
 )
 from scalo.logger.filters import (
     RateLimitFilter,
@@ -68,8 +69,17 @@ from scalo.logger.filters import (
     credential_terms,
 )
 
+from .record_cap import (
+    ELIDED,
+    MAX_FIELD_DEPTH,
+    MAX_FIELD_STRINGS,
+    CappedRecord,
+    Cutter,
+    cap_record,
+    written_size,
+)
+from .scrub import LayeredScrubber, ValueScrubber
 from .scrub import Scrubber as _Scrubber
-from .scrub import ValueScrubber
 from .scrub_resolver import resolve_scrubber
 
 
@@ -305,9 +315,10 @@ class _Fields(dict):
         scrubbed_by: Identity of the scrubber that produced it, so a second sink skips the work.
         spans: The :func:`span` blocks open where the record was logged, outermost first, as
             (name, scrubbed fields) pairs.
+        audit: True when the caller bound an ``audit`` field, which the line's cap may have left out.
     """
 
-    __slots__ = ("exception_text", "message", "scrubbed_by", "spans")
+    __slots__ = ("audit", "exception_text", "message", "scrubbed_by", "spans")
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -315,6 +326,7 @@ class _Fields(dict):
         self.message: str | None = None
         self.scrubbed_by = 0
         self.spans: tuple[tuple[str, Any], ...] = ()
+        self.audit = False
 
     def __format__(self, spec: str) -> str:
         if spec == "fields":
@@ -322,15 +334,9 @@ class _Fields(dict):
         if spec == "exception":
             text = getattr(self, "exception_text", "")
             # A record starts at column 0, so a line break in an exception message must not.
-            return "\n" + textwrap.indent(text.translate(_TRACEBACK_ESCAPES), "    ") if text else ""
+            return "\n" + textwrap.indent(text.translate(_TRACEBACK_ESCAPES), " " * _TRACEBACK_INDENT) if text else ""
         return super().__format__(spec)
 
-
-# Containers nested deeper than this inside a field render as a placeholder.
-_MAX_FIELD_DEPTH = 32
-
-# Keys and strings a record scrubs inside its field containers, on the caller's thread.
-_FIELD_SCRUB_BUDGET = 64
 
 # A text line's message keeps tab, but any other control or line separator would forge a line or a terminal escape.
 _TEXT_ESCAPES = control_escapes(keep="\t")
@@ -349,10 +355,25 @@ def _scrub_strings(value, scrub: Callable[[str], str]):
     return value
 
 
-def _render_exception(exception) -> str:
-    """Format a loguru record's exception as the stdlib prints it, without the trailing newline."""
-    exc_type, value, tb = exception
-    return "".join(traceback.format_exception(exc_type, value, tb)).rstrip("\n")
+class _WholeMessage(traceback.TracebackException):
+    """Formats an exception's message and notes as one string, so a cut can't split a secret over a note's lines."""
+
+    def format_exception_only(self, **kwargs: Any) -> Generator[str]:
+        yield "".join(super().format_exception_only(**kwargs))
+
+
+def _exception_parts(exc_type, value, tb) -> list[str]:
+    """Format an exception as the stdlib prints it, a string for each frame or message, without the trailing newline."""
+    formatted = traceback.TracebackException(exc_type or type(value), value, tb, compact=True)
+    pending = [formatted]
+    while pending:
+        one = pending.pop()
+        # The stdlib builds each chained exception and group member as the base class.
+        one.__class__ = _WholeMessage
+        pending.extend(filter(None, (one.__cause__, one.__context__, *(one.exceptions or ()))))
+    parts = list(formatted.format())
+    parts[-1] = parts[-1].rstrip("\n")
+    return parts
 
 
 def _render_field_value(value) -> str:
@@ -374,42 +395,20 @@ def _utc_rfc3339(moment) -> str:
     return moment.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _json_text(value: Any) -> str:
-    """Return ``value`` as the JSON line writes it."""
-    text = json.dumps(value, default=str, ensure_ascii=False, separators=(",", ":"))
-    # A doubled backslash: some JSON readers reject a lone \udXXX escape.
-    text = escape_surrogates(text, "\\\\u")
-    # JSON leaves C1 controls and U+2028/U+2029 raw under ensure_ascii=False, and line splitters break on them.
-    return escape_line_breaks(text)
-
-
 # A field is never cut below this many bytes.
 _MIN_CUT_BYTES = 64
 
 
-def _written_length(text: str) -> int:
-    """Return the bytes ``text`` takes inside its quotes in a JSON line."""
-    return utf8_length(_json_text(text)) - 2
-
-
 def _cut_fields(fields: dict[str, Any], over: int) -> None:
     """Take ``over`` bytes out of ``fields``, from the longest top-level string first, the earlier of two equals."""
-    lengths = {key: _written_length(value) for key, value in fields.items() if isinstance(value, str)}
+    lengths = {key: written_length(value) for key, value in fields.items() if isinstance(value, str)}
     while over > 0 and lengths:
         key = max(lengths, key=lengths.__getitem__)
         length = lengths.pop(key)
         if length <= _MIN_CUT_BYTES:
             return
-        room = max(length - over, _MIN_CUT_BYTES)
-        # Every character takes a byte or more, so the cut is within the first `room` of them.
-        text = fields[key][:room]
-        written = _written_length(text)
-        if written > room:
-            kept = bisect.bisect_right(range(len(text)), room, key=lambda end: _written_length(text[:end])) - 1
-            text = text[:kept]
-            written = _written_length(text)
-        fields[key] = text
-        over -= length - written
+        fields[key] = cut_written(fields[key], max(length - over, _MIN_CUT_BYTES))
+        over -= length - written_length(fields[key])
 
 
 def _message_field(taken: Mapping[str, Any]) -> str:
@@ -438,6 +437,9 @@ def _json_line(record, root: Mapping[str, str], limit: int | None = None) -> str
     exception_text = getattr(extra, "exception_text", "")
     if exception_text:
         fields["exception"] = exception_text
+    if "truncated" in fields:
+        # It ends the fields, as in scalo-rs.
+        fields["truncated"] = fields.pop("truncated")
     entry: dict[str, Any] = {
         "timestamp": _utc_rfc3339(record["time"]),
         "level": tracing_level(record["level"].no),
@@ -451,13 +453,34 @@ def _json_line(record, root: Mapping[str, str], limit: int | None = None) -> str
         entry["span"] = spans[-1]
         entry["spans"] = spans
     entry.update(root)
-    line = _json_text(entry) + "\n"
+    line = json_text(entry) + "\n"
     if limit is not None and utf8_length(line) > limit:
         fields["truncated"] = True
-        _cut_fields(fields, utf8_length(_json_text(entry)) + 1 - limit)
-        line = _json_text(entry) + "\n"
+        _cut_fields(fields, utf8_length(json_text(entry)) + 1 - limit)
+        line = json_text(entry) + "\n"
     return line
 
+
+def _reserved_bytes(root: Mapping[str, str]) -> int:
+    """Return the bytes of a JSON line that hold no logged text, its module and file name aside."""
+    entry = {
+        "timestamp": "2026-01-01T00:00:00.000000Z",
+        "level": "ERROR",
+        "fields": {"message": "", "exception": "", "truncated": True},
+        "target": "",
+        "filename": "",
+        "line_number": 1_000_000,
+        "span": {},
+        "spans": [],
+        **root,
+    }
+    return utf8_length(json_text(entry)) + 1
+
+
+# A text line's time, level, function and line number, with a 24-bit colour code around each.
+_TEXT_RESERVED_BYTES = 320
+# The spaces before each line of a traceback in a text line.
+_TRACEBACK_INDENT = 4
 
 _SERVICE_ACCOUNT_NAMESPACE = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
 
@@ -477,8 +500,11 @@ def _pod_fields() -> dict[str, str]:
     return {key: value for key, value in found if value is not None}
 
 
-# The scrubber setup() resolved last, so span() hides what the sinks hide.
+_DEFAULT_MAX_BYTES = WriterConfig().max_line_bytes
+
+# The scrubber and cap setup() resolved last, so span() hides what the sinks hide.
 _span_scrubber: _Scrubber | None = None
+_span_max_bytes = _DEFAULT_MAX_BYTES
 
 
 _LOG_SPANS: ContextVar[tuple[tuple[str, dict[str, Any]], ...]] = ContextVar("scalo_log_spans", default=())
@@ -513,15 +539,39 @@ def _otel_span(name: str, fields: Mapping[str, Any]) -> contextlib.AbstractConte
         from opentelemetry import trace
     except ImportError:
         return contextlib.nullcontext()
+    attributes: dict[str, Any]
     try:
-        scrubbed = _scrubbed_fields(_current_scrubber(), dict(fields), names_only=False)
+        scrubber = _current_scrubber()
+        scrub, probe = _cut_scrubs(scrubber)
+        capped = cap_record(_span_max_bytes, scrub, probe=probe, message="", fields=fields)
+        _count_elided(scrubber, capped)
+        scrubbed = _scrubbed_fields(scrubber, capped.fields, names_only=False)
         attributes = {
             key: value if isinstance(value, str | bool | int | float) else json.dumps(value, default=str)
             for key, value in (scrubbed if isinstance(scrubbed, dict) else {}).items()
         }
+        truncated = capped.truncated
     except Exception as exc:
         attributes = {"fields": f"<not recorded: {type(exc).__name__} while scrubbing them>"}
-    return _scrubbed_otel_span(trace.get_tracer("scalo"), _scrubbed_for_span(lambda: name), attributes)
+        truncated = False
+    name, name_cut = _scrubbed_for_span(lambda: [name])
+    if truncated or name_cut:
+        attributes["truncated"] = True
+    return _scrubbed_otel_span(trace.get_tracer("scalo"), name, attributes)
+
+
+def _cut_scrubs(scrubber: _Scrubber) -> tuple[Callable[[str], str], Callable[[str], str]]:
+    """Return the scrubs for the text before a cut and past it, which count no match that isn't logged or counts again."""
+    if isinstance(scrubber, LayeredScrubber) and getattr(scrubber.scrub, "__func__", None) is LayeredScrubber.scrub:
+        return scrubber._scrub_before_cut, scrubber._scrub_uncounted
+    # A scrub() of the caller's own can mask more.
+    return scrubber.scrub, scrubber.scrub
+
+
+def _count_elided(scrubber: _Scrubber, capped: CappedRecord) -> None:
+    """Count the containers the cap elided, which the scrubber counts when it elides them itself."""
+    if capped.containers_elided and isinstance(scrubber, LayeredScrubber):
+        scrubber._metrics.inc_dropped("max_strings", capped.containers_elided)
 
 
 def _current_scrubber() -> _Scrubber:
@@ -532,16 +582,14 @@ def _current_scrubber() -> _Scrubber:
     return _span_scrubber
 
 
-def _scrubbed_fields(scrubber: _Scrubber, fields: dict, *, names_only: bool) -> Any:
+def _scrubbed_fields(scrubber: _Scrubber, fields: Mapping[Any, Any], *, names_only: bool) -> Any:
     """Return ``fields`` as scrubbed JSON-native data, a credential name's value masked even with ``names_only``."""
     if isinstance(scrubber, ValueScrubber):
         return scrubber.scrub_value(
-            fields, names_only=names_only, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
+            fields, names_only=names_only, max_depth=MAX_FIELD_DEPTH, max_strings=MAX_FIELD_STRINGS
         )
     names = credential_scrubber(credential_terms(), ("field",))
-    masked, _report = names.scrub_value(
-        fields, default=str, max_depth=_MAX_FIELD_DEPTH, max_strings=_FIELD_SCRUB_BUDGET
-    )
+    masked, _report = names.scrub_value(fields, default=str, max_depth=MAX_FIELD_DEPTH, max_strings=MAX_FIELD_STRINGS)
     return masked if names_only else _scrub_strings(masked, scrubber.scrub)
 
 
@@ -559,21 +607,30 @@ def _scrubbed_otel_span(tracer: Any, name: str, attributes: Mapping[str, Any]) -
         except Exception as exc:
             if current.is_recording():
                 # ruff reports exc as undefined in a lambda, though both run before the except block unbinds it.
-                message = _scrubbed_for_span(lambda: str(exc))  # noqa: F821
-                stacktrace = _scrubbed_for_span(lambda: "".join(traceback.format_exception(exc)))  # noqa: F821
-                current.record_exception(
-                    exc, attributes={"exception.message": message, "exception.stacktrace": stacktrace}
+                message, message_cut = _scrubbed_for_span(lambda: [str(exc)])  # noqa: F821
+                stacktrace, stacktrace_cut = _scrubbed_for_span(
+                    lambda: _exception_parts(type(exc), exc, exc.__traceback__)  # noqa: F821
                 )
+                recorded = {"exception.message": message, "exception.stacktrace": stacktrace}
+                if message_cut or stacktrace_cut:
+                    recorded["truncated"] = True
+                current.record_exception(exc, attributes=recorded)
                 current.set_status(Status(StatusCode.ERROR, f"{type(exc).__name__}: {message}"))
             raise
 
 
-def _scrubbed_for_span(render: Callable[[], str]) -> str:
-    """Return ``render()`` through the logger's scrubber, or a placeholder when either fails."""
+def _scrubbed_for_span(render: Callable[[], list[str]]) -> tuple[str, bool]:
+    """Return the text ``render()`` gives in parts, capped and scrubbed as the logger does it, and whether it was cut.
+
+    The text is a placeholder on a failure.
+    """
     try:
-        return escape_surrogates(_current_scrubber().scrub(render()))
+        scrubber = _current_scrubber()
+        scrub, probe = _cut_scrubs(scrubber)
+        capped = cap_record(_span_max_bytes, scrub, probe=probe, message="", exception=render(), fields={})
+        return escape_surrogates(scrubber.scrub(capped.exception)), capped.truncated
     except Exception as exc:
-        return f"<not recorded: {type(exc).__name__} while scrubbing it>"
+        return f"<not recorded: {type(exc).__name__} while scrubbing it>", False
 
 
 def _fixed_format(template: str) -> Callable[[Mapping[str, object]], str]:
@@ -632,6 +689,16 @@ def _writer_counters(metrics) -> dict[str, Any]:
         return {"dropped_counter": None, "write_error_counter": None}
 
 
+def _cut_text_line(message, limit: int) -> str:
+    """Return a formatted text line in at most ``limit`` bytes, its message cut first so the traceback stays."""
+    line, text = escape_surrogates(str(message)), escape_surrogates(message.record["message"])
+    over = utf8_length(line) - limit
+    if over > 0:
+        room = max(utf8_length(text) - over, _MIN_CUT_BYTES)
+        line = line.replace(text, cut_line(text, room + 1).removesuffix("\n"), 1)
+    return cut_line(line, limit)
+
+
 def _text_writer(stream, config: WriterConfig, **kwargs: Any) -> LogWriter:
     """Return a :class:`LogWriter` for the loguru-formatted text lines."""
 
@@ -642,7 +709,7 @@ def _text_writer(stream, config: WriterConfig, **kwargs: Any) -> LogWriter:
     return LogWriter(
         stream,
         config,
-        render=lambda message, limit: cut_line(str(message), limit),
+        render=_cut_text_line,
         report=report,
         **kwargs,
     )
@@ -656,6 +723,9 @@ def _add_emoji_to_record(
     masking_level: str = "simple",
     rate_limit_filter: ThrottleFilter | None = None,
     scrubber: _Scrubber | None = None,
+    max_bytes: int = _DEFAULT_MAX_BYTES,
+    reserved: int = 0,
+    indent: int = 0,
 ):
     """Create a filter function that adds emojis or converts them to text.
 
@@ -669,6 +739,9 @@ def _add_emoji_to_record(
         rate_limit_filter: The log throttle, shared by every sink, or None for none.
         scrubber: The :class:`Scrubber` to run. Its ``config.log_levels``, when it
             has one, says which levels have their text scrubbed.
+        max_bytes: The most text of one record to keep. See :mod:`scalo.logger.record_cap`.
+        reserved: The part of ``max_bytes`` the line's own keys, values and colour codes take.
+        indent: The bytes the line puts before each line of the traceback.
 
     Returns:
         Filter function for loguru
@@ -676,6 +749,7 @@ def _add_emoji_to_record(
     if scrubber is None:
         scrubber = resolve_scrubber(mask_sensitive=mask_sensitive, masking_level=masking_level)
     log_levels = getattr(getattr(scrubber, "config", None), "log_levels", None)
+    before_cut, past_cut = _cut_scrubs(scrubber)
 
     def _gated(level_name: str) -> bool:
         """Return True when text at this level is scrubbed."""
@@ -685,12 +759,36 @@ def _add_emoji_to_record(
         """Scrub one string, or return it as it is at a level the gate leaves off."""
         return scrubber.scrub(text) if _gated(level_name) else text
 
-    def _scrub_fields(extra: dict, level_name: str) -> Any:
+    def _scrub_fields(extra: Mapping[Any, Any], level_name: str) -> Any:
         """Return the record's fields as scrubbed JSON-native data, a credential name's value masked at every level."""
         return _scrubbed_fields(scrubber, extra, names_only=not _gated(level_name))
 
-    def _scrub_exception_chain(exc: BaseException | None, level_name: str) -> None:
-        """Scrub the string args of ``exc``, its causes, contexts and group members, in place."""
+    def _scrub_exception_chain(exc: BaseException | None, level_name: str) -> bool:
+        """Scrub the string args of ``exc``, its causes, contexts and group members, in place.
+
+        Together they keep ``max_bytes`` of text, as the record does. Returns True when one was cut.
+        """
+        room = max_bytes
+        cutter = Cutter(before_cut, past_cut)
+        cut = False
+
+        def scrub_arg(arg: Any) -> Any:
+            nonlocal room, cut
+            if not isinstance(arg, str) or not _gated(level_name):
+                return arg
+            if room <= 0:
+                cut = True
+                return ELIDED
+            size = written_size(arg, room)
+            if size > room:
+                # Half, which leaves the error that caused this one some of its text.
+                size = room // 2
+                arg = cutter.cut(arg, size)
+                cut = True
+            # A quoted argument and its comma.
+            room -= size + 4
+            return scrubber.scrub(arg)
+
         seen: set[int] = set()
         pending = [exc]
         while pending:
@@ -700,18 +798,52 @@ def _add_emoji_to_record(
             seen.add(id(current))
             # A type with read-only args keeps them; the rendered traceback is scrubbed regardless.
             with contextlib.suppress(AttributeError, TypeError):
-                current.args = tuple(_scrub_str(a, level_name) if isinstance(a, str) else a for a in current.args)
+                current.args = tuple(scrub_arg(arg) for arg in current.args)
             pending.extend((current.__cause__, current.__context__))
             if isinstance(current, BaseExceptionGroup):
                 pending.extend(current.exceptions)
+        return cut
 
-    def _scrubbed_traceback(exception, level_name: str) -> str:
-        """Return the record's traceback formatted and scrubbed, or a placeholder if that fails."""
+    def _traceback_parts(exception, level_name: str) -> tuple[list[str], bool]:
+        """Return the record's traceback a part at a time, or a placeholder if that fails, and whether text was cut."""
+        if exception is None:
+            return [], False
         try:
-            _scrub_exception_chain(exception.value, level_name)
-            return _scrub_str(_render_exception(exception), level_name)
+            cut = _scrub_exception_chain(exception.value, level_name)
+            return _exception_parts(*exception), cut
         except Exception as exc:
-            return f"<traceback not logged: {type(exc).__name__} while rendering it>"
+            return [f"<traceback not logged: {type(exc).__name__} while rendering it>"], False
+
+    def _capped(record, level_name: str) -> CappedRecord:
+        """Return the record's text cut to ``max_bytes``, or whole at a level the gate leaves off."""
+        parts, cut = _traceback_parts(record["exception"], level_name)
+        extra, spans = record["extra"], _LOG_SPANS.get()
+        if not _gated(level_name):
+            return CappedRecord(record["message"], "".join(parts), extra, spans, truncated=False)
+        try:
+            source = written_length(record["name"] or "") + written_length(record["file"].path) if reserved else 0
+            capped = cap_record(
+                max_bytes,
+                before_cut,
+                probe=past_cut,
+                message=record["message"],
+                exception=parts,
+                fields=extra,
+                spans=spans,
+                reserved=reserved + source,
+                indent=indent,
+            )
+            _count_elided(scrubber, capped)
+            return replace(capped, truncated=capped.truncated or cut)
+        except Exception as exc:
+            error = type(exc).__name__
+            return CappedRecord(
+                message=record["message"] if written_size(record["message"], max_bytes) <= max_bytes else ELIDED,
+                exception=f"<traceback not logged: {error} while rendering it>" if parts else "",
+                fields={"<fields not logged>": error},
+                spans=(("<spans not logged>", {"error": error}),) if spans else (),
+                truncated=True,
+            )
 
     # Every sink setup() adds shares one scrubber, so the first sink's filter does the work for all.
     scrubbed_by = id(scrubber)
@@ -729,28 +861,35 @@ def _add_emoji_to_record(
             return
 
         level_name = record["level"].name
+        capped = _capped(record, level_name)
         try:
-            record["message"] = _scrub_str(record["message"], level_name)
+            record["message"] = _scrub_str(capped.message, level_name)
         except Exception as exc:
             record["message"] = f"<message not logged: {type(exc).__name__} while scrubbing it>"
 
         fields = _Fields()
         fields.message = record["message"]
+        fields.audit = "audit" in extra
         record["message"] = record["message"].translate(_TEXT_ESCAPES)
-        if record["exception"] is not None:
-            fields.exception_text = _scrubbed_traceback(record["exception"], level_name)
         try:
-            fields.update(_scrub_fields(extra, level_name))
+            fields.exception_text = _scrub_str(capped.exception, level_name)
+        except Exception as exc:
+            fields.exception_text = f"<traceback not logged: {type(exc).__name__} while rendering it>"
+        try:
+            fields.update(_scrub_fields(capped.fields, level_name))
         except Exception as exc:
             fields.clear()
             fields["<fields not logged>"] = type(exc).__name__
         # The span stack is the caller's context, gone by the time an enqueued sink writes.
         try:
             fields.spans = tuple(
-                (name, _scrub_fields(span_fields, level_name)) for name, span_fields in _LOG_SPANS.get()
+                (_scrub_str(name, level_name), _scrub_fields(span_fields, level_name))
+                for name, span_fields in capped.spans
             )
         except Exception as exc:
             fields.spans = (("<spans not logged>", {"error": type(exc).__name__}),)
+        if capped.truncated:
+            fields["truncated"] = True
         fields.scrubbed_by = scrubbed_by
         record["extra"] = fields
 
@@ -1236,6 +1375,9 @@ def setup(
     writer_config = WriterConfig.from_mapping(config)
     writer_options = {"threaded": enqueue, **_writer_counters(metrics)}
 
+    global _span_max_bytes
+    _span_max_bytes = writer_config.max_line_bytes
+
     # Parameter, then auto-detect: get_logging_config() does not pass ci_mode.
     if ci_mode is None:
         ci_mode = config.get("ci_mode")  # Check config first
@@ -1311,6 +1453,8 @@ def setup(
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
                     scrubber=resolved_scrubber,
+                    max_bytes=writer_config.max_line_bytes,
+                    reserved=_reserved_bytes(root),
                 ),
             )
         elif use_github_actions_commands:
@@ -1332,6 +1476,7 @@ def setup(
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
                     scrubber=resolved_scrubber,
+                    max_bytes=writer_config.max_line_bytes,
                 ),
             )
         elif ci_mode:
@@ -1352,6 +1497,9 @@ def setup(
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
                     scrubber=resolved_scrubber,
+                    max_bytes=writer_config.max_line_bytes,
+                    reserved=_TEXT_RESERVED_BYTES,
+                    indent=_TRACEBACK_INDENT,
                 ),
             )
         else:
@@ -1371,6 +1519,9 @@ def setup(
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
                     scrubber=resolved_scrubber,
+                    max_bytes=writer_config.max_line_bytes,
+                    reserved=_TEXT_RESERVED_BYTES,
+                    indent=_TRACEBACK_INDENT,
                 ),
             )
 
@@ -1398,6 +1549,7 @@ def setup(
                 masking_level=masking_level,
                 rate_limit_filter=rate_limit_filter,
                 scrubber=resolved_scrubber,
+                max_bytes=writer_config.max_line_bytes,
             ),  # Convert emojis to text for machine-readable logs
         )
 

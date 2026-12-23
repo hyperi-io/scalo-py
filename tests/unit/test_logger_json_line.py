@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from common.grippo_panics import PanicError
-from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
+from common.log_capture import LOGGER_ENV_VARS, StreamDouble, adopt_logger_config, preserved_stdlib_logging
 from loguru import logger
 
 from scalo.logger.logger import _pod_fields, flush, log, setup, span
@@ -23,6 +23,7 @@ LOGGER_MODULE = sys.modules["scalo.logger.logger"]
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 FIXTURE = json.loads((FIXTURES / "json_log_line_parity.json").read_text("utf-8"))
 FIELDS = json.loads((FIXTURES / "json_log_fields_parity.json").read_text("utf-8"))
+LINE_CAP = json.loads((FIXTURES / "json_log_line_cap.json").read_text("utf-8"))["rows"]
 
 # The fixture's tracing level names, as loguru names them.
 _LOGURU_LEVEL = {"WARN": "WARNING"}
@@ -33,9 +34,28 @@ def _isolate(monkeypatch):
     for name in LOGGER_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOG_ENQUEUE", "0")
+    # setup() replaces both for span(), and monkeypatch puts them back.
+    monkeypatch.setattr(LOGGER_MODULE, "_span_scrubber", None)
+    monkeypatch.setattr(LOGGER_MODULE, "_span_max_bytes", 16_000)
     with preserved_stdlib_logging():
         yield
         logger.remove()
+
+
+@pytest.fixture
+def exported(monkeypatch):
+    """Return a function that returns the OpenTelemetry spans ended so far."""
+    pytest.importorskip("opentelemetry.sdk")
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
+    return exporter.get_finished_spans
 
 
 def _setup(monkeypatch, **kwargs) -> StreamDouble:
@@ -160,23 +180,13 @@ def test_pod_keys_follow_scalo_rs_runtime_context(monkeypatch, tmp_path, env, co
     assert module._pod_fields() == expected
 
 
-def test_a_span_opens_an_otel_span_scrubbed_as_a_log_line_is(monkeypatch):
-    pytest.importorskip("opentelemetry.sdk")
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
+def test_a_span_opens_an_otel_span_scrubbed_as_a_log_line_is(monkeypatch, exported):
 
     url = "postgres://app:hunter2@db/x"
     with span(f"load {url}", batch_id="b-7", password="hunter2", rows=[1, 2], count=3, url=url, nested={"to": url}):
         pass
 
-    (finished,) = exporter.get_finished_spans()
+    (finished,) = exported()
     masked = "postgres://app:[CREDENTIAL_FIELD_REDACTED]@db/x"
     assert finished.name == f"load {masked}"
     assert dict(finished.attributes or {}) == {
@@ -190,21 +200,11 @@ def test_a_span_opens_an_otel_span_scrubbed_as_a_log_line_is(monkeypatch):
 
 
 @pytest.mark.parametrize("fault", [RuntimeError, PanicError])
-def test_a_span_whose_fields_cannot_be_scrubbed_runs_its_block_and_exports_none(monkeypatch, fault):
-    pytest.importorskip("opentelemetry.sdk")
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
+def test_a_span_whose_fields_cannot_be_scrubbed_runs_its_block_and_exports_none(monkeypatch, exported, fault):
     class Broken:
         def scrub(self, text: str) -> str:
             raise fault(text)
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
     # The package exports a `logger` object over its `logger` module.
     monkeypatch.setattr(sys.modules["scalo.logger.logger"], "_span_scrubber", Broken())
     ran = False
@@ -212,7 +212,7 @@ def test_a_span_whose_fields_cannot_be_scrubbed_runs_its_block_and_exports_none(
         ran = True
 
     assert ran
-    (finished,) = exporter.get_finished_spans()
+    (finished,) = exported()
     assert finished.name == f"<not recorded: {fault.__name__} while scrubbing it>"
     assert dict(finished.attributes or {}) == {"fields": f"<not recorded: {fault.__name__} while scrubbing them>"}
 
@@ -239,30 +239,100 @@ def test_log_with_a_colour_takes_any_message(monkeypatch, message):
     assert json.loads(line)["fields"]["message"] == message
 
 
-def test_a_span_records_an_escaping_exception_scrubbed(monkeypatch):
-    pytest.importorskip("opentelemetry.sdk")
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(trace, "get_tracer", lambda name, *_args, **_kwargs: provider.get_tracer(name))
+@pytest.mark.parametrize("rest", ["", " word" * 20_000], ids=["short", "over-the-cap"])
+def test_a_span_records_an_escaping_exception_scrubbed(monkeypatch, exported, rest):
     _setup(monkeypatch)
     password = "FAKEPASSWORD"
 
     with pytest.raises(ConnectionError), span("db"):
-        raise ConnectionError(f"cannot connect to postgres://app:{password}@db/x")
+        raise ConnectionError(f"cannot connect to postgres://app:{password}@db/x{rest}")
 
-    (finished,) = exporter.get_finished_spans()
+    (finished,) = exported()
     (event,) = finished.events
     attributes = dict(event.attributes or {})
     assert event.name == "exception"
     assert attributes["exception.type"] == "ConnectionError"
     masked = "cannot connect to postgres://app:[CREDENTIAL_FIELD_REDACTED]@db/x"
-    assert attributes["exception.message"] == masked
-    assert finished.status.status_code is trace.StatusCode.ERROR
-    assert finished.status.description == f"ConnectionError: {masked}"
-    assert password not in str(attributes["exception.stacktrace"])
+    message = str(attributes["exception.message"])
+    assert message.startswith(masked) if rest else message == masked
+    assert finished.status.status_code.name == "ERROR"
+    assert finished.status.description == f"ConnectionError: {message}"
+    # Cut before the scrub, whose mask is longer than the password.
+    assert max(len(str(attributes[key])) for key in ("exception.message", "exception.stacktrace")) <= 16_100
+    assert password not in message + str(attributes["exception.stacktrace"])
+
+
+def test_a_long_span_is_cut_to_the_configured_line_and_marked(monkeypatch, exported, tmp_path):
+    adopt_logger_config(tmp_path, max_line_bytes=4000)
+    _setup(monkeypatch)
+
+    with span("short", q="v"):
+        pass
+    with span("long", sql="word " * 2000):
+        pass
+    with span("name " * 2000):
+        pass
+    with pytest.raises(ValueError, match="word"), span("raises"):
+        raise ValueError("word " * 2000)
+
+    short, long, named, raises = exported()
+    assert dict(short.attributes) == {"q": "v"}
+    assert long.attributes["truncated"] is True
+    assert 3000 < len(long.attributes["sql"]) <= 4000
+    assert named.attributes["truncated"] is True
+    assert 3000 < len(named.name) <= 4000
+    assert raises.events[0].attributes["truncated"] is True
+    assert "truncated" not in raises.attributes
+
+
+def _cap_value(value):
+    if not isinstance(value, dict):
+        return value
+    return "".join(map(_cap_value, value["parts"])) if "parts" in value else value["text"] * value["times"]
+
+
+def _cap_fields(row) -> dict:
+    fields = {}
+    for name, value, *count in row["fields"]:
+        whole = _cap_value(value)
+        fields.update({f"{name}{at}": whole for at in range(count[0])} if count else {name: whole})
+    return fields
+
+
+def test_truncated_ends_the_fields_of_a_cut_record_with_a_traceback(monkeypatch):
+    stream = _setup(monkeypatch)
+    try:
+        raise ValueError("bad")
+    except ValueError:
+        logger.bind(user="ann").exception("word " * 8000)
+
+    flush()
+    fields = json.loads(stream.getvalue())["fields"]
+    assert list(fields) == ["message", "user", "exception", "truncated"]
+
+
+@pytest.mark.parametrize("row", LINE_CAP, ids=[row["name"] for row in LINE_CAP])
+def test_a_long_record_is_cut_as_scalo_rs_cuts_it(monkeypatch, row):
+    stream = _setup(monkeypatch, service_name="a-service-with-a-long-name", service_version="12.34.56-rc.1")
+    logged = _cap_fields(row)
+    message = logged.pop("message")
+    logger.bind(**logged).info(message)
+
+    flush()
+    line = stream.getvalue()
+    fields = json.loads(line)["fields"]
+    assert len(line.encode("utf-8")) <= 16_000
+    assert fields["truncated"] is True
+    assert not [text for text in row.get("never", ()) if text in line]
+    for name, want in row["want"].items():
+        whole = {"message": message, **logged}[name]
+        if want == "whole":
+            assert fields[name] == whole
+        elif want == "cut":
+            assert whole.startswith(fields[name])
+            assert whole[len(fields[name])].isspace()
+            assert len(fields[name]) > 64
+        elif want == "gone":
+            assert name not in fields
+        else:
+            assert fields[name] == want

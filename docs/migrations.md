@@ -70,6 +70,14 @@ An outage logs one warning when it starts (or one info line when `on_connect_fai
 
 **Consumer adjustment** -- an alert that counts these lines sees one an outage. Alert on `healthy` for an outage that goes on.
 
+## 2.32.56 -- A long log record is cut before it is scrubbed (BEHAVIOUR CHANGE)
+
+A record that would pass `max_line_bytes` (16,000 by default) as a JSON line is cut before the scrub and marked `truncated: true`. Only the written console line was cut before. The log file, GitHub Actions output and `span()` attributes on a trace get shorter past that length.
+
+The string arguments of a logged exception, its causes and its group members share `max_line_bytes`. One that doesn't fit is cut on the exception itself. Any after the room runs out read `<elided>`. See [Long records](core-pillars/logging-output.md#long-records).
+
+**Consumer adjustment** -- raise `logger.max_line_bytes` if a log file must hold longer records. Don't read an exception's arguments back after logging it.
+
 ## 2.32.56 -- Kafka offset queries use no consumer group (BEHAVIOUR CHANGE)
 
 `describe_topic`, `get_watermark_offsets`, `get_topic_message_count` and `get_offsets_for_times` built a consumer in the group `<group.id>-admin` and closed it. On a TLS or SASL broker that could log `FAIL [thrd:GroupCoordinator]` on a healthy connection. They ask through the admin client. `KafkaAdmin`'s offset resets read the offsets the same way.

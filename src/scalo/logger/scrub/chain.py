@@ -19,7 +19,7 @@ import secrets
 import threading
 import time
 import warnings
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -266,10 +266,10 @@ class LayeredScrubber:
                 self._metrics.set_skipped("secret", name)
         self._metrics.set_pattern_version("grippo", version("grippo"))
 
-    def _count(self, report: grippo.Report) -> None:
+    def _count(self, report: grippo.Report, kinds: Collection[str] = ("redacted", "observed")) -> None:
         """Add one scrub's report to the match and redaction counters."""
         for rule, layer, kind, count in report.counts():
-            if kind in ("redacted", "observed"):
+            if kind in kinds:
                 label = grippo.rule_token(rule)
                 self._metrics.inc_match(layer, label, count)
                 if kind == "redacted":
@@ -296,12 +296,26 @@ class LayeredScrubber:
         """
         if not self._config.enabled or not text:
             return text
-        scrubber = self._scrubbers()[0]
         if not self._metrics.enabled:
-            return self._timed(lambda: scrubber.scrub_text_or_none(text)) or text
+            return self._scrub_uncounted(text)
+        scrubber = self._scrubbers()[0]
         out, report = self._timed(lambda: scrubber.scrub_text(text))
         self._count(report)
         return out
+
+    def _scrub_before_cut(self, text: str) -> str:
+        """Return what :meth:`scrub` returns, counting what it masks and not what it leaves for the next scrub to find."""
+        if not self._config.enabled or not text or not self._metrics.enabled:
+            return self._scrub_uncounted(text)
+        out, report = self._timed(lambda: self._scrubbers()[0].scrub_text(text))
+        self._count(report, kinds=("redacted",))
+        return out
+
+    def _scrub_uncounted(self, text: str) -> str:
+        """Return what :meth:`scrub` returns, adding nothing to the match and redaction counters."""
+        if not self._config.enabled or not text:
+            return text
+        return self._timed(lambda: self._scrubbers()[0].scrub_text_or_none(text)) or text
 
     def scrub_value(self, value: object, *, names_only: bool = False, max_depth: int, max_strings: int) -> Any:
         """Return a copy of ``value`` as JSON-native data, scrubbed as a log record's fields are.
