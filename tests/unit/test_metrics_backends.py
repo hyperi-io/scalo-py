@@ -8,14 +8,26 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from scalo.logger import logger
 from scalo.metrics import MetricsManager, create_metrics
+from scalo.metrics.base import NoOpMetric
 from scalo.metrics.opentelemetry_backend import OpenTelemetryBackend
 from scalo.metrics.prometheus import PrometheusMetrics
 from scalo.metrics.prometheus_backend import PrometheusBackend
+
+
+@pytest.fixture
+def caplog_loguru():
+    """The lines logged while the test runs."""
+    lines: list[str] = []
+    sink = logger.add(lines.append, format="{message}")
+    yield lines
+    logger.remove(sink)
 
 
 class TestPrometheusBackend:
@@ -542,3 +554,110 @@ def test_two_threads_creating_one_gauge_get_the_same_one(monkeypatch, backend):
         assert handles[0] is handles[1]
     finally:
         metrics.stop_auto_update()
+
+
+def _samples(metrics, prefix):
+    """Return each scraped sample named ``prefix...`` as {(name, its declared labels): value}."""
+    from prometheus_client.parser import text_string_to_metric_families
+
+    return {
+        (
+            sample.name,
+            tuple(sorted((k, v) for k, v in sample.labels.items() if not k.startswith("otel_"))),
+        ): sample.value
+        for family in text_string_to_metric_families(metrics.metrics_text)
+        for sample in family.samples
+        if sample.name.startswith(prefix) and not sample.name.endswith("_created")
+    }
+
+
+@otel_required
+@pytest.mark.parametrize("backend", ["prometheus", "opentelemetry"])
+def test_the_same_metric_code_gives_the_same_series_on_both_backends(backend):
+    prefix = f"both_{backend}"
+    metrics = create_metrics(f"both-{backend}", backend=backend)
+    counter = metrics.counter(f"{prefix}_errors_total", "Errors", labels=["area", "kind"])
+    gauge = metrics.gauge(f"{prefix}_level", "Level", labels=["area"])
+    plain = metrics.gauge(f"{prefix}_plain", "Plain")
+    histogram = metrics.histogram(f"{prefix}_took_seconds", "Took", labels=["area"])
+
+    counter.labels("db", "timeout").inc(2)
+    with pytest.raises(KeyError), counter.labels(area="db", kind="timeout").count_exceptions(KeyError):
+        raise KeyError("x")
+    with pytest.raises(ValueError, match="x"), counter.labels("db", "timeout").count_exceptions(KeyError):
+        raise ValueError("x")
+    with histogram.labels("db").time():
+        pass
+
+    @histogram.labels("db").time()
+    def work():
+        return "done"
+
+    assert work() == "done"
+    with gauge.labels("busy").track_inprogress():
+        assert _samples(metrics, f"{prefix}_level")[(f"{prefix}_level", (("area", "busy"),))] == 1
+    gauge.labels("read").set_function(lambda: 7)
+    with gauge.labels("timed").time():
+        pass
+    for area in ("gone", "matched"):
+        gauge.labels(area).set(1)
+    gauge.remove("gone")
+    gauge.remove_by_labels({"area": "matched"})
+    before = time.time()
+    plain.set_to_current_time()
+
+    found = _samples(metrics, prefix)
+    assert found[(f"{prefix}_errors_total", (("area", "db"), ("kind", "timeout")))] == 3
+    assert found[(f"{prefix}_took_seconds_count", (("area", "db"),))] == 2
+    assert found[(f"{prefix}_plain", ())] >= before
+    levels = {labels[0][1]: value for (name, labels), value in found.items() if name == f"{prefix}_level"}
+    assert levels.keys() == {"busy", "read", "timed"}
+    assert (levels["busy"], levels["read"]) == (0, 7)
+
+    gauge.clear()
+    assert not _samples(metrics, f"{prefix}_level")
+    with pytest.raises(ValueError):
+        counter.labels("db")
+    with pytest.raises(ValueError):
+        counter.labels("db", kind="timeout")
+
+
+@otel_required
+def test_an_opentelemetry_counter_or_histogram_keeps_its_series_and_warns_once(caplog_loguru):
+    metrics = create_metrics("otel-keeps-series", backend="opentelemetry")
+    counter = metrics.counter("otel_kept_total", "Kept", labels=["area"])
+    counter.labels("db").inc()
+
+    counter.remove("db")
+    counter.remove_by_labels({"area": "db"})
+    counter.clear()
+
+    assert _samples(metrics, "otel_kept_total") == {("otel_kept_total", (("area", "db"),)): 1}
+    assert sum("can't remove" in line for line in caplog_loguru) == 1
+
+
+@otel_required
+def test_a_gauge_function_that_fails_leaves_the_other_series(caplog_loguru):
+    metrics = create_metrics("otel-gauge-function", backend="opentelemetry")
+    gauge = metrics.gauge("otel_function_level", "Level", labels=["area"])
+    gauge.labels("bad").set_function(lambda: 1 / 0)
+    gauge.labels("good").set(4)
+
+    assert _samples(metrics, "otel_function_level") == {("otel_function_level", (("area", "good"),)): 4}
+    assert any("function failed" in line for line in caplog_loguru)
+
+
+def test_metrics_that_are_off_take_every_call():
+    metric = NoOpMetric()
+
+    @metric.time()
+    def work():
+        return "done"
+
+    with metric.labels("a").count_exceptions(), metric.track_inprogress():
+        metric.set_to_current_time()
+        metric.set_function(lambda: 1)
+        metric.remove("a")
+        metric.remove_by_labels({"a": "b"})
+        metric.clear()
+    assert work() == "done"

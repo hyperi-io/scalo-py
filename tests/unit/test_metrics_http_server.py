@@ -1,5 +1,8 @@
 """HttpServerMetricsMiddleware against real FastAPI and Starlette apps and the Prometheus backend."""
 
+import asyncio
+import contextlib
+
 import httpx
 import pytest
 from fastapi import APIRouter, FastAPI
@@ -88,6 +91,68 @@ async def test_a_handler_that_raises_is_recorded_as_a_500():
 
     assert response.status_code == 500
     assert _count(metrics=metrics, endpoint="/boom", method="GET", status_code="500") == 1.0
+
+
+async def _run(metrics: MetricsManager, app, messages: list[dict]) -> list[dict]:
+    """Drive the middleware over ``app`` with the client's ``messages``, and return what the app sent."""
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        return messages.pop(0)
+
+    async def send(message) -> None:
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/raw", "headers": []}
+    await HttpServerMetricsMiddleware(app, metrics=metrics)(scope, receive, send)
+    return sent
+
+
+@pytest.mark.parametrize(
+    ("messages", "raises", "status_code"),
+    [
+        ([{"type": "http.disconnect"}], True, "499"),
+        ([{"type": "http.disconnect"}], False, "499"),
+        ([{"type": "http.request"}], True, "500"),
+    ],
+    ids=["disconnect-then-raise", "disconnect-then-return", "raise"],
+)
+async def test_a_client_that_leaves_before_the_answer_is_not_a_500(messages, raises, status_code):
+    metrics = create_metrics("http-server-abort", backend="prometheus")
+
+    async def app(scope, receive, send):
+        await receive()
+        if raises:
+            raise RuntimeError("no answer")
+
+    with contextlib.suppress(RuntimeError):
+        await _run(metrics, app, messages)
+
+    assert _count(metrics=metrics, endpoint=UNMATCHED_ROUTE, method="GET", status_code=status_code) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("content_type", "whole"),
+    [(b"text/event-stream; charset=utf-8", False), (b"application/json", True)],
+    ids=["event-stream", "other"],
+)
+async def test_an_event_stream_is_timed_to_its_headers(content_type, whole):
+    metrics = create_metrics("http-server-stream", backend="prometheus")
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"Content-Type", content_type)]})
+        await asyncio.sleep(0.2)
+        await send({"type": "http.response.body", "body": b"data: x"})
+
+    sent = await _run(metrics, app, [])
+
+    (total,) = [
+        float(line.split()[-1])
+        for line in metrics.metrics_text.splitlines()
+        if line.startswith("http_server_request_duration_seconds_sum{")
+    ]
+    assert [message["type"] for message in sent] == ["http.response.start", "http.response.body"]
+    assert (total >= 0.2) is whole
 
 
 async def test_an_unrouted_path_folds_into_one_series():

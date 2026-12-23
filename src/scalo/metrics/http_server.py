@@ -44,6 +44,9 @@ _MAX_MOUNT_DEPTH = 16
 
 _KNOWN_METHODS = frozenset({"CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE"})
 
+# nginx's code for a client that closed the connection before it was answered.
+CLIENT_CLOSED_REQUEST = 499
+
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
@@ -185,6 +188,14 @@ def route_template(scope: Scope, *, unresolved: str | None = None) -> str:
     return template if unresolved is None else unresolved
 
 
+def _is_event_stream(message: Message) -> bool:
+    """Whether a response's headers say it is a server-sent event stream."""
+    return any(
+        name.lower() == b"content-type" and value.lower().startswith(b"text/event-stream")
+        for name, value in message.get("headers", ())
+    )
+
+
 def _method(scope: Scope) -> str:
     """The request method, with anything non-standard folded into ``_OTHER``."""
     method = str(scope.get("method", "")).upper()
@@ -204,6 +215,10 @@ class HttpServerMetricsMiddleware:
     ``UNRESOLVED_ROUTE``: a parameter in an included router's prefix, a mount
     inside an included router, a router prefix below a parameterised mount, or a
     value its convertor rewrites.
+
+    A ``text/event-stream`` response is timed up to its headers, because the stream lasts
+    as long as the client listens. A client that disconnects before the response starts is
+    recorded as ``CLIENT_CLOSED_REQUEST``.
 
     Args:
         app: The ASGI app to wrap.
@@ -230,18 +245,34 @@ class HttpServerMetricsMiddleware:
             await self._app(scope, receive, send)
             return
 
-        # A handler that raises before responding is recorded as the 500 the server sends.
-        status = {"code": 500}
+        status: int | None = None
+        elapsed: float | None = None
+        disconnected = False
+
+        async def recording_receive() -> Message:
+            nonlocal disconnected
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                disconnected = True
+            return message
 
         async def recording_send(message: Message) -> None:
+            nonlocal status, elapsed
             if message["type"] == "http.response.start":
-                status["code"] = message["status"]
+                status = message["status"]
+                if _is_event_stream(message):
+                    elapsed = time.perf_counter() - started
             await send(message)
 
         started = time.perf_counter()
         try:
-            await self._app(scope, receive, recording_send)
+            await self._app(scope, recording_receive, recording_send)
         finally:
+            if elapsed is None:
+                elapsed = time.perf_counter() - started
+            if status is None:
+                # A handler that raises before responding is recorded as the 500 the server sends.
+                status = CLIENT_CLOSED_REQUEST if disconnected else 500
             try:
                 endpoint = route_template(scope, unresolved=UNRESOLVED_ROUTE)
             except Exception:
@@ -250,6 +281,6 @@ class HttpServerMetricsMiddleware:
             labelled = self._duration.labels(
                 endpoint=endpoint,
                 method=_method(scope=scope),
-                status_code=str(status["code"]),
+                status_code=str(status),
             )
-            labelled.observe(time.perf_counter() - started)
+            labelled.observe(elapsed)

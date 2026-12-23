@@ -153,6 +153,23 @@ class NoOpMetric:
         """No-op timer context manager."""
         return self
 
+    count_exceptions = track_inprogress = time
+
+    def set_to_current_time(self, *args, **kwargs):
+        """No-op set to the current time."""
+
+    def set_function(self, *args, **kwargs):
+        """No-op set_function."""
+
+    def remove(self, *args, **kwargs):
+        """No-op remove."""
+
+    remove_by_labels = clear = remove
+
+    def __call__(self, function):
+        """Return ``function`` as it is, where ``time()`` or its like is a decorator."""
+        return function
+
     def __enter__(self):
         """No-op context manager entry."""
         return self
