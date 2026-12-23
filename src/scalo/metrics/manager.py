@@ -81,9 +81,12 @@ class MetricsManager:
             backend = control_var("METRICS_BACKEND")
         if backend is None:
             try:
-                backend = _settings_metrics().get("backend", "opentelemetry")
+                backend = _settings_metrics().get("backend")
             except Exception:
-                backend = "opentelemetry"
+                backend = None
+        self._backend_chosen = backend is not None
+        if backend is None:
+            backend = "opentelemetry"
 
         self._actual_backend = backend  # Will be updated if fallback occurs
         self._backend = self._create_backend(backend, app_name, enable_auto_update, update_interval)
@@ -97,7 +100,8 @@ class MetricsManager:
         if hasattr(self._backend, "http"):
             self.http = self._backend.http
 
-        logger.info(f"Metrics initialized: backend={self._actual_backend}, app={app_name}")
+        if self.enabled:
+            logger.info(f"Metrics initialized: backend={self._actual_backend}, app={app_name}")
 
     @staticmethod
     def _resolve_namespace(explicit: str | None) -> str:
@@ -163,8 +167,9 @@ class MetricsManager:
                 self._actual_backend = "opentelemetry"
                 return OpenTelemetryBackend(app_name=app_name, config=self.backend_config)
 
-            logger.error("OpenTelemetry backend not available. Install with: pip install scalo[metrics]")
-            logger.warning("Falling back to Prometheus backend")
+            if self._backend_chosen:
+                logger.error("OpenTelemetry backend not available. Install with: pip install scalo[metrics]")
+                logger.warning("Falling back to Prometheus backend")
             from .prometheus_backend import PrometheusBackend
 
             self._actual_backend = "prometheus"

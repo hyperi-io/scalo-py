@@ -701,7 +701,9 @@ class PrometheusMetrics:
             update_interval: Seconds between metric updates (default: 5)
         """
         if not PROMETHEUS_AVAILABLE:
-            logger.warning("Prometheus metrics disabled (prometheus_client not installed)")
+            logger.warning(
+                "Metrics are off: prometheus_client is not installed. Install with: pip install scalo[metrics]"
+            )
             self.enabled = False
             # Set the attributes the lifecycle methods touch before bailing.
             # Without them, stop_auto_update() and get_custom_metric() raise

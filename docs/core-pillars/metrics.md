@@ -45,9 +45,7 @@ Stick to Prometheus conventions. The OTel backend renames metrics in its `PROMET
 
 Backend resolves in this priority: explicit `backend=` arg, then the
 `METRICS_BACKEND` env var, then `settings.metrics.backend`, then
-`"opentelemetry"`. If OTel SDK imports fail (extras not installed),
-the manager logs a warning and falls back to the Prometheus backend so
-metrics keep working.
+`"opentelemetry"`. Without the OTel SDK the manager uses the Prometheus backend, and logs an error only where you chose `opentelemetry`. With no `metrics` extra at all, metrics are off and one warning says so.
 
 The env var is subject to the env prefix like every other control var:
 bare `METRICS_BACKEND` by default, or `<PREFIX>_METRICS_BACKEND` when
