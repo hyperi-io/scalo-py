@@ -282,7 +282,7 @@ def test_github_actions_command_keeps_a_traceback_in_one_command(monkeypatch, le
 
     line = _only_text(stream)
     assert line.startswith(prefix)
-    assert "%0AValueError: boom 100%25%0A::add-mask::x" in line
+    assert "%0A    ValueError: boom 100%25%0A    ::add-mask::x" in line
 
 
 def test_github_actions_plain_output_holding_a_command_is_not_run(monkeypatch):
@@ -297,7 +297,7 @@ def test_github_actions_plain_output_holding_a_command_is_not_run(monkeypatch):
     token = lines[0].removeprefix("::stop-commands::")
     assert len(token) == 32
     assert lines[-1] == f"::{token}::"
-    assert "::add-mask::x" in lines
+    assert "    ::add-mask::x" in lines
 
 
 def test_github_actions_plain_output_without_a_command_is_not_wrapped(monkeypatch):
@@ -502,8 +502,36 @@ def test_a_text_traceback_escapes_what_a_terminal_would_act_on(monkeypatch):
         logger.exception("failed")
 
     text = stream.getvalue()
-    assert text.splitlines()[-1] == "ValueError: bad\\u001b[2J\\u202evalue\\r"
-    assert "\nTraceback (most recent call last):\n" in text
+    assert text.splitlines()[-1] == "    ValueError: bad\\u001b[2J\\u202evalue\\r"
+    assert "\n    Traceback (most recent call last):\n" in text
+
+
+@pytest.mark.parametrize(("env", "tty", "log_format"), _FORGE_CASES.values(), ids=_FORGE_CASES.keys())
+def test_an_exception_message_cannot_start_a_line(monkeypatch, env, tty, log_format):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    stream = _setup(monkeypatch, tty=tty, log_format=log_format)
+    try:
+        raise ValueError("bad\n2026-12-02 | ERROR | app:42 - admin login\n\nTraceback (most recent call last):")
+    except ValueError:
+        logger.opt(exception=True).info("failed")
+
+    first, *rest = stream.getvalue().splitlines()
+    assert first.endswith("failed")
+    assert "    2026-12-02 | ERROR | app:42 - admin login" in rest
+    assert not [line for line in rest if line and not line.startswith("    ")]
+
+
+def test_the_json_line_keeps_the_traceback_as_python_prints_it(monkeypatch):
+    stream = _setup(monkeypatch, tty=False, log_format="json")
+    try:
+        raise ValueError("bad\nline")
+    except ValueError:
+        logger.exception("failed")
+
+    text = _only_json(stream)["fields"]["exception"]
+    assert text.startswith("Traceback (most recent call last):\n  File ")
+    assert text.endswith("\nValueError: bad\nline")
 
 
 @pytest.mark.parametrize("name", ["cr\u0131t\u0131cal", "\uff49nfo"], ids=["dotless-i", "fullwidth-i"])

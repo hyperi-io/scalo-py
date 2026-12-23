@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.56 -- A text log indents its tracebacks (BEHAVIOUR CHANGE)
+
+Each line of a traceback in a text log starts with 4 spaces, on the console and in a log file. A line break in an exception message started a line that could pass for a log record. JSON lines are unchanged.
+
+**Consumer adjustment** -- change a parser that looks for `Traceback` at the start of a line.
+
 ## 2.32.56 -- The container manifest writes text outside ASCII as itself (BEHAVIOUR CHANGE)
 
 `container-manifest.json` writes a label such as `Kafé loader` as it is, as scalo-rs does. It was written with a `\u00e9` escape.
