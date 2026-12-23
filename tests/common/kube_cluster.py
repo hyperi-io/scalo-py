@@ -47,7 +47,12 @@ _K3S_ARGS = (
     "--disable-network-policy",
     "--disable-cloud-controller",
 )
-_READY_DEADLINE_SECS = 120.0
+# At first boot two controllers race to record the kubernetes Service's address, and the loser stops the API
+# server a minute later ("already exists" in repairip.go). A second start finds the address recorded.
+_K3S_COMMAND = " ".join(("k3s", *_K3S_ARGS))
+_K3S_START = f"{_K3S_COMMAND} || exec {_K3S_COMMAND}"
+# Room for that minute and two starts.
+_READY_DEADLINE_SECS = 180.0
 _ADMIN = "scalo-test-admin"
 
 
@@ -63,7 +68,8 @@ def k3s_spec() -> ServiceSpec:
         startup_timeout=_READY_DEADLINE_SECS,
         ready=ExecReady(("kubectl", "get", "--raw", "/readyz"), "ok"),
         ports=(K3S_PORT,),
-        args=_K3S_ARGS,
+        entrypoint="sh",
+        args=("-c", _K3S_START),
     )
 
 
