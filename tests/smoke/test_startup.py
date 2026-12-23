@@ -14,8 +14,12 @@ import os
 import subprocess
 import sys
 import textwrap
+import tomllib
+from pathlib import Path
 
 import pytest
+
+_ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -216,3 +220,11 @@ class TestImportWithoutMetricsExtra:
         assert logged.count("OpenTelemetry backend not available") == errors, logged
         assert logged.count("Metrics are off") == 1, logged
         assert "Metrics initialized" not in logged
+
+
+@pytest.mark.smoke
+@pytest.mark.parametrize("page", ["README.md", "docs/pypi.md"])
+def test_the_quick_start_names_the_oldest_supported_python(page):
+    project = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    oldest = project["requires-python"].removeprefix(">=")
+    assert f"# needs Python {oldest} or later\nuv add scalo\n" in (_ROOT / page).read_text(encoding="utf-8")

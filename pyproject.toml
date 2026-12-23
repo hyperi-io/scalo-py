@@ -7,7 +7,7 @@ name = "scalo"
 # Placeholder: CI stamps the released version here at build time and commits
 # only VERSION back, so a real number in this file goes stale on the next release.
 version = "0.0.0"
-description = "Python DevOps in a crate"
+description = "Python DevOps in a package"
 # The PyPI page. README.md stays the GitHub front page.
 readme = "docs/pypi.md"
 authors = [
