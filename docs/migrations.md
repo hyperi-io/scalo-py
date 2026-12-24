@@ -32,6 +32,34 @@ Export over gRPC keeps grpcio's TLS and logs a warning for an `https://` endpoin
 
 **Consumer adjustment** -- for a collector on a public CA over `protocol: http`, set `exception: public-rest` in both `tls` sections. Export over gRPC takes no exception and needs no change. Name a private CA in `ca_paths` or `OTEL_EXPORTER_OTLP_CERTIFICATE`, not `REQUESTS_CA_BUNDLE`. One that signs with RSA or P-256 needs the exception as well.
 
+## 2.32.56 -- scalo needs grippo 0.5.11, which masks some values and leaves others (BEHAVIOUR CHANGE)
+
+These log values are masked:
+
+- A header value rejected by requests, Python's `http.client` or Go, quoted in the error.
+- A value after `%253Ftoken%253D` in an access log, a query encoded twice.
+- A value in double quotes after `Bearer`, as in `Bearer "abc"`.
+- The `value` beside a credential `name` in a JSON string held in a field.
+- The headers under an `HTTPHeaders` field.
+- A value in quotes nested inside other quotes, such as `sh -c 'password='\''abc'\'' run'`.
+- The rest of the line, when a letter, digit, `$`, `_` or `@` follows a value's closing quote, as in `password="abc"x next=1`. The next pair stays if it starts right there, as in `password="abc"user="bob"`.
+
+These are no longer masked:
+
+- A name spelled with an escape or a backslash, such as `pa\x73sword=`, `%70assword=` and `api\_key=`. 2.32.45 and 2.32.47 masked them.
+- A name with a Cyrillic, accented or full-width letter.
+- `TerminalSessionId` and `MetadataHttpTokens`, which hold no secret.
+- A list, or a value on the next line, that follows a stray quote or another credential in a JSON string held in a field. An example is `"password: [` with the value on the next line. Outside JSON these already showed.
+- A PowerShell here-string after `ConvertTo-SecureString` in a JSON string held in a field. Outside JSON it already showed.
+
+`Bearer` keeps its capital letter in a masked line.
+
+`SensitiveDataFilter.add_sensitive_fields`, `SensitiveDataFilter(extra_fields=)` and `is_credential_name(extra=)` take a name in any script. Since 2.32.17 they raised for one with no ASCII letter or digit.
+
+grippo warns on import when an x86_64 Linux CPU has no AVX2, because its wheel can crash there.
+
+**Consumer adjustment** -- raise a grippo pin below 0.5.11. Add a credential name in another script with `add_sensitive_fields`. On a virtual machine, choose a CPU model with AVX2, such as `x86-64-v3`.
+
 ## 2.32.56 -- A text log indents its tracebacks (BEHAVIOUR CHANGE)
 
 Each non-blank line of a traceback in a text log starts with 4 spaces, on the console and in a log file. A line break in an exception message started a line that could pass for a log record. JSON lines are unchanged.

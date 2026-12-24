@@ -6,6 +6,7 @@ tested in test_logger_rate_limit_filter.py.
 """
 
 import io
+import json
 import logging
 
 import pytest
@@ -100,15 +101,68 @@ class TestSensitiveDataFilter:
                 f"LocalProtocolError(\"Illegal header value b'{MASK_VALUE}'\")",
             ),
             ("Illegal header value b'{v}", f"Illegal header value b'{MASK_VALUE}'"),
+            ("return character(s) in header value: '{v}'", f"return character(s) in header value: '{MASK_VALUE}'"),
+            ("Invalid header value b'{v}'", f"Invalid header value b'{MASK_VALUE}'"),
+            (
+                'net/http: invalid header field value "{v}" for key "X-Up"',
+                f'net/http: invalid header field value "{MASK_VALUE}" for key "X-Up"',
+            ),
         ],
-        ids=["bytes-repr", "str-repr", "double-quoted", "inside-exception-repr", "unclosed"],
+        ids=[
+            *("bytes-repr", "str-repr", "double-quoted", "inside-exception-repr", "unclosed"),
+            *("requests", "http-client", "go"),
+        ],
     )
-    def test_mask_refused_header_value(self, credential, shape, expected):
-        """httpx quotes a header value it refused whole, so the value goes whatever its auth scheme."""
+    def test_mask_rejected_header_value(self, credential, shape, expected):
+        """httpx, and each client named below, quotes a header value it rejects whole, so the value goes whatever its auth scheme."""
         result = _mask(shape.format(v=credential))
 
         assert result == expected
         assert credential.split()[1] not in result
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                r'400 Bad Request: {"detail":"{\u0022client_secret\u0022:\u0022sentinel-5b7e\u0022}"}',
+                rf'400 Bad Request: {{"detail":"{{\u0022client_secret\u0022:\"{MASK_VALUE}\"}}"}}',
+            ),
+            (
+                "GET /login?rd=%252Fcb%253Ftoken%253Dsentinel-5b7e HTTP/1.1",
+                f"GET /login?rd=%252Fcb%253Ftoken%253D{MASK_VALUE} HTTP/1.1",
+            ),
+        ],
+        ids=["escaped-quotes", "double-encoded-url"],
+    )
+    def test_mask_a_pair_with_an_encoded_quote_or_separator(self, text, expected):
+        assert _mask(text) == expected
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ('Bearer "sentinel-5b7e"', f"Bearer {MASK_VALUE}"),
+            ("sh -c 'password='\\''sentinel-5b7e'\\'' run'", f"sh -c 'password='{MASK_VALUE}'"),
+            ('password="abc"x sentinel-5b7e next=1', f'password="{MASK_VALUE}"'),
+            ('password="abc"user="bob"', f'password="{MASK_VALUE}"user="bob"'),
+        ],
+        ids=["bearer-quoted", "nested-quotes", "text-after-the-quote", "pair-after-the-quote"],
+    )
+    def test_mask_a_quoted_credential(self, text, expected):
+        assert _mask(text) == expected
+
+    def test_mask_a_credential_named_beside_its_value(self):
+        pair = json.dumps({"name": "password", "value": "sentinel-5b7e"})
+        fields = {"body": pair, "HTTPHeaders": [{"Name": "Authorization", "Value": "sentinel-5b7e"}]}
+
+        assert "sentinel-5b7e" not in str(_mask(fields))
+
+    @pytest.mark.parametrize("name", ["TerminalSessionId", "MetadataHttpTokens", "p\u0430ssword", "p\u00e1ssword"])
+    def test_a_name_that_holds_no_credential_is_left_alone(self, name):
+        assert _mask(f"{name}=abc") == f"{name}=abc"
+
+    @pytest.mark.parametrize("name", [r"pa\x73sword", "%70assword", r"api\_key"])
+    def test_an_escaped_name_is_not_a_credential_name(self, name):
+        assert _mask(f"{name}=abc") == f"{name}=abc"
 
     def test_refused_header_rule_leaves_other_text_alone(self):
         """Text that is not a refused header value is untouched by the rule."""
@@ -294,26 +348,48 @@ class TestSensitiveDataFilter:
     @pytest.mark.parametrize(
         "names",
         [
-            ["\u043f\u0430\u0440\u043e\u043b\u044c"],  # Cyrillic, matched to nothing by grippo
-            ["\u5bc6\u7801"],  # CJK
+            [""],
             ["\uff3f\uff3f"],  # fullwidth underscores
-            ["geheim", "\u043a\u043b\u044e\u0447"],  # one bad name holds back the whole call
+            ["geheim", "--"],  # one bad name holds back the whole call
         ],
     )
     def test_custom_sensitive_fields_refuse_a_name_grippo_cannot_match(self, names):
         generation = SensitiveDataFilter._generation
         before = set(SensitiveDataFilter._custom_fields)
 
-        with pytest.raises(ValueError, match="no ASCII letter or digit"):
+        with pytest.raises(ValueError, match="no letter or digit"):
             SensitiveDataFilter.add_sensitive_fields(names)
-        with pytest.raises(ValueError, match="no ASCII letter or digit"):
+        with pytest.raises(ValueError, match="no letter or digit"):
             SensitiveDataFilter(extra_fields=names)
-        with pytest.raises(ValueError, match="no ASCII letter or digit"):
+        with pytest.raises(ValueError, match="no letter or digit"):
             is_credential_name("id", extra=names)
 
         assert SensitiveDataFilter._custom_fields == before
         assert SensitiveDataFilter._generation == generation
-        assert not is_credential_name("id")
+
+    @pytest.mark.parametrize(
+        ("name", "terms"),
+        [
+            ("\u043f\u0430\u0440\u043e\u043b\u044c", ["\u043f\u0430\u0440\u043e\u043b\u044c"]),  # Cyrillic
+            ("\u5bc6\u7801", ["\u5bc6\u7801"]),  # CJK
+            ("contrase\u00f1a", ["contrase\u00f1a"]),
+            (
+                "\u039a\u03a9\u0394\u0399\u039a\u038c\u03a3",
+                ["\u039a\u03a9\u0394\u0399\u039a\u038c\u03a3"],
+            ),  # Greek capitals, ending in sigma
+            (
+                "\u03ba\u03c9\u03b4\u03b9\u03ba\u03cc\u03c2",  # Greek, whose capital sigma has two small forms
+                ["\u03ba\u03c9\u03b4\u03b9\u03ba\u03cc\u03c2", "\u03ba\u03c9\u03b4\u03b9\u03ba\u03cc\u03c3"],
+            ),
+        ],
+    )
+    def test_a_custom_field_in_any_script_masks(self, name, terms):
+        filter_inst = SensitiveDataFilter(extra_fields=terms)
+
+        assert _mask(f"db_{name}=abc", filter_inst) == f"db_{name}={MASK_VALUE}"
+        assert _mask(f"{name.upper()}=abc", filter_inst) == f"{name.upper()}={MASK_VALUE}"
+        assert is_credential_name(name, extra=terms)
+        assert not is_credential_name("id", extra=terms)
 
     def test_a_custom_name_with_an_ascii_letter_is_taken_and_lower_cased_by_ascii_rules(self):
         assert SensitiveDataFilter(extra_fields=["Pa\xdfWort"])._instance_fields == {"pa\xdfwort"}

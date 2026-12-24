@@ -132,16 +132,17 @@ class TestScrubConfigDefaults:
 
 
 class TestLayeredScrubberTerms:
-    def test_a_field_added_after_the_first_scrub_masks_from_then_on(self):
+    @pytest.mark.parametrize("term", ["chain_scrub_term", "\u5bc6\u7801"], ids=["ascii", "cjk"])
+    def test_a_field_added_after_the_first_scrub_masks_from_then_on(self, term):
         s = LayeredScrubber()
-        assert s.scrub("chain_scrub_term=abc") == "chain_scrub_term=abc"
+        assert s.scrub(f"{term}=abc") == f"{term}=abc"
         compiled = s._rules
-        SensitiveDataFilter.add_sensitive_fields({"chain_scrub_term"})
+        SensitiveDataFilter.add_sensitive_fields({term})
         try:
-            assert s.scrub("chain_scrub_term=abc") == "chain_scrub_term=[CREDENTIAL_FIELD_REDACTED]"
+            assert s.scrub(f"{term}=abc") == f"{term}=[CREDENTIAL_FIELD_REDACTED]"
             assert s._rules is compiled, "a new term builds a policy over the rules already compiled"
         finally:
-            SensitiveDataFilter._custom_fields.discard("chain_scrub_term")
+            SensitiveDataFilter._custom_fields.discard(term)
             SensitiveDataFilter._generation += 1
 
 
