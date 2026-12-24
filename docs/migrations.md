@@ -28,6 +28,12 @@ The time has milliseconds and `Z`, as every other line's does. It had microsecon
 
 **Consumer adjustment** -- none, unless a provider needs fewer than 20 at once.
 
+## 2.32.57 -- A local temp directory must belong to the user running the app (BEHAVIOUR CHANGE)
+
+On Linux and macOS outside a container, `ensure_directories` makes a `temp_dir` directly in the system temp directory owner-only. It raises `RuntimeError` if the directory is a link or belongs to another user. It used whatever was there before.
+
+**Consumer adjustment** -- don't share that directory with another user's process.
+
 ## 2.32.56 -- `config-check` fails on a value scalo can't read (BEHAVIOUR CHANGE)
 
 `config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` logs a warning for each one it reads and starts on the values it did before, with these exceptions:

@@ -30,7 +30,7 @@ method is stamped into `RuntimePaths.detection_method` for audit trails.
 | 6 | A container-runtime env var is set | `env_<var>` |
 | 7 | This process is PID 1 and not an init system | `pid1_<comm>` |
 
-Row 4 matches `/docker/`, `/kubepods`, `/lxc/`, `/containerd/` or a `docker-<64 hex>.scope` in the cgroup file. Row 5 matches an overlay at `/` in `/proc/self/mountinfo` whose options name `docker`, `containerd` or `kubelet`. Row 6 reads the `container`, `DOCKER_CONTAINER` or `ECS_CONTAINER_METADATA_URI` env var. Row 7 applies only when `os.getpid() == 1` and `/proc/1/comm` is not `systemd`, `init` or `launchd`, and reports `pid1` if `/proc/1/comm` cannot be read.
+Row 4 matches `/docker/`, `/kubepods`, `/lxc/`, `/containerd/` or a `docker-<64 hex>.scope` in the cgroup file. Row 5 matches an overlay at `/` in `/proc/self/mountinfo` whose options name `docker`, `containerd` or `kubelet`. Row 6 reads the `container`, `DOCKER_CONTAINER` or `ECS_CONTAINER_METADATA_URI` env var. Row 7 applies only when `os.getpid() == 1` and `/proc/1/comm` is not `systemd`, `init` or `launchd`, and reports `pid1` if `/proc/1/comm` can't be read.
 
 If none match -- bare-metal local mode (`detection_method="local"`).
 
@@ -137,7 +137,7 @@ Use it for multi-tenant images that mount under `/mnt/<tenant>`, a shared `/opt/
 
 ## Directories and forced modes
 
-`RuntimeEnvironment.ensure_directories(paths, create_config=False)` creates `data_dir` and `temp_dir` always, and raises `RuntimeError` when it cannot. It creates `log_dir`, `effective_cache_dir` and `run_dir` when they are set, and logs a warning on failure. It creates `config_dir` with `create_config=True` or outside a container, and not otherwise, because a container mounts that directory and creating it would hide the mount.
+`RuntimeEnvironment.ensure_directories(paths, create_config=False)` creates `data_dir` and `temp_dir` always, and raises `RuntimeError` when it can't. On Linux and macOS outside a container it makes a `temp_dir` directly in the system temp directory owner-only, and raises `RuntimeError` if that path is a link or belongs to another user. It creates `effective_cache_dir` always and `log_dir` and `run_dir` when they are set, and logs a warning on failure. It creates `config_dir` with `create_config=True` or outside a container. A container mounts that directory, and an empty one made here would hide a missing mount.
 
 `get_runtime_paths(app_name, ensure_dirs=True)` (the default) calls this for you.
 
