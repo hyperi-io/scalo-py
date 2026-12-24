@@ -704,7 +704,8 @@ def _text_writer(stream, config: WriterConfig, **kwargs: Any) -> LogWriter:
 
     def report(dropped: Mapping[str, int]) -> str:
         counts = ", ".join(f"{level}={count}" for level, count in dropped.items())
-        return f"{datetime.now(UTC).isoformat()} | WARNING  | scalo.logger - {_DROPPED_MESSAGE}: {counts}\n"
+        now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return f"{now} | WARNING  | scalo.logger - {_DROPPED_MESSAGE}: {counts}\n"
 
     return LogWriter(
         stream,

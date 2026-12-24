@@ -35,6 +35,8 @@ Until `setup()` runs, records go to loguru's default stderr sink. The first scal
 
 `import scalo` and `import scalo.logger.scrub` load no loguru, config, dynaconf or CLI module. `scalo` and `scalo.logger` load each name on first use, so `from scalo import create_metrics` loads the metrics module and what it imports, config included. A process that only scrubs text pays for the scrubber and grippo.
 
+The first of these that is set decides whether text is coloured: `LOG_COLOR` (`true`/`false`), `NO_COLOR` (any value turns colour off), `logger.color`. With none set, text is coloured when stderr is a TTY. An empty variable counts as unset. JSON and CI output are never coloured.
+
 ## Fields
 
 Keyword arguments and `logger.bind()` context are the record's fields, and every format renders them.
@@ -84,8 +86,6 @@ with span("batch", batch_id="b-7"):
     logger.warning("key rejected", stderr="openssl: bad key")
 ```
 
-Text is coloured when stderr is a TTY and not otherwise. `LOG_COLOR` (`true`/`false`) wins, then `NO_COLOR` (set to anything turns colour off), then `logger.color`, then the TTY check. JSON and CI output are never coloured.
-
 ## Level and environment
 
 ```bash
@@ -98,7 +98,7 @@ LOG_THROTTLE_BURST=50        # Lines a signature logs at once (default 50, at le
 LOG_THROTTLE_RATE=1.0        # Tokens a signature gets back a second (default 1.0)
 ```
 
-`logger.intercept_stdlib` (default `true`) is read from config, see [Library and stdlib loggers](#library-and-stdlib-loggers). `get_logging_config()` reads `LOG_OUTPUT`, `LOG_TIMESTAMP_FORMAT`, `LOG_CALLER` and `LOG_STACKTRACE_LEVEL`, but `setup()` does not apply them: the console sink always writes to stderr, with RFC 3339 timestamps in UTC and the call site.
+`logger.intercept_stdlib` (default `true`) is read from config, see [Library and stdlib loggers](#library-and-stdlib-loggers). `get_logging_config()` reads `LOG_TIMESTAMP_FORMAT`, `LOG_CALLER` and `LOG_STACKTRACE_LEVEL`, but `setup()` doesn't apply them: the console sink always writes to stderr, with RFC 3339 timestamps in UTC and the call site.
 
 `AUTO_LOGGER_CONFIG`, `NO_LOGGER_CONFIG` and `LOG_ENQUEUE` are scalo control vars, so they take the env prefix: bare by default, `<PREFIX>_LOG_ENQUEUE` under a prefix. `AUTO_LOGGER_CONFIG` and `NO_LOGGER_CONFIG` are read at import, so `ENV_PREFIX` alone reaches them. There is no `HYPERI_` form -- scalo hard-codes no brand.
 

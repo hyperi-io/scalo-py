@@ -12,6 +12,7 @@ import _thread
 import io
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -20,6 +21,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -27,7 +29,7 @@ from loguru import logger
 
 from scalo.logger import buffer
 from scalo.logger.buffer import LogWriter, WriterConfig, _chunks, cut_line, flush
-from scalo.logger.logger import _json_writer
+from scalo.logger.logger import _json_writer, _text_writer
 
 FIELDS_FIXTURE = Path(__file__).parents[1] / "fixtures" / "json_log_fields_parity.json"
 LINE_LIMIT = json.loads(FIELDS_FIXTURE.read_text("utf-8"))["line_limit"]
@@ -178,6 +180,24 @@ def test_a_full_queue_drops_debug_and_info_first_and_never_audit(add_writer):
     assert "audit false kept" in written
     assert dropped.counts == {(("level", "INFO"),): 3, (("level", "WARN"),): 1}
     assert written[-1] == 'dropped {"INFO": 3, "WARN": 1}'
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="Windows can't change its time zone in a process")
+def test_the_text_line_for_dropped_lines_is_timed_in_utc_as_every_line_is():
+    writer = _text_writer(_Stream(), WriterConfig(), threaded=False)
+
+    before = datetime.now(UTC) - timedelta(milliseconds=1)
+    try:
+        with pytest.MonkeyPatch.context() as patched:
+            patched.setenv("TZ", "AEST-10")
+            time.tzset()
+            written, line = writer._report({"INFO": 1}).split(" | ", 1)
+    finally:
+        time.tzset()
+
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", written)
+    assert before <= datetime.fromisoformat(written).astimezone(UTC) <= datetime.now(UTC)
+    assert line.startswith("WARNING ")
 
 
 def test_a_failed_write_is_counted(add_writer):

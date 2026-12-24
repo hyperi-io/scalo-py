@@ -1271,9 +1271,8 @@ def get_logging_config():
     - LOG_LEVEL: Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
     - LOG_FORMAT: Output format (auto, json, text; console, pretty and human
       are aliases of text)
-    - LOG_COLOR / NO_COLOR: Colour control; unset, ``logging.color`` decides,
+    - LOG_COLOR / NO_COLOR: Colour control. Unset or empty, ``logging.color`` decides,
       and with that unset too colour is on only when stderr is a TTY
-    - LOG_OUTPUT: Destination (stdout, stderr, file)
     - LOG_TIMESTAMP_FORMAT: Timestamp format (iso8601, rfc3339, unix, epoch)
     - LOG_CALLER: Include source location (true/false)
     - LOG_STACKTRACE_LEVEL: Minimum level for stack traces (ERROR, CRITICAL)
@@ -1305,18 +1304,13 @@ def get_logging_config():
     if not log_format:
         log_format = logging_config.get("format", "auto")
 
-    # LOG_OUTPUT: Destination (stdout, stderr, file)
-    log_output = os.getenv("LOG_OUTPUT")
-    if not log_output:
-        log_output = logging_config.get("output", "stderr")
-
     # LOG_COLOR, then NO_COLOR (https://no-color.org/), then logging.color, then the TTY check.
-    log_color = os.getenv("LOG_COLOR")
+    log_color = os.getenv("LOG_COLOR", "").strip()
     no_color = os.getenv("NO_COLOR")
     configured_color = logging_config.get("color")
-    if log_color is not None:
-        use_color = log_color.strip().lower() in TRUE_WORDS
-    elif no_color is not None:
+    if log_color:
+        use_color = log_color.lower() in TRUE_WORDS
+    elif no_color:
         use_color = False
     elif configured_color is not None:
         use_color = read_bool(configured_color, "logging.color")
@@ -1330,9 +1324,9 @@ def get_logging_config():
         timestamp_format = logging_config.get("timestamp_format", "rfc3339")
 
     # LOG_CALLER: Include source location
-    log_caller = os.getenv("LOG_CALLER")
-    if log_caller is not None:
-        include_caller = log_caller.strip().lower() in TRUE_WORDS
+    log_caller = os.getenv("LOG_CALLER", "").strip()
+    if log_caller:
+        include_caller = log_caller.lower() in TRUE_WORDS
     else:
         include_caller = read_bool(logging_config.get("caller"), "logging.caller", default=True)
 
@@ -1365,7 +1359,6 @@ def get_logging_config():
     resolved = {
         "level": log_level,
         "format": log_format,
-        "output": log_output,
         "color": use_color,
         "timestamp_format": timestamp_format,
         "caller": include_caller,
