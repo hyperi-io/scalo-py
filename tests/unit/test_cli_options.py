@@ -11,7 +11,7 @@ from enum import StrEnum
 
 import pytest
 
-from scalo.cli.options import HAS_TYPER, enum_option
+from scalo.cli.options import ENV_OPTION, HAS_TYPER, LOG_LEVEL_OPTION, enum_option
 
 pytestmark = pytest.mark.skipif(not HAS_TYPER, reason="needs the cli extra")
 
@@ -33,6 +33,13 @@ def test_a_default_from_the_enum_builds_the_option() -> None:
 def test_no_default_builds_the_option() -> None:
     option = enum_option(Environment, None, "--env")
     assert option.default is None
+
+
+def test_an_option_the_config_also_sets_has_no_default() -> None:
+    for option, variable in ((LOG_LEVEL_OPTION, "LOG_LEVEL"), (ENV_OPTION, "ENVIRONMENT")):
+        assert option is not None
+        assert option.default is None
+        assert option.envvar == variable
 
 
 def test_a_default_from_another_enum_is_refused() -> None:

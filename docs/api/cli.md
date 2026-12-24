@@ -161,16 +161,16 @@ Pre-configured `Option(...)` values for any command signature:
 | `VERBOSE_OPTION` | `--verbose`, `-v` | `bool` | `CLI_VERBOSE` |
 | `QUIET_OPTION` | `--quiet`, `-q` | `bool` | `CLI_QUIET` |
 | `DEBUG_OPTION` | `--debug`, `-d` | `bool` | `CLI_DEBUG` |
-| `LOG_LEVEL_OPTION` | `--log-level`, `-l` | `str` | `LOG_LEVEL` |
+| `LOG_LEVEL_OPTION` | `--log-level`, `-l` | `str \| None` | `LOG_LEVEL` |
 | `LOG_FILE_OPTION` | `--log-file` | `str \| None` | `LOG_FILE` |
 | `CONFIG_OPTION` | `--config`, `-c` | `str \| None` | `CLI_CONFIG` |
-| `ENV_OPTION` | `--env`, `-e` | `str` (`"dev"`) | `ENVIRONMENT` |
+| `ENV_OPTION` | `--env`, `-e` | `str \| None` | `ENVIRONMENT` |
 | `DRY_RUN_OPTION` | `--dry-run` | `bool` | `CLI_DRY_RUN` |
 | `FORCE_OPTION` | `--force`, `-f` | `bool` | `CLI_FORCE` |
 | `YES_OPTION` | `--yes`, `-y` | `bool` | `CLI_YES` |
 | `OUTPUT_OPTION` | `--output`, `-o` | `str` (`"table"`) | `CLI_OUTPUT_FORMAT` |
 
-`CONFIG_OPTION` is typed `str | None` (not `Path`), so convert it at the call site if you need a `Path`. `LOG_LEVEL_OPTION` defaults to `"INFO"`.
+`CONFIG_OPTION` is typed `str | None` (not `Path`), so convert it at the call site if you need a `Path`. `LOG_LEVEL_OPTION` and `ENV_OPTION` give `None` when neither the flag nor its variable is set. Read the value from config then.
 
 ```python
 @app.command()
