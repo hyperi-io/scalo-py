@@ -304,7 +304,7 @@ def _uvicorn(loop: str, context: Callable[[], ssl.SSLContext]) -> Generator[tupl
         ssl_context_factory=lambda _config, _default: context(),
     )
     server = uvicorn.Server(config)
-    before = threading.active_count()
+    before = threading.enumerate()
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
@@ -317,7 +317,7 @@ def _uvicorn(loop: str, context: Callable[[], ssl.SSLContext]) -> Generator[tupl
         server.should_exit = True
         thread.join(10)
     assert not thread.is_alive()
-    assert threading.active_count() == before
+    assert [left for left in threading.enumerate() if left not in before] == []
 
 
 class Visitor:

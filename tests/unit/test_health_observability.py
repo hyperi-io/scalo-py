@@ -337,10 +337,10 @@ class TestProbeLoops:
 
     def test_a_bind_failure_leaves_no_probe_thread_behind(self):
         with ObservabilityServer(HealthManager(), None, LOCAL) as first:
-            before = threading.active_count()
+            before = threading.enumerate()
             with pytest.raises(OSError):
                 serve_observability(HealthManager(), None, f"127.0.0.1:{_port(first)}")
-            assert threading.active_count() == before
+            assert [left for left in threading.enumerate() if left not in before] == []
 
 
 class TestCanonicalPaths:
