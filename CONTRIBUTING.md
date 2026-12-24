@@ -80,7 +80,7 @@ make build     # the wheel
 
 The core tier excludes tests marked `full`. [tests/TESTING.md](tests/TESTING.md)
 has both tiers and what each needs on the box. Read the per-job CI result, never
-a local summary. Coverage is gated in `.hyperi-ci.yaml`.
+a local summary. Coverage below 80% fails the check.
 
 ### What tends to bite
 

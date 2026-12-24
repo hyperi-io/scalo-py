@@ -33,7 +33,6 @@ vendor:
       tests/fixtures/probe_bodies_parity.json: tests/fixtures/probe_bodies_parity.json
 
 test:
-  min_coverage: 70
   python:
     parallel: auto
   # The shared test services' run log (tests/TESTING.md), printed after the tests.
