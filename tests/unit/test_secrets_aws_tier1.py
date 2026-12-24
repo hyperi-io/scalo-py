@@ -298,6 +298,29 @@ class TestAWSGetVersionAsync:
 # -------------------------------------------------------------------------
 
 
+class TestAWSVersionsThroughTheManager:
+    async def test_the_manager_reads_and_lists_versions(self, provider):
+        manager = SecretsManager(providers={"aws": provider})
+        await provider.create_async("versioned", b'{"user": "one"}')
+        first = (await provider.get_metadata_async("versioned")).version
+        await provider.update_async("versioned", b'{"user": "two"}')
+        second = (await provider.get_metadata_async("versioned")).version
+
+        for listed in (
+            await manager.list_versions("versioned", provider="aws"),
+            manager.list_versions_sync("versioned", provider="aws"),
+        ):
+            assert {item.version for item in listed} == {first, second}
+        for value in (
+            await manager.get_version("versioned", first, provider="aws", key="user"),
+            manager.get_version_sync("versioned", first, provider="aws", key="user"),
+        ):
+            assert value.data == b"one"
+        assert (await manager.get("versioned", provider="aws", key="user")).data == b"two"
+        with pytest.raises(SecretVersionNotFoundError):
+            await manager.get_version("versioned", "00000000-0000-0000-0000-000000000000", provider="aws")
+
+
 class TestAWSListVersionsSync:
     def test_returns_at_least_one(self, provider):
         provider.create_sync("hyperi-lv", b"v1")
@@ -307,13 +330,12 @@ class TestAWSListVersionsSync:
         assert all(v.name == "hyperi-lv" for v in versions)
         assert all(v.source == "aws" for v in versions)
 
-    @pytest.mark.skip(
-        reason="moto raises KeyError instead of ResourceNotFoundException on "
-        "list_secret_version_ids for a missing secret -- real AWS returns "
-        "ResourceNotFoundException; covered by live integration tests."
-    )
     def test_not_found(self, provider):
-        with pytest.raises(SecretNotFoundError):
+        # moto raises KeyError here.
+        missing = _stub_client_error(
+            provider, "list_secret_version_ids", "no such secret", code="ResourceNotFoundException"
+        )
+        with missing, pytest.raises(SecretNotFoundError):
             provider.list_versions_sync("missing")
 
 
@@ -339,6 +361,17 @@ class TestAWSBatchGet:
         assert results["batch-a"].data == b"value-a"
         assert results["batch-b"].data == b"value-b"
         assert results["batch-c"].data == b"value-c"
+
+    async def test_the_manager_reads_a_batch_through_it(self, provider):
+        await provider.create_async("batch-a", b"value-a")
+        await provider.create_async("batch-b", b"value-b")
+
+        batches = _record_params(provider, "BatchGetSecretValue")
+        singles = _record_params(provider, "GetSecretValue")
+        results = await SecretsManager(providers={"aws": provider}).batch_get(["batch-a", "batch-b"], provider="aws")
+        assert {name: value.data for name, value in results.items()} == {"batch-a": b"value-a", "batch-b": b"value-b"}
+        assert [sorted(sent["SecretIdList"]) for sent in batches] == [["batch-a", "batch-b"]]
+        assert singles == []
 
     async def test_empty_input_returns_empty(self, provider):
         assert await provider.batch_get_async([]) == {}
@@ -473,14 +506,14 @@ class TestAWSRecoveryWindow:
 # -------------------------------------------------------------------------
 
 
-def _stub_client_error(provider: AWSProvider, operation: str, message: str):
-    """Make the provider's sync client answer ``operation`` with an InvalidRequestException."""
+def _stub_client_error(provider: AWSProvider, operation: str, message: str, code: str = "InvalidRequestException"):
+    """Make the provider's sync client answer ``operation`` with the error ``code``."""
     from botocore.stub import Stubber
 
     stubber = Stubber(provider._get_sync_client())
     stubber.add_client_error(
         operation,
-        service_error_code="InvalidRequestException",
+        service_error_code=code,
         service_message=message,
         http_status_code=400,
     )
@@ -649,9 +682,13 @@ async def test_an_endpoint_that_cannot_be_reached_is_a_provider_error(monkeypatc
         method(*args) if mode == "sync" else await method(*args)
 
 
-def test_a_version_is_dated_by_its_creation_and_not_its_last_read():
-    created, read = datetime(2020, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)
-    [version] = _against("http://127.0.0.1:1")._build_version_list(
-        [{"VersionId": "v1", "CreatedDate": created, "LastAccessedDate": read}], "app"
+def test_versions_are_newest_first_by_creation_and_not_by_last_read():
+    older, newer, read = (datetime(year, 1, 1, tzinfo=UTC) for year in (2020, 2021, 2026))
+    versions = _against("http://127.0.0.1:1")._build_version_list(
+        [
+            {"VersionId": "v1", "CreatedDate": older, "LastAccessedDate": read},
+            {"VersionId": "v2", "CreatedDate": newer, "LastAccessedDate": newer},
+        ],
+        "app",
     )
-    assert version.updated_at == created
+    assert [(item.version, item.updated_at) for item in versions] == [("v2", newer), ("v1", older)]

@@ -26,8 +26,10 @@ from scalo.secrets.types import AWSConfig, AzureConfig, CacheConfig, GCPConfig, 
 
 
 @pytest.fixture
-def silent_server() -> Generator[int]:
+def silent_server(monkeypatch) -> Generator[int]:
     """Yield the port of a server that accepts and never writes."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
     server = socket.socket()
     server.bind(("127.0.0.1", 0))
     server.listen(32)

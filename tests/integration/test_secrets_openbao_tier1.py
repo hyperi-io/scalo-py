@@ -13,6 +13,7 @@ and validates the KV v2 wire protocol against the real server, which unit tests
 (httpx-stubbed) cannot. The round trip runs in core, and the rest run in full.
 """
 
+import json
 import uuid
 
 import pytest
@@ -22,6 +23,7 @@ from scalo.secrets.exceptions import (
     SecretNotFoundError,
     SecretVersionNotFoundError,
 )
+from scalo.secrets.manager import SecretsManager
 from scalo.secrets.providers.openbao import HTTPX_AVAILABLE, OpenBaoProvider
 from scalo.secrets.types import OpenBaoConfig, SecretFilter
 
@@ -127,6 +129,26 @@ class TestOpenBaoTier2Versioning:
                 provider.get_version_sync(path, "99")
         finally:
             provider.delete_sync(path)
+
+    async def test_the_manager_reads_values_and_versions(self, provider):
+        path, missing = _unique_path("managed"), _unique_path("managed-404")
+        manager = SecretsManager(providers={"openbao": provider})
+        try:
+            provider.create_sync(path, b"v1")
+            provider.update_sync(path, b"v2")
+
+            assert (await manager.get(path, provider="openbao", key="value")).decode() == "v2"
+            assert (await manager.get_version(path, "1", provider="openbao", key="value")).decode() == "v1"
+            assert [v.version for v in await manager.list_versions(path, provider="openbao")] == ["2", "1"]
+            batch = await manager.batch_get([path, missing], provider="openbao")
+            assert {name: json.loads(value.data) for name, value in batch.items()} == {path: {"value": "v2"}}
+            with pytest.raises(SecretVersionNotFoundError):
+                await manager.get_version(path, "99", provider="openbao")
+        finally:
+            try:
+                provider.delete_sync(path)
+            finally:
+                await manager.close()
 
     def test_list_versions_secret_not_found(self, provider):
         path = _unique_path("missing-versions")
