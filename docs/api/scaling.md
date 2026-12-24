@@ -23,7 +23,7 @@ score = pressure.calculate()   # 0-100, feed to KEDA external scaler
 
 Three gates evaluated in order:
 
-1. Circuit open -> `0.0`. Scaling cannot help if a downstream is tripped, and adding pods trips more breakers.
+1. Circuit open -> `0.0`. Scaling can't help if a downstream is tripped, and adding pods trips more breakers.
 2. Memory >= the gate threshold (`0.8` by default) -> `100.0`, to scale before an OOMKill.
 3. Otherwise -> the weighted sum of the components x 100, clamped to `[0, 100]`.
 
@@ -141,20 +141,19 @@ pressure.stop_gauge()              # at shutdown, if you want the thread ended f
 the same cadence scalo-rs `ServiceRuntime` uses. The thread is a daemon, so
 it never holds the process open.
 
-The metric name is `scaling_pressure`, under the manager's metric prefix when one is set, with the description `"Composite scaling pressure score (0-100)"`. KEDA's Prometheus scaler points at it:
+The metric name is `scaling_pressure`, under the manager's metric prefix when one is set, with the description `"Composite scaling pressure score (0-100)"`. KEDA's Prometheus trigger reads it:
 
 ```yaml
 triggers:
   - type: prometheus
+    metricType: Value        # the default, AverageValue, divides the score by the replica count
     metadata:
       serverAddress: http://prometheus.monitoring:9090
-      metricName: scaling_pressure
       threshold: "70"
-      query: |
-        avg(scaling_pressure{service="my-service"})
+      query: max(scaling_pressure{job="my-service"})
 ```
 
-Above 70 (configurable per service), KEDA scales out.
+Above 70 (configurable per service), KEDA scales out. `max` lets one pod at its memory gate do that, where `avg` hides it among the rest. Without Prometheus, use a `metrics-api` trigger on an adapter you run that serves the highest of the pods' gauges as JSON (scalo ships none).
 
 All mutating methods (`set_component`, `set_memory`, `set_circuit_open`) and read methods (`calculate`, `snapshot`) take one internal lock, so they are safe to call from any thread or async task without external synchronisation.
 

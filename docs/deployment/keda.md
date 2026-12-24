@@ -45,7 +45,7 @@ keda_contract = KedaContract.from_config(my_config.keda)
 
 `enabled=False` and `keda=None` both render no ScaledObject, so off has one meaning. A contract with no `enabled` key loads with it on.
 
-With `enabled` true, `DeploymentContract` rejects KEDA when the Kafka lag trigger and the CPU trigger are both off, because there is nothing to scale on. It rejects a CPU-only KEDA with `min_replicas` of 0, because KEDA's CPU scaler cannot wake a workload from zero. It also rejects KEDA on a singleton.
+With `enabled` true, `DeploymentContract` rejects KEDA when the Kafka lag trigger and the CPU trigger are both off, because there is nothing to scale on. It rejects a CPU-only KEDA with `min_replicas` of 0, because KEDA's CPU scaler can't wake a workload from zero. It also rejects KEDA on a singleton.
 
 `kafka_trigger` (`KafkaLagTrigger`) says where the Kafka lag trigger reads its connection details in the chart's values. Each path is dotted and `.Values`-relative:
 
@@ -94,4 +94,4 @@ match the listener. With neither set KEDA uses no SASL and no TLS.
 
 The scalo-service README lists every `keda.*` value the chart reads.
 
-`scalo.scaling.ScalingPressure` is a weighted 0-100 score of memory, queue depth, latency, error rate and one custom signal. `register_gauge` writes it as the `scaling_pressure` gauge, which a KEDA Prometheus trigger in `keda.extraTriggers` can target once Prometheus scrapes the service. See [../api/scaling.md](../api/scaling.md).
+`scalo.scaling.ScalingPressure` is a weighted 0-100 score of memory, queue depth, latency, error rate and one custom signal. `register_gauge` writes it as the `scaling_pressure` gauge, which a `prometheus` trigger in `keda.extraTriggers` reads. See [../api/scaling.md](../api/scaling.md).
