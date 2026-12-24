@@ -21,7 +21,7 @@ from ..exceptions import (
     SecretVersionNotFoundError,
 )
 from ..types import OpenBaoConfig, SecretFilter, SecretMetadata, SecretValue, clean_credential
-from .base import HealthLog, LoopClients, VersionedProvider, credential_digest
+from .base import HealthLog, LoopClients, NoAnswerError, VersionedProvider, credential_digest
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +303,7 @@ class OpenBaoProvider(VersionedProvider):
         """Classify a failed login: a 4xx other than 429 is a refusal, anything else means the store did not answer.
 
         Returns AuthenticationError (a ProviderError subclass) when OpenBao answered 400-499, other than
-        429, and so refused the credentials. Returns a plain ProviderError when it was rate limited
+        429, and so refused the credentials. Returns NoAnswerError on a timeout, and a plain ProviderError when it was rate limited
         (429), redirected (3xx), failed with a 5xx, was unreachable, or sent a body that is not JSON.
         Callers raise the result ``from exc``.
         """
@@ -312,6 +312,8 @@ class OpenBaoProvider(VersionedProvider):
             if 400 <= status < 500 and status != 429:
                 return AuthenticationError(self.name, f"{method} login refused: HTTP {status}")
             return ProviderError(self.name, f"{method} login failed: OpenBao returned HTTP {status}")
+        if isinstance(exc, httpx.TimeoutException):
+            return NoAnswerError(self.name, f"{method} login failed: no answer within {self._config.timeout_secs}s")
         if isinstance(exc, httpx.TransportError):
             return ProviderError(self.name, f"{method} login failed: OpenBao unreachable: {exc}")
         return ProviderError(self.name, f"{method} login failed: unreadable response: {exc}")
@@ -384,6 +386,8 @@ class OpenBaoProvider(VersionedProvider):
             if e.response.status_code == 403:
                 raise await self._denied_async(e.response, "read", path, "read")
             raise ProviderError(self.name, f"request failed: {e.response.status_code}")
+        except httpx.TimeoutException:
+            raise NoAnswerError(self.name, f"no answer within {self._config.timeout_secs}s") from None
         except Exception as e:
             if isinstance(e, (SecretNotFoundError, AuthenticationError, ProviderError)):
                 raise
@@ -429,6 +433,8 @@ class OpenBaoProvider(VersionedProvider):
             if e.response.status_code == 403:
                 raise self._denied_sync(e.response, "read", path, "read")
             raise ProviderError(self.name, f"request failed: {e.response.status_code}")
+        except httpx.TimeoutException:
+            raise NoAnswerError(self.name, f"no answer within {self._config.timeout_secs}s") from None
         except Exception as e:
             if isinstance(e, (SecretNotFoundError, AuthenticationError, ProviderError)):
                 raise

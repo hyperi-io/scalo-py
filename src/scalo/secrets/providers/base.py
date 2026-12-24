@@ -21,6 +21,10 @@ _SCRYPT_N = 2**14
 _SCRYPT_R = 8
 
 
+class NoAnswerError(ProviderError):
+    """A provider gave no answer inside its ``timeout_secs``."""
+
+
 def credential_digest(value: str | bytes | None, salt: bytes) -> str:
     """Return a salted scrypt digest of a credential, or "" for none, to scope a cache entry to it.
 
@@ -47,7 +51,7 @@ def deadline[F: Callable[..., Any]](method: F) -> F:
     it could change the secret after its caller was told it failed. ``0`` sets no limit.
 
     Raises:
-        ProviderError: The method did not return in time.
+        NoAnswerError: The method did not return in time.
     """
     if inspect.iscoroutinefunction(method):
 
@@ -60,7 +64,7 @@ def deadline[F: Callable[..., Any]](method: F) -> F:
             except TimeoutError:
                 if not scope.expired():
                     raise
-                raise ProviderError(self.name, f"no answer within {limit}s") from None
+                raise NoAnswerError(self.name, f"no answer within {limit}s") from None
 
         return cast("F", run_async)
 
@@ -85,7 +89,7 @@ def deadline[F: Callable[..., Any]](method: F) -> F:
             # The call's own TimeoutError, or one that finished as the wait ran out.
             if outcome.done():
                 return outcome.result()
-            raise ProviderError(self.name, f"no answer within {limit}s") from None
+            raise NoAnswerError(self.name, f"no answer within {limit}s") from None
 
     return cast("F", run)
 
