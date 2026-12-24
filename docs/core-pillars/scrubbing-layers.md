@@ -19,9 +19,11 @@ What Layer 2 does to each format:
 | JSON | `{"CARGO_REGISTRY_TOKEN": "abc"}` | `{"CARGO_REGISTRY_TOKEN": "[CREDENTIAL_FIELD_REDACTED]"}` |
 | Python repr | `{'password': 'abc'}` | `{'password': '[CREDENTIAL_FIELD_REDACTED]'}` |
 | YAML, HTTP header | `x-auth-token: abc` | `x-auth-token: [CREDENTIAL_FIELD_REDACTED]` |
-| httpx-refused header value | `Illegal header value b'SSWS abc\nX: 1'` | `Illegal header value b'[CREDENTIAL_FIELD_REDACTED]'` |
+| header value a client rejects | `Illegal header value b'SSWS abc\nX: 1'` | `Illegal header value b'[CREDENTIAL_FIELD_REDACTED]'` |
 
-The httpx-refused header value case covers any auth scheme, in bytes or str form.
+The header value case covers any auth scheme, in bytes or str form, as httpx, requests, Python's `http.client` and Go quote the value in an error.
+
+A name matches in the letters it is written in. `"p\u0061ssword":` in JSON text reads as `password`, but `pa\x73sword=`, `%70assword=`, `api\_key=` and `password` spelled with a Cyrillic or accented letter keep their values. Mask a name in another script with `add_sensitive_fields`. The separator may be written `%3D`, `%3A`, `%253D` or `%253A`, and the quotes `\u0022`.
 
 ## Values Layer 2 masks whole
 
@@ -33,7 +35,7 @@ A `Name(...)` value, as a Rust `Debug` dump or a Python repr writes one, is mask
 
 These rules are checked against scalo-rs's credential-masking corpus, copied as `tests/fixtures/patterns/credential_masking_parity.json`.
 
-`SensitiveDataFilter` in `scalo.logger.filters` is a stdlib `logging.Filter` that masks a record's message and arguments the same way. Add custom fields for every masking path with `SensitiveDataFilter.add_sensitive_fields({"employee_id", "tax_id"})`. Names lower-case by ASCII rules, as in scalo-rs. A name with no ASCII letter or digit raises `ValueError`, because grippo would match it to nothing.
+`SensitiveDataFilter` in `scalo.logger.filters` is a stdlib `logging.Filter` that masks a record's message and arguments the same way. Add custom fields for every masking path with `SensitiveDataFilter.add_sensitive_fields({"employee_id", "tax_id"})`. A name may be in any script and matches in any case. A Greek name ending in `ς` matches its capitals only with the `σ` spelling beside it. Add both `κωδικός` and `κωδικόσ`. A name with no letter or digit raises `ValueError`, because it could match nothing.
 
 ## Layer 3 email addresses
 

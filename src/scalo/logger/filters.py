@@ -61,31 +61,28 @@ def is_credential_name(name: str, parent: str = "", *, extra: Iterable[str] = ()
         True when the value under ``name`` must be masked.
 
     Raises:
-        ValueError: A term in ``extra`` has no ASCII letter or digit.
+        ValueError: A term in ``extra`` has no letter or digit.
     """
-    return grippo.is_credential_name(name, parent, extra=SensitiveDataFilter._custom_fields | _ascii_terms(extra))
+    terms = {term.translate(_ASCII_LOWER) for term in extra}
+    return grippo.is_credential_name(name, parent, extra=SensitiveDataFilter._custom_fields | terms)
 
 
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
-def _ascii_terms(fields: Iterable[str]) -> frozenset[str]:
+def _credential_terms_of(fields: Iterable[str]) -> frozenset[str]:
     """Return ``fields`` lower-cased by ASCII rules, as scalo-rs does.
 
-    A name with no ASCII letter or digit is refused, because grippo matches it to
-    nothing and its values would log in clear.
+    grippo raises ``ValueError`` for a name with no letter or digit, which it
+    could match to nothing.
     """
-    terms = frozenset(fields)
-    rejected = sorted(term for term in terms if not any(char.isascii() and char.isalnum() for char in term))
-    if rejected:
-        raise ValueError(
-            f"sensitive field names {rejected!r} have no ASCII letter or digit, so grippo can't match them"
-        )
-    return frozenset(term.translate(_ASCII_LOWER) for term in terms)
+    terms = frozenset(term.translate(_ASCII_LOWER) for term in fields)
+    grippo.is_credential_name("", extra=terms)
+    return terms
 
 
 def credential_terms(extra: Iterable[str] = ()) -> frozenset[str]:
-    """Return :data:`SENSITIVE_FIELDS`, every field added process-wide, and ``extra``, lower-cased.
+    """Return :data:`SENSITIVE_FIELDS`, every field added process-wide, and ``extra``, lower-cased by ASCII rules.
 
     Args:
         extra: Further terms, such as one filter's own fields.
@@ -93,7 +90,7 @@ def credential_terms(extra: Iterable[str] = ()) -> frozenset[str]:
     Returns:
         Every term a credential name may end in.
     """
-    return SENSITIVE_FIELDS | SensitiveDataFilter._custom_fields | {term.lower() for term in extra}
+    return SENSITIVE_FIELDS | SensitiveDataFilter._custom_fields | {term.translate(_ASCII_LOWER) for term in extra}
 
 
 @functools.cache
@@ -145,10 +142,10 @@ class SensitiveDataFilter(logging.Filter):
             extra_fields: Field names this filter alone also masks.
 
         Raises:
-            ValueError: A name in ``extra_fields`` has no ASCII letter or digit.
+            ValueError: A name in ``extra_fields`` has no letter or digit.
         """
         super().__init__()
-        self._instance_fields = _ascii_terms(extra_fields or ())
+        self._instance_fields = _credential_terms_of(extra_fields or ())
 
     @classmethod
     def add_sensitive_fields(cls, fields: Iterable[str]) -> None:
@@ -158,9 +155,9 @@ class SensitiveDataFilter(logging.Filter):
             fields: Field names to add to :data:`SENSITIVE_FIELDS`.
 
         Raises:
-            ValueError: A name has no ASCII letter or digit. None of ``fields`` is added.
+            ValueError: A name has no letter or digit. None of ``fields`` is added.
         """
-        cls._custom_fields.update(_ascii_terms(fields))
+        cls._custom_fields.update(_credential_terms_of(fields))
         cls._generation += 1
 
     def _scrubber(self) -> grippo.Scrubber:
