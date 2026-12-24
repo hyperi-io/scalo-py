@@ -12,6 +12,8 @@ import io
 import json
 import os
 import select
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -19,6 +21,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
+from scalo.logger import buffer
 from scalo.logger.buffer import LogWriter, WriterConfig, _chunks, cut_line, flush
 from scalo.logger.logger import _json_writer
 
@@ -356,3 +359,43 @@ def test_a_multiprocessing_child_writes_its_queue_before_it_exits(add_writer):
         logger.remove()
     with os.fdopen(read_end, encoding="utf-8") as reader:
         assert reader.read().splitlines() == ["from a multiprocessing child"]
+
+
+@pytest.mark.parametrize("sink", ["github-actions", "file"])
+def test_flush_before_os_exit_keeps_the_last_line_of_a_loguru_queued_sink(tmp_path, sink):
+    code = "import os; from scalo.logger import flush, logger, setup; setup(); logger.info('last line'); print(flush(10), flush=True); os._exit(0)"
+    env = {key: value for key, value in os.environ.items() if key not in ("CI", "GITHUB_ACTIONS", "LOG_ENQUEUE")}
+    log = tmp_path / "app.log"
+    if sink == "github-actions":
+        env |= {"CI": "true", "GITHUB_ACTIONS": "true"}
+    else:
+        (tmp_path / "settings.yaml").write_text(f"logging:\n  console: false\n  file: {log}\n", encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, "-c", code], env=env, cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=60
+    )
+    assert done.stdout.strip() == "True"
+    assert "last line" in (log.read_text("utf-8") if sink == "file" else done.stderr)
+
+
+def test_flush_gives_up_on_a_stalled_loguru_queue_at_its_timeout(add_writer, monkeypatch):
+    monkeypatch.setattr(buffer, "_loguru_queued", True)
+    add_writer(_Stream())
+    stalled = _Stream(held=True)
+    logger.add(stalled, format="{message}", enqueue=True)
+    logger.info("held")
+    assert stalled.writing.wait(5)
+    assert not flush(0.2)
+    stalled.release.set()
+    assert flush(5)
+    assert stalled.writes == ["held\n"]
+
+
+def test_flush_returns_when_its_caller_interrupted_a_log_call(add_writer, monkeypatch):
+    monkeypatch.setattr(buffer, "_loguru_queued", True)
+    add_writer(_Stream())
+    flushed: list[bool] = []
+    # loguru holds a sink's lock while it writes, as it does when a signal lands in a log call.
+    logger.add(lambda _message: flushed.append(flush(0.2)), format="{message}", enqueue=False)
+    logger.info("interrupted")
+    assert flushed == [False]
+    assert flush(5)

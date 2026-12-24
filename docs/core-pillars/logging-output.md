@@ -96,4 +96,4 @@ With `buffer.enabled` false, the queue and drop rules stay. containerd and Docke
 - On a pipe (every container's stderr), each write stays within `PIPE_BUF` (4096 bytes on Linux) and splits only between lines. A line up to 4096 bytes is never torn by another worker sharing stderr. A longer line is a write of its own and can still interleave.
 - `logger.remove()`, interpreter exit and a forked multiprocessing child's exit drain the queue, giving a stalled stderr 2 s. `logger.complete()` does not wait for it: call `scalo.logger.flush()` before any exit that skips those, such as `os._exit`.
 
-`LOG_ENQUEUE=0` writes each console line in the calling thread instead, which audit logs and pytest fixtures asserting on captured output need. The file sink and the GitHub Actions sink keep loguru's own `enqueue`.
+`LOG_ENQUEUE=0` writes each console line in the calling thread instead, which audit logs and pytest fixtures asserting on captured output need. The file sink and the GitHub Actions sink keep loguru's own `enqueue`, and `scalo.logger.flush()` waits for them too.

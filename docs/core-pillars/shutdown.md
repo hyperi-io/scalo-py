@@ -121,11 +121,11 @@ scalo's console lines are queued and written on a background thread by default. 
 ```python
 async def drain():
     # ... other drain steps ...
-    logger.complete()         # loguru's own queue (file and GitHub Actions sinks)
-    logger.remove()           # writes the console queue, then stops the sinks
+    flush(timeout=5.0)        # from scalo.logger: waits for every sink setup() added
+    logger.remove()           # stops the sinks
 ```
 
-`scalo.logger.flush()` writes the console queue without stopping the sinks.
+`flush()` returns False when lines are still held at the timeout, 2 seconds by default. In a signal handler that interrupted a log call it can use the whole timeout. A sink you added with `enqueue=True` needs `logger.complete()`, which has no timeout.
 
 Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) to write console lines in the calling thread if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging-output.md](logging-output.md#buffered-log-writes).
 
