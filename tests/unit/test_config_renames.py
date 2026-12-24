@@ -9,7 +9,6 @@
 """Tests for the ``logger``, ``metrics.otel`` and ``otel_tracing.*_ms`` renames."""
 
 import pytest
-from loguru import logger
 
 from scalo import _aliases
 from scalo._aliases import renamed_key, renamed_section
@@ -19,12 +18,11 @@ from scalo.otel_tracing import config_from_cascade
 
 
 @pytest.fixture
-def warnings_seen(monkeypatch):
+def warnings_seen(monkeypatch, caplog):
+    """Return a function that lists the rename warnings logged so far."""
     monkeypatch.setattr(_aliases, "_warned", set())
-    seen: list[str] = []
-    sink = logger.add(lambda message: seen.append(str(message)), level="WARNING")
-    yield seen
-    logger.remove(sink)
+    caplog.set_level("WARNING", logger=_aliases.__name__)
+    return lambda: [record.getMessage() for record in caplog.records if record.name == _aliases.__name__]
 
 
 class _Settings(dict):
@@ -47,13 +45,13 @@ def test_logger_section(config, expected):
 def test_the_old_name_warns_once(warnings_seen):
     for _ in range(3):
         renamed_section({}, {"level": "info"}, "logger", "logging")
-    assert len([w for w in warnings_seen if "`logging` is renamed `logger`" in w]) == 1
+    assert len([w for w in warnings_seen() if "`logging` is renamed `logger`" in w]) == 1
 
 
 def test_the_new_name_alone_warns_nothing_and_comes_back_as_is(warnings_seen):
     section = {"level": "info"}
     assert renamed_section(section, None, "logger", "logging") is section
-    assert warnings_seen == []
+    assert warnings_seen() == []
 
 
 @pytest.mark.parametrize(
