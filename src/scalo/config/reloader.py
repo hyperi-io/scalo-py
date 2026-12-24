@@ -21,13 +21,14 @@ Mirrors scalo-rs's ConfigReloader and ConfigWatch. Provides:
 
 import asyncio
 import logging
-import os
 import signal
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+
+from scalo._file_stamps import FileStamp, read_stamps
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ class ConfigReloader:
         self._reload_count_error = 0
         self._prev_sighup: Any = None
         self._paths: list[Path] = []
-        self._stamps: dict[Path, _FileStamp | None] = {}
+        self._stamps: dict[Path, FileStamp | None] = {}
         self._last_reload = float("-inf")
 
     async def start(self) -> None:
@@ -101,7 +102,7 @@ class ConfigReloader:
         if self._config.poll_interval > 0:
             self._paths = _watch_paths(self._config.config_paths)
             if self._paths:
-                self._stamps = await asyncio.to_thread(_read_stamps, self._paths)
+                self._stamps = await asyncio.to_thread(read_stamps, self._paths)
                 self._tasks.append(asyncio.create_task(self._poll_loop()))
             else:
                 logger.debug("Config reloader has no config file to watch")
@@ -172,10 +173,10 @@ class ConfigReloader:
         """
         failures = 0
         retry_at = 0.0
-        tried: dict[Path, _FileStamp | None] | None = None
+        tried: dict[Path, FileStamp | None] | None = None
         while self._running:
             await asyncio.sleep(self._config.poll_interval)
-            current = await asyncio.to_thread(_read_stamps, self._paths)
+            current = await asyncio.to_thread(read_stamps, self._paths)
             changed = [path for path in self._paths if current[path] != self._stamps.get(path)]
             if not changed or not self._running:
                 continue
@@ -245,40 +246,6 @@ def _watch_paths(configured: Sequence[str | Path] | None) -> list[Path]:
 
         configured = config_files()
     return [Path(path) for path in configured]
-
-
-@dataclass(frozen=True, slots=True)
-class _FileStamp:
-    """What the poll compares to tell that a watched file changed.
-
-    Attributes:
-        target: The file a symlink at the watched path resolves to, so a
-            projected ConfigMap's ``..data`` swap reads as a change.
-        device: Device of the file read.
-        inode: Inode of the file read, so a file replaced by another reads as a change.
-        mtime_ns: Modification time, compared for any move, back as well as forward.
-        size: Size in bytes.
-    """
-
-    target: str
-    device: int
-    inode: int
-    mtime_ns: int
-    size: int
-
-
-def _read_stamps(paths: Sequence[Path]) -> dict[Path, _FileStamp | None]:
-    """Return each file's stamp, following symlinks, or None where it cannot be read."""
-    stamps: dict[Path, _FileStamp | None] = {}
-    for path in paths:
-        try:
-            stat = os.stat(path)
-            target = os.path.realpath(path)
-        except OSError:
-            stamps[path] = None
-            continue
-        stamps[path] = _FileStamp(target, stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-    return stamps
 
 
 def _retry_delay(poll_interval: float, failures: int) -> float:

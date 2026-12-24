@@ -117,6 +117,18 @@ uvicorn.run(app, ssl_certfile="/etc/tls/server.crt", ssl_context_factory=lambda 
 
 `client_auth` is `none` by default. `optional` checks a client certificate when one is presented, `required` refuses a client without one, and both raise `ValueError` with no `ca_files`. A `cnsa2` end and a `cnsa2-strict` end agree ML-KEM-1024 in either direction.
 
+### Certificate reload
+
+A renewed certificate, key or client CA is served without a restart, a Kubernetes Secret volume's included. The context looks at the files as a connection arrives, at most once every `reload_interval_secs` (30 by default, 0 loads them once). New connections get the new files and open ones carry on.
+
+Files that don't load, such as a key that doesn't match or needs a passphrase, leave the old ones in service and are tried again. The error is logged once, and again when it changes.
+
+Pass a `MetricsManager` as `metrics=` to count reloads in `tls_certificate_reloads_total`, labelled `result`: `success` or `failure`. Alert on `failure`, which climbs well before the old certificate expires.
+
+`set_alpn_protocols` on the context survives a reload. Any other change you make to it is lost at the first one, so pass `reload_interval_secs=0` if you need one.
+
+A scalo-rs `ServerTls` polls on a timer, so it reloads with no traffic. scalo-py reloads and counts only when a client connects.
+
 `tls_parts(profile)` returns the settings as paths and strings (`min_version`, `curves`, `cipher_string`, `ca_paths`) for a consumer that sets them itself. The emitters `emit_envoy_client_traffic_policy`, `emit_terraform_tfvars` and `emit_aws_lb_ssl_policy` write them as infra config.
 
 Up: [README.md](../README.md).
