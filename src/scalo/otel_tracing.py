@@ -43,6 +43,8 @@ from dataclasses import dataclass, replace
 from typing import Any, cast
 
 from scalo._aliases import renamed_key
+from scalo._bools import FALSE_WORDS, TRUE_WORDS
+from scalo._ignored import warn_ignored
 
 # scalo._loguru rather than ``scalo.logger``: this module is imported from
 # inside ``logger.setup()``, so importing back through the package would run
@@ -131,28 +133,37 @@ class OtelTracingConfig:
         return resolved.enabled and bool(resolved.endpoint)
 
 
-def _as_bool(value: Any, default: bool) -> bool:
-    """Coerce a config value that may arrive as a string from an env var."""
+def _as_bool(value: Any, default: bool, setting: str) -> bool:
+    """Read a config value as a bool, any text but an on word as False, with a warning when it isn't an off word."""
     if isinstance(value, bool):
         return value
     if isinstance(value, str):
-        return value.strip().lower() in ("1", "true", "yes", "on")
+        word = value.strip().lower()
+        if word and word not in TRUE_WORDS and word not in FALSE_WORDS:
+            warn_ignored(setting, value, "a boolean", False)
+        return word in TRUE_WORDS
     if value is None:
         return default
     return bool(value)
 
 
-def _as_int(value: Any, default: int) -> int:
+def _as_int(value: Any, default: int, setting: str) -> int:
+    if value is None:
+        return default
     try:
         return int(value)
-    except TypeError, ValueError:
+    except TypeError, ValueError, OverflowError:
+        warn_ignored(setting, value, "a whole number", default)
         return default
 
 
-def _as_float(value: Any, default: float) -> float:
+def _as_float(value: Any, default: float, setting: str) -> float:
+    if value is None:
+        return default
     try:
         return float(value)
     except TypeError, ValueError:
+        warn_ignored(setting, value, "a number", default)
         return default
 
 
@@ -176,29 +187,35 @@ def config_from_cascade(settings: Any | None = None) -> OtelTracingConfig:
         section = {}
 
     defaults = OtelTracingConfig()
-    protocol = normalise_protocol(section.get("protocol"), defaults.protocol)
+    protocol = normalise_protocol(section.get("protocol"), defaults.protocol, "otel_tracing.protocol")
     # `.get(key, fallback)` is not enough: a YAML `endpoint: ~` yields an
     # explicit None, and str(None) would build the endpoint "None" -- truthy,
     # so export would come up pointed at a hostname that does not exist.
     endpoint = section.get("endpoint")
     service_name = section.get("service_name")
     return OtelTracingConfig(
-        enabled=_as_bool(section.get("enabled"), defaults.enabled),
+        enabled=_as_bool(section.get("enabled"), defaults.enabled, "otel_tracing.enabled"),
         endpoint=str(endpoint) if endpoint is not None else DEFAULT_ENDPOINTS[protocol],
         protocol=protocol,
         service_name=str(service_name) if service_name is not None else defaults.service_name,
-        sample_ratio=_as_float(section.get("sample_ratio"), defaults.sample_ratio),
+        sample_ratio=_as_float(section.get("sample_ratio"), defaults.sample_ratio, "otel_tracing.sample_ratio"),
         batch_scheduled_delay_millis=_as_int(
             renamed_key(section, "batch_scheduled_delay_ms", "batch_scheduled_delay_millis", "otel_tracing"),
             defaults.batch_scheduled_delay_millis,
+            "otel_tracing.batch_scheduled_delay_ms",
         ),
-        batch_max_queue_size=_as_int(section.get("batch_max_queue_size"), defaults.batch_max_queue_size),
+        batch_max_queue_size=_as_int(
+            section.get("batch_max_queue_size"), defaults.batch_max_queue_size, "otel_tracing.batch_max_queue_size"
+        ),
         batch_max_export_batch_size=_as_int(
-            section.get("batch_max_export_batch_size"), defaults.batch_max_export_batch_size
+            section.get("batch_max_export_batch_size"),
+            defaults.batch_max_export_batch_size,
+            "otel_tracing.batch_max_export_batch_size",
         ),
         export_timeout_millis=_as_int(
             renamed_key(section, "export_timeout_ms", "export_timeout_millis", "otel_tracing"),
             defaults.export_timeout_millis,
+            "otel_tracing.export_timeout_ms",
         ),
         tls=section.get("tls"),
     )
@@ -211,8 +228,9 @@ def resolve(config: OtelTracingConfig) -> OtelTracingConfig:
     ones, which win over config. With no endpoint set anywhere, the default port
     follows the resolved protocol.
     """
-    protocol_env, _ = signal_env("TRACES", "PROTOCOL")
-    protocol = normalise_protocol(protocol_env, config.protocol)
+    protocol_env, per_signal = signal_env("TRACES", "PROTOCOL")
+    protocol_name = f"OTEL_EXPORTER_OTLP_{'TRACES_' if per_signal else ''}PROTOCOL"
+    protocol = normalise_protocol(protocol_env, config.protocol, protocol_name)
     endpoint_env, verbatim = signal_env("TRACES", "ENDPOINT")
     if endpoint_env is not None:
         endpoint = endpoint_env
@@ -223,7 +241,7 @@ def resolve(config: OtelTracingConfig) -> OtelTracingConfig:
     service_name = os.environ.get("OTEL_SERVICE_NAME") or config.service_name
     # The spec's sampler knob, so an operator can turn sampling up on one
     # service without a config change.
-    sample_ratio = _as_float(os.environ.get("OTEL_TRACES_SAMPLER_ARG"), config.sample_ratio)
+    sample_ratio = _as_float(os.environ.get("OTEL_TRACES_SAMPLER_ARG"), config.sample_ratio, "OTEL_TRACES_SAMPLER_ARG")
 
     return OtelTracingConfig(
         enabled=config.enabled,

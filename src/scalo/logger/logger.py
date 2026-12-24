@@ -47,6 +47,7 @@ from typing import Any
 from grippo.text import escape_line_breaks
 
 from scalo._env_compat import control_flag, control_var
+from scalo._ignored import note_ignored
 from scalo._loguru import logger as _logger
 from scalo._text import control_escapes
 from scalo.logger.buffer import (
@@ -1391,6 +1392,7 @@ def setup(
     _route_stdlib_logging(bool(intercept_stdlib), resolved_level)
 
     if unrecognised_format is not None:
+        note_ignored("logger.format")
         logger.warning(
             "Unrecognised log format, using auto",
             log_format=unrecognised_format,

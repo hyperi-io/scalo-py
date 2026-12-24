@@ -18,6 +18,8 @@ from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from scalo._ignored import warn_ignored
+
 if TYPE_CHECKING:
     from scalo.crypto import TlsException
 
@@ -98,7 +100,7 @@ def _bool_setting(key: str, default: bool) -> bool:
         if word in _FALSE:
             return False
     if value is not None:
-        logger.warning("version_check.%s: %r is not a boolean, using %s", key, value, default)
+        warn_ignored(f"version_check.{key}", value, "a boolean", default)
     return default
 
 
@@ -112,7 +114,7 @@ def _seconds_setting(key: str, default: float) -> float:
         return float(value.strip().removesuffix("s") if isinstance(value, str) else value)
     except TypeError, ValueError:
         if value is not None:
-            logger.warning("version_check.%s: %r is not a number of seconds, using %s", key, value, default)
+            warn_ignored(f"version_check.{key}", value, "a number of seconds", default)
         return default
 
 

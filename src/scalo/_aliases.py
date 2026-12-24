@@ -11,12 +11,14 @@
 The names follow scalo-rs's. docs/migrations.md lists every rename.
 """
 
+import logging
 import threading
 from collections.abc import Mapping
 from typing import Any
 
 __all__ = ["renamed_key", "renamed_section"]
 
+_log = logging.getLogger(__name__)
 _warned: set[str] = set()
 _lock = threading.Lock()
 
@@ -26,9 +28,7 @@ def _warn_once(old: str, new: str) -> None:
         if old in _warned:
             return
         _warned.add(old)
-    from scalo._loguru import logger
-
-    logger.warning(f"config `{old}` is renamed `{new}`; the old name stops being read in the next release")
+    _log.warning("config `%s` is renamed `%s`; the old name stops being read in the next release", old, new)
 
 
 def renamed_section(new: Mapping[str, Any] | None, old: Mapping[str, Any] | None, new_name: str, old_name: str) -> Any:

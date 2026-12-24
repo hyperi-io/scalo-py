@@ -27,7 +27,8 @@ set their prefix (or use bare names) directly.
 import logging
 import os
 
-from scalo._bools import TRUE_WORDS
+from scalo._bools import FALSE_WORDS, TRUE_WORDS
+from scalo._ignored import warn_ignored
 
 # Programmatic prefix override (None = resolve from env / bare).
 _prefix_override: str | None = None
@@ -97,11 +98,15 @@ def control_flag(suffix: str, *, default: bool = False) -> bool:
     """Read a boolean control variable via :func:`control_var`.
 
     Truthy values are ``_bools.TRUE_WORDS`` in any case: ``1``, ``true``, ``yes`` and ``on``.
+    Any other value is False, with a warning when it isn't one of ``_bools.FALSE_WORDS`` or blank.
     """
     raw = control_var(suffix)
     if raw is None:
         return default
-    return raw.strip().lower() in TRUE_WORDS
+    word = raw.strip().lower()
+    if word and word not in TRUE_WORDS and word not in FALSE_WORDS:
+        warn_ignored(_standard_name(suffix), raw, "a boolean", False)
+    return word in TRUE_WORDS
 
 
 def set_control_var(suffix: str, value: str) -> None:

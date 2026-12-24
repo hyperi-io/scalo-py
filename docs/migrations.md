@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.56 -- `config-check` fails on a value scalo can't read (BEHAVIOUR CHANGE)
+
+`config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` still starts on the same values as before, and logs a warning for each one. The exception is an unreadable `metrics.otel.export_interval_millis` or `export_timeout_millis`, which now uses its default and used 0 before.
+
+A warning from loading the config, such as a variable that isn't UTF-8, is logged through the scalo logger. It went to stderr as plain text, so a JSON log had a line that wasn't JSON.
+
+**Consumer adjustment** -- a CI step that runs `config-check` can fail on a value that was ignored before. Correct the setting it names.
+
 ## 2.32.56 -- `server_ssl_context` serves a renewed certificate without a restart (BEHAVIOUR CHANGE)
 
 A server context reads its certificate, key and client CA files again when they change, at most once every 30 seconds. It read them once, so a server that outlived its certificate served an expired one. See [api/crypto.md](api/crypto.md#certificate-reload).
