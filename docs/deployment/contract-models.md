@@ -9,7 +9,7 @@ The models nested in `DeploymentContract`: the image profile and OCI labels, the
 | Profile | Tag suffix | APT packages |
 | --- | --- | --- |
 | `PRODUCTION` | none -- `:<version>`, `:latest` | none beyond base |
-| `DEVELOPMENT` | `-dev` -- `:<version>-dev`, `:latest-dev` | `bash strace tcpdump procps dnsutils net-tools less jq` |
+| `DEVELOPMENT` | `-dev` -- `:<version>-dev`, `:latest-dev` | `curl netcat-openbsd iputils-ping bash strace tcpdump procps dnsutils net-tools less jq` |
 
 `with_dev_profile()` returns a deep-copied clone flipped to
 `DEVELOPMENT`. Use it in CI matrix expansions to emit both image

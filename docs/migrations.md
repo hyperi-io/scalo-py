@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.57 -- scalo installs no `curl`, `netcat` or `ping` in a production image (BEHAVIOUR CHANGE)
+
+The runtime stage installs `ca-certificates` and the packages the contract lists. Its `HEALTHCHECK` and the compose fragment's use bash builtins. A development image keeps the tools.
+
+`.dockerignore` excludes `.env`, `.env.*`, `*.pem` and `*.key` in every directory. It excluded them at the context root only, so one under `src/` went into the image. It keeps `.env.example` and `.env.sample`.
+
+**Consumer adjustment** -- run `generate-artefacts` and copy its `.dockerignore` to the root of the build context. A `Dockerfile.dockerignore` needs the same lines. Rotate any secret that was under `src/`. Call `generate_compose_fragment` again for a Compose file. To keep `curl`, list it in `apt_packages`. For a certificate the app ships, add an exception as [generate_dockerignore](deployment/artefacts-image.md#generate_dockerignore) describes.
+
 ## 2.32.57 -- An empty `LOG_COLOR`, `NO_COLOR` or `LOG_CALLER` counts as unset (BEHAVIOUR CHANGE)
 
 An empty value leaves the choice to what comes next, such as the config. An empty `LOG_COLOR` or `NO_COLOR` turned colour off, and an empty `LOG_CALLER` set `caller` to false in `get_logging_config()`.

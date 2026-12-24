@@ -14,12 +14,15 @@ defeated its own layer cache, an unpinnable builder image, and the default
 base image spelled in more than one place.
 """
 
-from __future__ import annotations
-
+import http.server
 import json
 import re
+import shutil
+import subprocess
+import threading
 
 import pytest
+import yaml
 
 from scalo.deployment import (
     DEFAULT_BASE_IMAGE,
@@ -27,8 +30,11 @@ from scalo.deployment import (
     DEFAULT_DISTRO_CODENAME,
     DEFAULT_UV_IMAGE,
     DeploymentContract,
+    HealthContract,
+    ImageProfile,
     NativeDepsContract,
     generate_builder_stage,
+    generate_compose_fragment,
     generate_dockerignore,
     generate_runtime_stage,
     libgit2_runtime_package,
@@ -232,10 +238,80 @@ class TestHealthcheckIsContractGated:
         # The entrypoint must still be intact after removing the block.
         assert 'ENTRYPOINT ["dfe-api"]' in text
 
-    def test_curl_stays_either_way(self):
-        # curl earns its place as a debug utility independently of HEALTHCHECK.
-        c = py_contract().model_copy(update={"emit_healthcheck": False})
-        assert "curl" in generate_runtime_stage(c)
+    @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+    @pytest.mark.parametrize("path", ["/livez", "/a%20b?c=%s&d='$(id)'\"\\"])
+    @pytest.mark.parametrize(
+        ("status", "healthy"),
+        [(200, True), (204, True), (302, True), (400, False), (503, False), (None, False)],
+    )
+    def test_the_check_reads_the_status_in_bash(self, path, status, healthy):
+        class Liveness(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                asked = (self.path, self.request_version, self.headers["Host"])
+                self.send_response(status if asked == (path, "HTTP/1.1", f"localhost:{port}") else 404)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                """Write nothing."""
+
+        with http.server.HTTPServer(("localhost", 0), Liveness, bind_and_activate=False) as server:
+            # Bound and not listening, the port refuses a connection and no other process can take it.
+            server.server_bind()
+            port = server.server_port
+            contract = py_contract().model_copy(
+                update={"metrics_port": port, "health": HealthContract(liveness_path=path)}
+            )
+            image = re.search(r'^    CMD (\["bash".*)$', generate_runtime_stage(contract), re.MULTILINE)
+            assert image is not None
+            command = json.loads(image[1])
+            service = yaml.safe_load(generate_compose_fragment(contract))["services"][contract.app_name]
+            assert service["healthcheck"]["test"] == ["CMD", *(part.replace("$", "$$") for part in command)]
+            if status is None:
+                result = subprocess.run(command, capture_output=True, timeout=10)
+            else:
+                server.server_activate()
+                threading.Thread(target=server.serve_forever, daemon=True).start()
+                try:
+                    result = subprocess.run(command, capture_output=True, timeout=10)
+                finally:
+                    server.shutdown()
+
+        assert (result.returncode == 0) is healthy
+
+
+class TestNoFetchToolsInProduction:
+    """Every package in a production image is one more to patch, and curl or netcat helps an intruder."""
+
+    @staticmethod
+    def _installed(text: str) -> set[str]:
+        return {tool for tool in ("curl", "netcat-openbsd", "iputils-ping", "gnupg") if tool in text}
+
+    def test_a_production_image_installs_none(self):
+        assert self._installed(generate_runtime_stage(py_contract())) == set()
+
+    def test_a_development_image_keeps_the_network_tools(self):
+        contract = py_contract().model_copy(update={"image_profile": ImageProfile.DEVELOPMENT})
+        assert self._installed(generate_runtime_stage(contract)) == {"curl", "netcat-openbsd", "iputils-ping"}
+
+    @pytest.mark.parametrize(
+        ("profile", "listed", "removed"),
+        [
+            (ImageProfile.PRODUCTION, [], "curl gnupg"),
+            (ImageProfile.PRODUCTION, ["curl"], "gnupg"),
+            (ImageProfile.PRODUCTION, ["gnupg=2.4.8-4ubuntu3"], "curl"),
+            (ImageProfile.PRODUCTION, ["curl", "gnupg"], None),
+            (ImageProfile.DEVELOPMENT, [], None),
+        ],
+    )
+    @pytest.mark.parametrize("from_repo", [True, False])
+    def test_the_key_tools_leave_a_production_image_unless_listed(self, profile, listed, removed, from_repo):
+        deps = deps_with_repo(DEFAULT_BASE_IMAGE)
+        (deps.apt_repos[0].packages if from_repo else deps.apt_packages).extend(listed)
+        text = generate_runtime_stage(py_contract().model_copy(update={"image_profile": profile, "native_deps": deps}))
+        assert "curl -fsSL https://" in text
+        assert re.findall(r"apt-mark auto ([a-z ]+) && apt-get autoremove -y --purge ", text) == (
+            [removed] if removed else []
+        )
 
 
 class TestDockerignore:
@@ -246,8 +322,16 @@ class TestDockerignore:
         for entry in (".git", ".venv", "__pycache__", ".env", "*.key", "dist"):
             assert entry in text, entry
 
-    def test_keeps_the_env_sample(self):
-        assert "!.env.sample" in generate_dockerignore(py_contract())
+    def test_a_secret_is_excluded_at_any_depth_and_the_env_template_kept(self):
+        lines = generate_dockerignore(py_contract()).splitlines()
+        assert {"**/.env", "**/*.pem", "**/*.key"} <= set(lines)
+        # The last line that matches a path decides.
+        assert lines.index("**/.env.*") < min(lines.index("!**/.env.example"), lines.index("!**/.env.sample"))
+
+    def test_a_package_named_venv_is_kept(self):
+        lines = generate_dockerignore(py_contract()).splitlines()
+        assert {"venv", "**/.venv"} <= set(lines)
+        assert "**/venv" not in lines
 
     def test_deterministic(self):
         assert generate_dockerignore(py_contract()) == generate_dockerignore(py_contract())

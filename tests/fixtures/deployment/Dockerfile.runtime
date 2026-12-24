@@ -7,7 +7,7 @@ LABEL org.opencontainers.image.description="DFE engine API"
 LABEL io.scalo.profile="production"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl netcat-openbsd iputils-ping \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 # Dynamic OCI labels (injected by CI at build time)
 ARG OCI_SOURCE=""
@@ -33,10 +33,8 @@ RUN python --version
 
 EXPOSE 8000
 
-# Shell form maps any curl failure to exit 1, the only unhealthy status Docker defines.
-# hadolint ignore=DL3025
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -sf http://localhost:8000/livez > /dev/null || exit 1
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/localhost/8000 && printf 'GET %s HTTP/1.1\\r\\nHost: localhost:8000\\r\\nConnection: close\\r\\n\\r\\n' \"$1\" >&3 && read -r _ code _ <&3 && [[ $code = [23]?? ]]", "health", "/livez"]
 
 ENTRYPOINT ["dfe-api"]
 CMD ["run"]

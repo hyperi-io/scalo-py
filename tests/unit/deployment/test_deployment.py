@@ -181,7 +181,8 @@ class TestGenerateDockerfile:
         assert "/usr/local/bin/dfe-loader" not in df
         assert "/app/target/release" not in df
         assert "EXPOSE 9090" in df
-        assert "localhost:9090/livez" in df
+        assert "/dev/tcp/localhost/9090" in df
+        assert '"health", "/livez"]' in df
         assert 'ENTRYPOINT ["dfe-loader"]' in df
         assert 'CMD ["--config", "/etc/dfe/loader.yaml"]' in df
 

@@ -23,6 +23,7 @@ timestamps/random ids) so golden snapshots and CI drift-diffs are stable.
 """
 
 import json
+import re
 from pathlib import Path
 
 from scalo.deployment.addon import ADDON_ARCHES
@@ -176,20 +177,28 @@ def _shell_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
+# Fetch and check an APT repo's signing key.
+_FETCH_TOOLS = ("curl", "gnupg")
+# Network tools a development image keeps for debugging.
+_DEV_NETWORK_TOOLS = ("curl", "netcat-openbsd", "iputils-ping")
+
+
 def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
     """Build the apt-get RUN block from native deps contract and image profile.
 
     When the contract names custom APT repos, emits the GPG key download,
     sources list entry, and repo-specific packages. A repo with no codename
-    takes the contract's distro release. Development profile adds diagnostic tools.
+    takes the contract's distro release. A production image loses the tools that
+    fetched the key, unless the contract lists one or an installed package needs
+    it. The development profile adds diagnostic tools.
     """
     is_dev = profile == ImageProfile.DEVELOPMENT
 
-    base_pkgs = ["ca-certificates", "curl", "netcat-openbsd", "iputils-ping"]
-    if deps.apt_repos:
-        base_pkgs.append("gnupg")
+    base_pkgs = ["ca-certificates"]
     if is_dev:
-        base_pkgs.extend(_DEV_TOOLS)
+        base_pkgs.extend((*_DEV_NETWORK_TOOLS, *_DEV_TOOLS))
+    if deps.apt_repos:
+        base_pkgs.extend(tool for tool in _FETCH_TOOLS if tool not in base_pkgs)
 
     if deps.is_empty():
         return (
@@ -244,6 +253,11 @@ def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
             env = " ".join(f"{key}={_shell_quote(value)}" for key, value in sorted(repo.install_env.items()))
             parts.append(f"    && {env} apt-get install -y --no-install-recommends \\\n")
             parts.append(f"       {' '.join(repo.packages)} \\\n")
+    requested = [*deps.apt_packages, *(name for repo in deps.apt_repos for name in repo.packages)]
+    listed = {re.split("[=:/]", name)[0] for name in requested}
+    unwanted = [tool for tool in _FETCH_TOOLS if tool not in listed]
+    if deps.apt_repos and not is_dev and unwanted:
+        parts.append(f"    && apt-mark auto {' '.join(unwanted)} && apt-get autoremove -y --purge \\\n")
     parts.append("    && rm -rf /var/lib/apt/lists/*\n")
     return "".join(parts)
 
@@ -395,6 +409,22 @@ def generate_container_manifest(
 # ============================================================================
 
 
+def _liveness_check(contract: DeploymentContract) -> list[str]:
+    """Return the command the image and the compose fragment both check liveness with.
+
+    bash builtins only, because a production image has no HTTP client. Any
+    status but a 2xx or 3xx exits 1. The path is an argument, so the shell
+    and printf never read what is in it.
+    """
+    port = contract.metrics_port
+    script = (
+        f"exec 3<>/dev/tcp/localhost/{port}"
+        f" && printf 'GET %s HTTP/1.1\\r\\nHost: localhost:{port}\\r\\nConnection: close\\r\\n\\r\\n' \"$1\" >&3"
+        " && read -r _ code _ <&3 && [[ $code = [23]?? ]]"
+    )
+    return ["bash", "-c", script, "health", contract.health.liveness_path]
+
+
 def generate_runtime_stage(
     contract: DeploymentContract,
     *,
@@ -431,11 +461,8 @@ def generate_runtime_stage(
         # Compose honours it. Contract-gated so a cluster-only image can drop
         # the dead weight.
         healthcheck = (
-            f"# Shell form maps any curl failure to exit 1, the only unhealthy status Docker defines.\n"
-            f"# hadolint ignore=DL3025\n"
             f"HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \\\n"
-            f"    CMD curl -sf http://localhost:{contract.metrics_port}"
-            f"{contract.health.liveness_path} > /dev/null || exit 1\n"
+            f"    CMD {json.dumps(_liveness_check(contract))}\n"
             f"\n"
         )
 
@@ -569,13 +596,13 @@ def generate_dockerignore(contract: DeploymentContract) -> str:
         ".gitattributes\n"
         "\n"
         "# Local Python environments and caches\n"
-        ".venv\n"
+        "**/.venv\n"
         "venv\n"
-        "__pycache__\n"
-        "*.py[cod]\n"
-        ".mypy_cache\n"
-        ".ruff_cache\n"
-        ".pytest_cache\n"
+        "**/__pycache__\n"
+        "**/*.py[cod]\n"
+        "**/.mypy_cache\n"
+        "**/.ruff_cache\n"
+        "**/.pytest_cache\n"
         ".coverage\n"
         "coverage.xml\n"
         "htmlcov\n"
@@ -586,11 +613,13 @@ def generate_dockerignore(contract: DeploymentContract) -> str:
         "*.egg-info\n"
         "\n"
         "# Secrets and local overrides -- must never reach the daemon\n"
-        ".env\n"
-        ".env.*\n"
-        "!.env.sample\n"
-        "*.pem\n"
-        "*.key\n"
+        "# A pattern with no **/ matches at the context root only.\n"
+        "**/.env\n"
+        "**/.env.*\n"
+        "!**/.env.example\n"
+        "!**/.env.sample\n"
+        "**/*.pem\n"
+        "**/*.key\n"
         "\n"
         "# Editor / OS noise\n"
         ".idea\n"
@@ -638,13 +667,9 @@ def generate_compose_fragment(contract: DeploymentContract) -> str:
     parts.append("    volumes:\n")
     parts.append(f"      - ./config/{contract.config_filename()}:{contract.config_mount_path}:ro\n")
 
-    parts.append(
-        f"    healthcheck:\n"
-        f'      test: ["CMD", "curl", "-sf", "http://localhost:{contract.metrics_port}{contract.health.liveness_path}"]\n'
-        f"      interval: 10s\n"
-        f"      timeout: 3s\n"
-        f"      retries: 5\n"
-    )
+    # The image's own check. `$$` keeps compose from interpolating the shell's `$code`.
+    check = json.dumps(["CMD", *_liveness_check(contract)]).replace("$", "$$")
+    parts.append(f"    healthcheck:\n      test: {check}\n      interval: 10s\n      timeout: 3s\n      retries: 5\n")
 
     # Compose is a supported production target for small environments, and an
     # unlimited service on a single box is how one container takes the host

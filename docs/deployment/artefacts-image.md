@@ -11,7 +11,7 @@ stays in the builder stage, and the runtime stage copies `/opt/python` and `/app
 
 A `# License` and a `# Copyright` header line appear only when `oci_labels.licenses` and `oci_labels.copyright` are set.
 
-The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. Ubuntu's image has an `ubuntu` user at uid 1000, which the stage removes first. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` hitting `health.liveness_path` over `curl`. Each `addons` entry adds fetch stages ahead of it and copies its binary and licences in before `useradd` (see [addons.md](addons.md)).
+The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. Ubuntu's image has an `ubuntu` user at uid 1000, which the stage removes first. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` on `health.liveness_path`. Each `addons` entry adds fetch stages ahead of it and copies its binary and licences in before `useradd` (see [addons.md](addons.md)).
 
 `ENTRYPOINT` is `["<binary>"]`, and `entrypoint_args` becomes the trailing `CMD [...]` line when non-empty. Both are exec-form, so PID 1 receives `SIGTERM`.
 
@@ -54,13 +54,17 @@ The stage runs `python --version` as uid 1000 last, so a virtualenv linked to a 
 
 The copy lands before `useradd`, so `/app` (and the venv in it) stays root-owned and `appuser` gets read-only access. An app that expects to write under `/app` needs a `--chown` or its writable path.
 
-The apt packages it installs (`ca-certificates`, `curl`, `netcat-openbsd`, `iputils-ping`) have no version pins, so hadolint's DL3008 is off in `.hadolint.yaml`. Ubuntu drops superseded package versions from its archive, so a pinned build fails once a package is replaced, and a pin holds the image on a version with a known CVE. A digest-pinned base image holds the base layers fixed, but a reproducible build also needs the lock file (`uv sync --frozen`), a pinned uv (the default builder stage's is) and fixed timestamps (bytecode compile and `OCI_CREATED`). hadolint's DL3022 is off as well, because the runtime stage is linted alone and cannot see the `builder` alias the builder stage defines, which CI joins to it.
+The apt packages it installs have no version pins, so hadolint's DL3008 is off in `.hadolint.yaml`. Ubuntu drops superseded package versions from its archive, so a pinned build fails once a package is replaced, and a pin holds the image on a version with a known CVE. A digest-pinned base image holds the base layers fixed, but a reproducible build also needs the lock file (`uv sync --frozen`), a pinned uv (the default builder stage's is) and fixed timestamps (bytecode compile and `OCI_CREATED`). hadolint's DL3022 is off as well, because the runtime stage is linted alone and can't see the `builder` alias the builder stage defines, which CI joins to it.
 
-A `HEALTHCHECK` is emitted by default. Kubernetes ignores it (it uses the pod spec's probes) but Compose honours it, so set `emit_healthcheck=False` for an image that only ever runs in a cluster. `curl` stays in the image either way, as a debug utility.
+A `HEALTHCHECK` is emitted by default. Kubernetes ignores it (it uses the pod spec's probes) but Compose honours it, so set `emit_healthcheck=False` for an image that only ever runs in a cluster. The check uses bash builtins, and any 2xx or 3xx status is healthy.
+
+A production image installs `ca-certificates` and has no `curl`, `netcat` or `ping`. Importing an APT repo's key installs `curl` and `gnupg`. The same layer removes them, unless the contract lists one or an installed package needs it. Debug a running container from another one on its network, or build with `ImageProfile.DEVELOPMENT`, which has the tools.
 
 ## `generate_dockerignore`
 
-Returns a `.dockerignore` string for the build context. The builder copies explicit paths rather than `COPY . .`, so stray files cannot land in an image layer. The file still matters for build time, because the whole context is sent to the daemon on every build and a local `.venv` or `.git` dwarfs the files copied. It excludes `.git`, local virtualenvs and caches, build outputs, editor files, `docs` and `*.md` (but `README.md`), and the secret files `.env`, `.env.*` (but `.env.sample`), `*.pem` and `*.key`. A secret under any other name is still sent to the daemon.
+Returns a `.dockerignore` string for the build context. The builder copies explicit paths rather than `COPY . .`, so stray files can't land in an image layer. The file still matters for build time, because the whole context is sent to the daemon on every build and a local `.venv` or `.git` dwarfs the files copied. It excludes `.git`, local virtualenvs and caches, build outputs, editor files, `docs` and `*.md` (but `README.md`), and the secret files `.env`, `.env.*` (but `.env.example` and `.env.sample`), `*.pem` and `*.key` in any directory. A secret under any other name is still sent to the daemon.
+
+`generate-artefacts` overwrites the file. To ship a certificate as package data, copy the file to the Dockerfile's name plus `.dockerignore`, such as `Dockerfile.dockerignore`, and add `!src/my_app/certs/ca.pem` at its end. BuildKit reads that copy instead.
 
 ## `generate_container_manifest`
 
