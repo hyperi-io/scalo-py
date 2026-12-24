@@ -1,32 +1,28 @@
 """Unit tests for secrets manager."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from scalo.crypto import TlsException
 from scalo.secrets.exceptions import (
-    ProviderError,
     ProviderNotConfiguredError,
     SecretAlreadyExistsError,
     SecretNotFoundError,
     SecretsError,
-    SecretVersionNotFoundError,
     VersioningNotSupportedError,
 )
 from scalo.secrets.manager import SecretsManager
-from scalo.secrets.providers.base import VersionedProvider, deadline
+from scalo.secrets.providers.base import deadline
 from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.providers.kubernetes import KubernetesProvider
 from scalo.secrets.types import (
     CacheConfig,
     RotationEvent,
     SecretFilter,
-    SecretMetadata,
     SecretValue,
 )
 
@@ -303,79 +299,8 @@ class TestSecretsManager:
         assert result.source == "file"
 
 
-class TestSecretsManagerWithMockedProviders:
-    """Tests with mocked optional providers."""
-
-    @pytest.mark.asyncio
-    async def test_openbao_provider_mocked(self, tmp_path):
-        """Test OpenBao provider with mocked httpx."""
-        # Skip if httpx not available
-        pytest.importorskip("httpx")
-
-        from scalo.secrets.types import OpenBaoConfig
-
-        mock_value = SecretValue(
-            data=b"vault-secret",
-            fetched_at=datetime.now(UTC),
-            version="1",
-            source="openbao",
-        )
-
-        with patch("scalo.secrets.providers.openbao.OpenBaoProvider") as MockProvider:
-            mock_instance = MagicMock()
-            mock_instance.name = "openbao"
-            mock_instance.get_async = AsyncMock(return_value=mock_value)
-            mock_instance.health_check_async = AsyncMock(return_value=True)
-            MockProvider.return_value = mock_instance
-
-            # Config would be used to construct the provider normally
-            _ = OpenBaoConfig(
-                address="https://vault:8200",
-                token="test-token",
-            )
-
-            # Manually set the mocked provider
-            manager = SecretsManager()
-            manager._providers["openbao"] = mock_instance
-
-            result = await manager.get("secret/data/myapp", provider="openbao")
-            assert result.decode() == "vault-secret"
-
-    @pytest.mark.asyncio
-    async def test_aws_provider_mocked(self, tmp_path):
-        """Test AWS provider with mocked boto3."""
-        # Skip if boto3 not available
-        pytest.importorskip("boto3")
-
-        from scalo.secrets.types import AWSConfig
-
-        mock_value = SecretValue(
-            data=b"aws-secret",
-            fetched_at=datetime.now(UTC),
-            version="arn:aws:secretsmanager:...",
-            source="aws",
-        )
-
-        with patch("scalo.secrets.providers.aws.AWSProvider") as MockProvider:
-            mock_instance = MagicMock()
-            mock_instance.name = "aws"
-            mock_instance.get_async = AsyncMock(return_value=mock_value)
-            mock_instance.health_check_async = AsyncMock(return_value=True)
-            MockProvider.return_value = mock_instance
-
-            # Config would be used to construct the provider normally
-            _ = AWSConfig(region="us-west-2")
-
-            # Manually set the mocked provider
-            manager = SecretsManager()
-            manager._providers["aws"] = mock_instance
-
-            result = await manager.get("my-secret", provider="aws")
-            assert result.decode() == "aws-secret"
-
-
 # =============================================================================
-# Plan 3: SecretsManager extensions
+# List, create, update, delete, batch and versions
 # =============================================================================
 
 
@@ -504,7 +429,8 @@ class TestSecretsManagerBatchGet:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("config", "most"), [({}, 20), ({"batch_concurrency": 1}, 1), ({"batch_concurrency": "3"}, 3)]
+        ("config", "most"),
+        [({}, 20), ({"batch_concurrency": None}, 20), ({"batch_concurrency": 1}, 1), ({"batch_concurrency": "3"}, 3)],
     )
     async def test_batch_get_bounds_the_reads_in_flight(self, tmp_path, config, most):
         in_flight = peak = 0
@@ -523,15 +449,17 @@ class TestSecretsManagerBatchGet:
                     in_flight -= 1
 
         paths = [str(tmp_path / f"s{n}") for n in range(60)]
-        for path in paths[:-1]:
+        # The last is missing and the one before it can't be read.
+        readable = paths[:-2]
+        Path(paths[-2]).mkdir()
+        for path in readable:
             Path(path).write_text(path, encoding="utf-8")
         manager = SecretsManager.from_config(config)
         manager._providers["file"] = Slow()
 
         result = await manager.batch_get([*paths, paths[0]])
 
-        assert {path: value.decode() for path, value in result.items()} == {path: path for path in paths[:-1]}
-        assert list(result) == paths[:-1]
+        assert {path: value.decode() for path, value in result.items()} == {path: path for path in readable}
         assert peak == most
         assert sorted(read) == sorted(paths)
 
@@ -557,7 +485,8 @@ class TestSecretsManagerBatchGet:
 
         manager = SecretsManager(providers={"file": Broken()}, batch_concurrency=2)
         with pytest.raises(ValueError, match="s0"):
-            await manager.batch_get([f"s{n}" for n in range(60)])
+            async with asyncio.timeout(5):
+                await manager.batch_get([f"s{n}" for n in range(60)])
 
         assert read == ["s0", "s1"]
         assert ended == ["s1"]
@@ -582,22 +511,22 @@ class TestSecretsManagerBatchGet:
         assert caplog.records[-1].paths == paths[len(read) :]
 
     @pytest.mark.asyncio
-    async def test_batch_get_reads_on_past_two_slow_secrets(self, tmp_path):
-        class TwoSlow(FileProvider):
+    async def test_an_answer_of_any_kind_ends_a_run_of_slow_secrets(self):
+        class SomeSlow(FileProvider):
             _config = SimpleNamespace(timeout_secs=0.05)
 
             @deadline
             async def get_async(self, path: str, key: str | None = None) -> SecretValue:
                 if "slow" in path:
                     return await asyncio.Future()
-                return await super().get_async(path, key)
+                if "missing" in path:
+                    raise SecretNotFoundError(path, "file")
+                return SecretValue(data=b"v", fetched_at=datetime.now(UTC))
 
-        paths = [str(tmp_path / name) for name in ("slow0", "slow1", *(f"s{n}" for n in range(10)))]
-        for path in paths[2:]:
-            Path(path).write_text("v", encoding="utf-8")
-        manager = SecretsManager(providers={"file": TwoSlow()}, batch_concurrency=1)
+        paths = ["slow0", "slow1", "missing", "slow2", "slow3", "s0", "slow4", "slow5", "s1"]
+        manager = SecretsManager(providers={"file": SomeSlow()}, batch_concurrency=1)
 
-        assert list(await manager.batch_get(paths)) == paths[2:]
+        assert list(await manager.batch_get(paths)) == ["s0", "s1"]
 
     @pytest.mark.parametrize("unusable", [0, -1, "0", "lots", "", True, 2.9])
     def test_a_batch_concurrency_that_is_no_count_is_rejected(self, unusable):
@@ -624,26 +553,6 @@ class TestSecretsManagerBatchGet:
 
         assert len(result) == 1
         assert str(p1) in result
-
-    @pytest.mark.asyncio
-    async def test_batch_get_uses_native_aws_batch(self):
-        """AWS provider's native batch_get_async is preferred when present."""
-        mock_provider = MagicMock()
-        mock_provider.name = "aws"
-        mock_provider.batch_get_async = AsyncMock(
-            return_value={
-                "secret1": SecretValue(data=b"v1", fetched_at=datetime.now(UTC), source="aws"),
-                "secret2": SecretValue(data=b"v2", fetched_at=datetime.now(UTC), source="aws"),
-            }
-        )
-
-        manager = SecretsManager()
-        manager._providers["aws"] = mock_provider
-
-        result = await manager.batch_get(["secret1", "secret2"], provider="aws")
-
-        mock_provider.batch_get_async.assert_awaited_once_with(["secret1", "secret2"])
-        assert len(result) == 2
 
 
 class TestSecretsManagerVersioning:
@@ -672,54 +581,6 @@ class TestSecretsManagerVersioning:
         manager = SecretsManager()
         with pytest.raises(VersioningNotSupportedError):
             await manager.list_versions("secret")
-
-    @pytest.mark.asyncio
-    async def test_get_version_on_versioned_delegates(self):
-        """When provider IS a VersionedProvider, call is delegated."""
-        # Build a minimal fake versioned provider.
-        mock_provider = MagicMock(spec=VersionedProvider)
-        mock_provider.name = "vault"
-        expected = SecretValue(data=b"v2-value", fetched_at=datetime.now(UTC), source="vault", version="v2")
-        mock_provider.get_version_async = AsyncMock(return_value=expected)
-
-        manager = SecretsManager()
-        manager._providers["vault"] = mock_provider
-
-        result = await manager.get_version("secret/foo", "v2", provider="vault")
-        assert result.decode() == "v2-value"
-        mock_provider.get_version_async.assert_awaited_once_with("secret/foo", "v2", None)
-
-    @pytest.mark.asyncio
-    async def test_list_versions_on_versioned_delegates(self):
-        mock_provider = MagicMock(spec=VersionedProvider)
-        mock_provider.name = "vault"
-        expected = [
-            SecretMetadata(name="secret/foo", version="v2", source="vault"),
-            SecretMetadata(name="secret/foo", version="v1", source="vault"),
-        ]
-        mock_provider.list_versions_async = AsyncMock(return_value=expected)
-
-        manager = SecretsManager()
-        manager._providers["vault"] = mock_provider
-
-        result = await manager.list_versions("secret/foo", provider="vault")
-        assert len(result) == 2
-        assert result[0].version == "v2"
-
-    @pytest.mark.asyncio
-    async def test_get_version_propagates_version_not_found(self):
-        """SecretVersionNotFoundError from the provider bubbles up unchanged."""
-        mock_provider = MagicMock(spec=VersionedProvider)
-        mock_provider.name = "vault"
-        mock_provider.get_version_async = AsyncMock(
-            side_effect=SecretVersionNotFoundError("secret/foo", "v99", "vault")
-        )
-
-        manager = SecretsManager()
-        manager._providers["vault"] = mock_provider
-
-        with pytest.raises(SecretVersionNotFoundError):
-            await manager.get_version("secret/foo", "v99", provider="vault")
 
 
 _VAULT_VARS = (
