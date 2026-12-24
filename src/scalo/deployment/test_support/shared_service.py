@@ -578,6 +578,7 @@ def spawn_watcher(suite: Suite, owner: int, container: str | None = None, proces
         SharedServiceError: ``sh`` cannot be run, or the watcher did not start.
     """
     suite.log_dir.mkdir(parents=True, exist_ok=True)
+    # Build hosts wait for a process with this name before ending a job, so a rename leaves containers up.
     argv = ["sh", "-c", _WATCHER, "shared-service-watcher", str(owner), container or "", str(suite.log_path())]
     argv.append(str(process) if process is not None else "")
     try:
