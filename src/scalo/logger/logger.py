@@ -56,6 +56,7 @@ from scalo.logger.buffer import (
     cut_line,
     escape_surrogates,
     flush,
+    set_loguru_queued,
     tracing_level,
     utf8_length,
 )
@@ -1276,6 +1277,7 @@ def setup(
         logger.level("ERROR", color=f"<fg {SOLARIZED['orange']}>")  # orange - error
         logger.level("CRITICAL", color=f"<fg {SOLARIZED['red']}>")  # red - critical
 
+    loguru_queued = False
     # Add console handler
     if config.get("console", True):
         if resolved_format == "json":
@@ -1304,6 +1306,7 @@ def setup(
         elif use_github_actions_commands:
             # GitHub Actions: Use custom sink for workflow commands (::error::, ::warning::, etc.)
             console_format = _get_log_format(is_file=False, ci_mode=True)
+            loguru_queued = enqueue
             logger.add(
                 _github_actions_sink,
                 level=resolved_level,
@@ -1364,6 +1367,7 @@ def setup(
     # A log file never takes emojis. Other text stays as it was logged.
     log_file = config.get("file")
     if log_file:
+        loguru_queued = enqueue
         file_format = _get_log_format(is_file=True, color_scheme=color_scheme)
         logger.add(
             log_file,
@@ -1386,6 +1390,8 @@ def setup(
                 scrubber=resolved_scrubber,
             ),  # Convert emojis to text for machine-readable logs
         )
+
+    set_loguru_queued(loguru_queued)
 
     if intercept_stdlib is None:
         intercept_stdlib = config.get("intercept_stdlib", True)

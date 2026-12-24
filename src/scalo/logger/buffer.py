@@ -33,12 +33,14 @@ is scalo-rs's: the same keys, defaults and drop rules.
   still interleave.
 - At ``logger.remove()``, interpreter exit or a forked multiprocessing child's
   exit the writer drains the queue, giving a stopped stderr 2 s.
-  ``logger.complete()`` does not wait for it, and :func:`flush` does.
+  ``logger.complete()`` does not wait for it, and :func:`flush` does. The file
+  and GitHub Actions sinks use loguru's queue, and :func:`flush` waits for both.
 
 loguru's own ``enqueue`` queue has no bound and flushes after every record,
 and the stdlib ``MemoryHandler`` has no writer thread, so this is written here.
 """
 
+import _thread
 import contextlib
 import io
 import multiprocessing.util
@@ -56,6 +58,7 @@ from typing import Any
 
 from scalo._bools import FALSE_WORDS, TRUE_WORDS
 from scalo._ignored import warn_ignored
+from scalo._loguru import logger
 
 _WARNING_LEVEL = 30
 _HEADROOM = 0.2
@@ -333,14 +336,46 @@ def _increment(counter: Any, **labels: str) -> None:
         (counter.labels(**labels) if labels else counter).inc()
 
 
-def flush(timeout: float = _EXIT_WAIT_SECONDS) -> bool:
-    """Wait until every console writer has written what it holds.
+_loguru_queued = False
 
-    ``logger.complete()`` waits on loguru's queue, which these writers do not
-    use. Returns False when ``timeout`` seconds pass with lines still held.
+
+def set_loguru_queued(queued: bool) -> None:
+    """Say whether ``setup()`` added a sink on loguru's own queue, which :func:`flush` then waits for."""
+    global _loguru_queued
+    _loguru_queued = queued
+
+
+def flush(timeout: float = _EXIT_WAIT_SECONDS) -> bool:
+    """Wait until every sink ``setup()`` added has written what it holds.
+
+    Returns by ``timeout``, in a signal handler too, and False means lines were
+    still held. A sink the app added with ``enqueue=True`` is waited for
+    by ``logger.complete()``.
     """
     deadline = time.monotonic() + timeout
-    return all(writer.drain(max(deadline - time.monotonic(), 0)) for writer in list(_writers))
+    completed = threading.Event()
+    if _loguru_queued:
+        _complete_on_a_thread(completed)
+    else:
+        completed.set()
+    drained = all(writer.drain(max(deadline - time.monotonic(), 0)) for writer in list(_writers))
+    return completed.wait(max(deadline - time.monotonic(), 0)) and drained
+
+
+def _complete_on_a_thread(completed: threading.Event) -> None:
+    """Set ``completed`` once loguru's queues are written.
+
+    ``logger.complete()`` has no time limit, and takes locks that the code a signal interrupted may hold.
+    """
+
+    def complete() -> None:
+        logger.complete()
+        completed.set()
+
+    # A threading.Thread doesn't run until the handler returns, if its signal interrupted another start().
+    # RuntimeError is the process's thread limit, and flush() then returns False.
+    with contextlib.suppress(RuntimeError):
+        _thread.start_new_thread(complete, ())
 
 
 def _pipe_limit(stream) -> int | None:
