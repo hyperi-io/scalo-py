@@ -4,6 +4,24 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.57 -- An empty `LOG_COLOR`, `NO_COLOR` or `LOG_CALLER` counts as unset (BEHAVIOUR CHANGE)
+
+An empty value leaves the choice to what comes next, such as the config. An empty `LOG_COLOR` or `NO_COLOR` turned colour off, and an empty `LOG_CALLER` set `caller` to false in `get_logging_config()`.
+
+**Consumer adjustment** -- set `NO_COLOR=1` or `LOG_CALLER=false` where an empty value did that.
+
+## 2.32.57 -- `get_logging_config()` has no `output` key (API CHANGE)
+
+It held `LOG_OUTPUT`, which nothing applied: the console sink writes to stderr.
+
+**Consumer adjustment** -- remove any read of `get_logging_config()["output"]`, which raises `KeyError`.
+
+## 2.32.57 -- The text log's report of dropped lines ends its time in `Z` (BEHAVIOUR CHANGE)
+
+The time has milliseconds and `Z`, as every other line's does. It had microseconds and `+00:00`.
+
+**Consumer adjustment** -- none, unless a parser matches that line.
+
 ## 2.32.56 -- `config-check` fails on a value scalo can't read (BEHAVIOUR CHANGE)
 
 `config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` logs a warning for each one it reads and starts on the values it did before, with these exceptions:

@@ -644,6 +644,42 @@ def test_a_logging_flag_reads_an_off_word_as_off(logging_settings, monkeypatch, 
     assert config_module.get_logging_config()[key] is False
 
 
+@pytest.mark.parametrize("configured", [True, False])
+@pytest.mark.parametrize(
+    ("name", "value", "key"),
+    [
+        ("LOG_COLOR", "", "color"),
+        ("LOG_COLOR", " ", "color"),
+        ("NO_COLOR", "", "color"),
+        ("LOG_CALLER", "", "caller"),
+        ("LOG_CALLER", " ", "caller"),
+    ],
+)
+def test_an_empty_logging_variable_leaves_the_config_value(logging_settings, monkeypatch, name, value, key, configured):
+    for other in ("LOG_COLOR", "NO_COLOR", "LOG_CALLER"):
+        monkeypatch.delenv(other, raising=False)
+    monkeypatch.setenv(name, value)
+    logging_settings.set(f"logging.{key}", configured)
+
+    assert config_module.get_logging_config()[key] is configured
+
+
+@pytest.mark.parametrize(
+    ("log_color", "no_color", "expected"),
+    [("true", "1", True), ("false", "", False), (None, "1", False), (None, None, True)],
+    ids=["log-color-over-no-color", "log-color-over-config", "no-color-over-config", "config"],
+)
+def test_the_first_colour_setting_that_is_set_wins(logging_settings, monkeypatch, log_color, no_color, expected):
+    for name, value in (("LOG_COLOR", log_color), ("NO_COLOR", no_color)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    logging_settings.set("logging.color", True)
+
+    assert config_module.get_logging_config()["color"] is expected
+
+
 @pytest.mark.parametrize(
     ("caller", "config_format", "named"),
     [
