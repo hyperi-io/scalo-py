@@ -4,7 +4,8 @@ Uses an injectable fake clock so back-off never really sleeps and never races a
 wall clock.
 """
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import suppress
 from typing import Any
 
 import pytest
@@ -75,7 +76,8 @@ def test_a_zero_budget_reports_the_one_attempt_it_made(records):
 
     assert len(calls) == 1
     assert str(ei.value) == "Test unreachable after 0s (1 attempt): down"
-    assert _logged(records, "Test unavailable after resilience budget exhausted")["extra"]["attempts"] == 1
+    logged = _logged(records, "Test unavailable after resilience budget exhausted")["extra"]
+    assert (logged["attempts"], logged["error"]) == (1, "down")
 
 
 def test_an_exhausted_budget_reports_every_attempt_it_made(records):
@@ -109,6 +111,90 @@ def test_a_recovery_reports_every_attempt_it_took(records):
     assert _build(FakeClock()).run(op) == "ok"
     assert len(calls) == 3
     assert _logged(records, "Test recovered")["extra"]["attempts"] == 3
+
+
+DOWN = ("WARNING", "Test unavailable - backing off to retry")
+GAVE_UP = ("ERROR", "Test unavailable after resilience budget exhausted")
+RECOVERED = ("INFO", "Test recovered")
+
+
+def _above_debug(records: list[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    return [(r["level"].name, r["message"]) for r in records if r["level"].name != "DEBUG"]
+
+
+def _works() -> str:
+    return "ok"
+
+
+def _fails(text: str = "down", cause: Exception | None = None) -> Callable[[], str]:
+    def op() -> str:
+        raise ConnectionError(text) from cause
+
+    return op
+
+
+@pytest.mark.parametrize(
+    ("ops", "expected"),
+    [
+        pytest.param([_works], [], id="never-down"),
+        pytest.param(
+            [*(_fails(f"port {n}") for n in range(20)), _works, _works], [DOWN, GAVE_UP, RECOVERED], id="text-differs"
+        ),
+        pytest.param(
+            [_fails(cause=OSError()), _fails(cause=TimeoutError()), _fails(cause=OSError()), _works],
+            [DOWN, GAVE_UP, GAVE_UP, RECOVERED],
+            id="a-new-cause-then-the-first-again",
+        ),
+        pytest.param([_fails(), _works] * 2, [DOWN, GAVE_UP, RECOVERED] * 2, id="two-outages"),
+    ],
+)
+def test_an_outage_is_logged_once_however_many_calls_give_up(records, ops, expected):
+    r = _build(FakeClock(), config=ResilienceConfig(budget_seconds=0.0))
+    for op in ops:
+        with suppress(ServiceUnavailable):
+            r.run(op)
+
+    assert _above_debug(records) == expected
+    # Every call that gave up still has a line, at debug once the outage has been logged.
+    assert sum(record["message"] == GAVE_UP[1] for record in records) == len([op for op in ops if op is not _works])
+
+
+def _hook_raises() -> bool:
+    raise RuntimeError("the control plane is down")
+
+
+@pytest.mark.parametrize(
+    ("hook", "expected"),
+    [
+        pytest.param(
+            lambda: True, [("INFO", "Test warming up (auto-wake fired) - waiting, not dead"), GAVE_UP], id="wakes"
+        ),
+        pytest.param(_hook_raises, [("WARNING", "Test warm-up hook failed"), DOWN, GAVE_UP], id="raises"),
+    ],
+)
+def test_a_warm_up_hook_is_logged_once_an_outage(records, hook, expected):
+    config = ResilienceConfig(budget_seconds=0.0, waking_budget_seconds=0.0)
+    r = _build(FakeClock(), config=config, on_connect_failure=hook)
+    for _ in range(5):
+        with pytest.raises(ServiceUnavailable):
+            r.run(_fails())
+
+    assert _above_debug(records) == expected
+
+
+def test_a_call_begun_before_the_outage_does_not_log_its_end(records):
+    r = _build(FakeClock(), config=ResilienceConfig(budget_seconds=0.0))
+
+    def outlives_a_failure() -> str:
+        with pytest.raises(ServiceUnavailable):
+            r.run(_fails())
+        return "ok"
+
+    r.run(outlives_a_failure)
+    assert _above_debug(records) == [DOWN, GAVE_UP]
+
+    r.run(_works)
+    assert _above_debug(records) == [DOWN, GAVE_UP, RECOVERED]
 
 
 def test_success_first_try_is_healthy():

@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from scalo.logger import logger
 from scalo.resilience import (
     OutageState,
     ReconnectingResilience,
@@ -216,6 +217,20 @@ def test_one_wake_and_one_reconnect_serve_every_caller_of_an_outage(dependency, 
         assert outcomes == ["ok"] * CALLERS
         assert (len(wakes), pool.reconnects) == (outage, outage)
         assert engine.state is OutageState.HEALTHY
+
+
+def test_callers_sharing_an_outage_log_it_once(dependency, pool):
+    seen: list[str] = []
+    sink = logger.add(lambda message: seen.append(message.record["message"]), level="INFO")
+    engine = _engine(pool)
+    dependency.stop_service()
+    dependency.start_service_after(0.05)
+    try:
+        assert _Callers(lambda: engine.run(pool.query)).join() == ["ok"] * CALLERS
+    finally:
+        logger.remove(sink)
+
+    assert seen == ["Test unavailable - backing off to retry", "Test recovered"]
 
 
 @pytest.mark.parametrize("hook_takes", [0.0, 0.8], ids=["answers-at-once", "slower-than-the-plain-budget"])
