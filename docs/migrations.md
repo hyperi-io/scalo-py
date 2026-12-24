@@ -34,6 +34,12 @@ On Linux and macOS outside a container, `ensure_directories` makes a `temp_dir` 
 
 **Consumer adjustment** -- don't share that directory with another user's process.
 
+## 2.32.57 -- `LOG_LEVEL_OPTION` and `ENV_OPTION` have no default (BEHAVIOUR CHANGE)
+
+They give `None` when neither the flag nor its variable (`LOG_LEVEL`, `ENVIRONMENT`) is set. The defaults were `INFO` and `dev`, which hid the config's value.
+
+**Consumer adjustment** -- type the parameter `str | None` and read the config when it is `None`. `get_app_env()` gives `development`, not `dev`, when nothing is set.
+
 ## 2.32.56 -- `config-check` fails on a value scalo can't read (BEHAVIOUR CHANGE)
 
 `config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` logs a warning for each one it reads and starts on the values it did before, with these exceptions:

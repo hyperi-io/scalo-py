@@ -1,7 +1,4 @@
-"""Reusable CLI options and arguments for Typer applications.
-
-Provides pre-configured, commonly used options to ensure consistency
-across CLI applications and reduce boilerplate code.
+"""Typer options CLI applications share, each with an environment variable.
 
 Basic Usage:
     from scalo.cli import Typer
@@ -12,16 +9,10 @@ Basic Usage:
     @app.command()
     def deploy(
         verbose: bool = VERBOSE_OPTION,
-        config: str = CONFIG_OPTION,
+        config: str | None = CONFIG_OPTION,
     ):
         if verbose:
             print("Verbose mode enabled")
-
-Features:
-    - Standard option definitions (verbose, quiet, config, etc.)
-    - Consistent help text and flags across apps
-    - Validated option types
-    - Environment variable integration
 """
 
 from pathlib import Path
@@ -77,8 +68,9 @@ if HAS_TYPER:
         envvar="CLI_DEBUG",
     )
 
+    # No default: one would look like a flag the user passed and hide the config's value.
     LOG_LEVEL_OPTION = Option(
-        "INFO",
+        None,
         "--log-level",
         "-l",
         help="Set log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)",
@@ -102,7 +94,7 @@ if HAS_TYPER:
     )
 
     ENV_OPTION = Option(
-        "dev",
+        None,
         "--env",
         "-e",
         help="Environment: dev, staging, prod",
