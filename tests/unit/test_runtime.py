@@ -3,6 +3,7 @@
 import os
 import platform
 import re
+import stat
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -343,14 +344,114 @@ class TestRuntimeEnvironment:
             is_container=False,
             detection_method="test",
         )
+        paths.temp_dir.mkdir()
+        paths.temp_dir.chmod(0o755)
+        mode = paths.temp_dir.stat().st_mode
 
         runtime.ensure_directories(paths)
 
+        assert paths.temp_dir.stat().st_mode == mode
         assert paths.config_dir.exists()
         assert paths.data_dir.exists()
         assert paths.temp_dir.exists()
+        assert paths.effective_cache_dir.exists()
         assert paths.log_dir is not None
         assert paths.log_dir.exists()
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="needs POSIX file owners")
+    @pytest.mark.parametrize("taken", ["free", "ours-and-open", "link", "dangling-link", "file", "another-users"])
+    def test_a_temp_dir_in_the_shared_temp_directory_is_ours_alone(self, tmp_path, monkeypatch, taken):
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        runtime = RuntimeEnvironment("test-app", force_mode="local")
+        temp_dir = runtime.detect_runtime().temp_dir
+        # Root's other directories are system ones.
+        paths = RuntimePaths(
+            config_dir=tmp_path / "config",
+            data_dir=tmp_path / "data",
+            temp_dir=temp_dir,
+            is_container=False,
+            detection_method="test",
+        )
+        target = tmp_path / "elsewhere"
+        if taken.endswith("link"):
+            temp_dir.symlink_to(target)
+        elif taken == "file":
+            temp_dir.touch()
+        elif taken != "free":
+            temp_dir.mkdir()
+            temp_dir.chmod(0o777)
+        if taken == "link":
+            target.mkdir()
+            target.chmod(0o755)
+        if taken == "another-users":
+            uid = os.geteuid()
+            monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        if taken in ("free", "ours-and-open"):
+            runtime.ensure_directories(paths)
+            assert stat.S_IMODE(temp_dir.stat().st_mode) == 0o700
+        else:
+            before = [path.lstat().st_mode for path in (temp_dir, target) if path.exists(follow_symlinks=False)]
+            reason = "File exists" if taken in ("dangling-link", "file") else "a link or belongs to another user"
+            with pytest.raises(RuntimeError, match=f"{reason}.*set TMPDIR to a directory of your own"):
+                runtime.ensure_directories(paths)
+            assert [path.lstat().st_mode for path in (temp_dir, target) if path.exists(follow_symlinks=False)] == before
+
+    def test_a_shared_temp_directory_works_with_no_user_ids(self, tmp_path, monkeypatch):
+        # Windows has neither.
+        monkeypatch.delattr(os, "geteuid", raising=False)
+        monkeypatch.delattr(os, "getuid", raising=False)
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        runtime = RuntimeEnvironment("test-app", force_mode="local")
+        temp_dir = runtime.detect_runtime().temp_dir
+        paths = RuntimePaths(config_dir=tmp_path / "config", data_dir=tmp_path / "data", temp_dir=temp_dir)
+
+        runtime.ensure_directories(paths)
+
+        assert temp_dir.is_dir()
+
+    def test_a_data_directory_that_cant_be_made_names_no_temp_setting(self, tmp_path):
+        (tmp_path / "data").touch()
+        paths = RuntimePaths(config_dir=tmp_path / "config", data_dir=tmp_path / "data", temp_dir=tmp_path / "tmp")
+
+        with pytest.raises(RuntimeError, match="critical data directory") as raised:
+            RuntimeEnvironment("test-app", force_mode="local").ensure_directories(paths)
+
+        assert "TMPDIR" not in str(raised.value)
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="needs POSIX file owners")
+    @pytest.mark.parametrize("name", ["real", "tmp"])
+    def test_a_linked_system_temp_directory_is_shared_by_either_name(self, tmp_path, monkeypatch, name):
+        (tmp_path / "real").mkdir()
+        (tmp_path / "tmp").symlink_to(tmp_path / "real")
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / ({"real", "tmp"} - {name}).pop()))
+        paths = RuntimePaths(
+            config_dir=tmp_path / "config", data_dir=tmp_path / "data", temp_dir=tmp_path / name / "test-app"
+        )
+        paths.temp_dir.mkdir()
+        paths.temp_dir.chmod(0o777)
+
+        RuntimeEnvironment("test-app", force_mode="local").ensure_directories(paths)
+
+        assert stat.S_IMODE(paths.temp_dir.stat().st_mode) == 0o700
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="needs POSIX file owners")
+    def test_a_container_uses_a_temp_volume_root_owns(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        monkeypatch.setenv("CONTAINER_BASE_PATH", str(tmp_path))
+        runtime = RuntimeEnvironment("test-app", force_mode="container")
+        paths = runtime.detect_runtime()
+        # It is under /run whatever the base path is.
+        paths.run_dir = None
+        paths.temp_dir.mkdir()
+        paths.temp_dir.chmod(0o775)
+        uid = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        runtime.ensure_directories(paths)
+
+        assert paths.temp_dir.parent == tmp_path
+        assert stat.S_IMODE(paths.temp_dir.stat().st_mode) == 0o775
 
     def test_ensure_directories_container(self, tmp_path):
         """Test directory creation in container mode."""

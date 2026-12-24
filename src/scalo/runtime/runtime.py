@@ -1,7 +1,6 @@
 """scalo Runtime: container-aware path management.
 
-Automatic path detection for containers and local development.
-Works identically in K8s, Docker, and bare metal - zero configuration!
+One set of path names for containers and local development.
 
 Quick Start
 ===========
@@ -9,12 +8,10 @@ Quick Start
     # Install
     pip install scalo
 
-    # Use (automatic detection!)
     from scalo import get_runtime_paths
 
-    runtime = get_runtime_paths()
+    runtime = get_runtime_paths("myapp")
 
-    # Works in ANY environment:
     config_file = runtime.config_dir / "app.yaml"       # /app/config/app.yaml (container)
                                                         # ~/.{app}/config/app.yaml (local)
 
@@ -58,36 +55,21 @@ Quick Start
 
 **Deployment Examples:**
 
-    # K8s HELM Chart
-    volumes:
+    # A Kubernetes container
+    volumeMounts:
       - name: config
-        configMap: my-app-config
-        mountPath: /config              # -> runtime.config_dir
-
+        mountPath: /app/config          # -> runtime.config_dir
       - name: data
-        persistentVolumeClaim: my-pvc
-        mountPath: /data                # -> runtime.data_dir
+        mountPath: /app/data            # -> runtime.data_dir
 
     # Docker Compose
     volumes:
       - ./config:/app/config:ro         # -> runtime.config_dir
       - app-data:/app/data              # -> runtime.data_dir
-
-    # Local Dev
-    # No volumes needed!
-    # Uses: ~/.config/myapp, ~/.local/share/myapp
-
-Zero Configuration Required
-============================
-
-✅ Auto-detects environment (K8s, Docker, local)
-✅ Auto-discovers standard mount paths
-✅ Consistent API across all environments
-✅ No deployment-specific code needed
-✅ Write once, deploy anywhere
 """
 
 import os
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,9 +83,9 @@ class RuntimePaths:
     """Unified path configuration for application resources.
 
     Supports both containerized and local deployment with same semantics:
-    - config_dir: Read-only configuration (ConfigMap in K8s, ~/.config locally)
-    - data_dir: Persistent data (PVC in K8s, ~/.local/share locally)
-    - temp_dir: Ephemeral data (EmptyDir in K8s, /tmp locally)
+    - config_dir: Read-only configuration (ConfigMap in K8s, ~/.{app}/config locally)
+    - data_dir: Persistent data (PVC in K8s, ~/.{app}/data locally)
+    - temp_dir: Ephemeral data (EmptyDir in K8s, $TMPDIR/{app}-{uid} locally)
     - log_dir: Log output (stdout in container, file locally)
     - cache_dir: Cache data (defaults to data_dir/cache if not set)
     - run_dir: Runtime state - PID files, sockets (optional)
@@ -300,19 +282,48 @@ class RuntimeEnvironment:
             detection_method="local",
         )
 
+    @staticmethod
+    def _claim_shared_temp_dir(path: Path) -> None:
+        """Make ``path`` owner-only, or raise when another user got to its name first.
+
+        Every local user can write to the system temp directory, so a directory
+        already there may be someone else's, or a link to one.
+
+        Raises:
+            PermissionError: ``path`` is a link or belongs to another user.
+        """
+        found = path.lstat()
+        if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.geteuid():
+            raise PermissionError("it is a link or belongs to another user")
+        path.chmod(0o700)
+
     def ensure_directories(self, paths: RuntimePaths, create_config: bool = False):
         """Ensure required directories exist.
 
         Args:
             paths: RuntimePaths to create
             create_config: Create config_dir (normally read-only in containers)
+
+        Raises:
+            RuntimeError: ``data_dir`` or ``temp_dir`` can't be created, or a ``temp_dir``
+                directly in the system temp directory belongs to another user. Windows and
+                containers skip the owner check.
         """
+        # A volume mounted in a container may belong to root and be writable through its group.
+        in_shared_temp = (
+            not paths.is_container and paths.temp_dir.parent.resolve() == Path(tempfile.gettempdir()).resolve()
+        )
+        private_temp = in_shared_temp and hasattr(os, "geteuid")
+
         # Create critical directories - fail fast if cannot create
-        for dir_type, path in [("data", paths.data_dir), ("temp", paths.temp_dir)]:
+        for dir_type, path, private in [("data", paths.data_dir, False), ("temp", paths.temp_dir, private_temp)]:
             try:
-                path.mkdir(parents=True, exist_ok=True)
-            except (PermissionError, OSError) as e:
-                raise RuntimeError(f"Cannot create critical {dir_type} directory {path}: {e}") from e
+                path.mkdir(0o700 if private else 0o777, parents=True, exist_ok=True)
+                if private:
+                    self._claim_shared_temp_dir(path)
+            except OSError as e:
+                advice = ". Remove it or set TMPDIR to a directory of your own" if private else ""
+                raise RuntimeError(f"Cannot create critical {dir_type} directory {path}: {e}{advice}") from e
 
         # Create optional directories - log warning and continue on failure
         for dir_type, path in [("log", paths.log_dir), ("cache", paths.effective_cache_dir), ("run", paths.run_dir)]:
