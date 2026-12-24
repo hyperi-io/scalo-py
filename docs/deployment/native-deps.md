@@ -8,11 +8,7 @@ consumers don't hand-write `RUN apt-get install` lines.
 from scalo.deployment import NativeDepsContract, AptRepoContract
 ```
 
-No scalo-py extra installs a package beyond `ca-certificates curl
-netcat-openbsd iputils-ping` (the always-on base packages). The
-confluent-kafka wheel bundles a librdkafka with OpenSSL and zlib linked
-in, the Python image holds its OpenSSL, and `ca-certificates` fills
-the CA store both read.
+No scalo-py extra installs a package beyond `ca-certificates`. The confluent-kafka wheel bundles a librdkafka with OpenSSL and zlib linked in, uv's Python in `/opt/python` holds its OpenSSL, and `ca-certificates` fills the CA store both read.
 
 ## `NativeDepsContract`
 
@@ -44,7 +40,7 @@ the release of the default base image. Set it when `base_image` is on another re
 State it explicitly -- never sniff it out of the base-image string.
 `debian:13-slim`, `debian:stable-slim` and any digest-pinned reference
 all defeat substring matching, and getting it wrong produces a package
-name that does not exist in the target suite (see
+name that doesn't exist in the target suite (see
 [`for_scalo_features`](#for_scalo_features-polyglot-apps)).
 
 `for_scalo_extras(extras, base_image)` takes your `pyproject.toml` extras list, the same strings used in `pip install "scalo[...]"`. No extra, `kafka` included, maps to a package, so the contract records only the release (`distro_codename`) for CI to audit.
@@ -63,7 +59,7 @@ A custom APT repository, for a package no distro suite has.
 | `packages` | no | Packages installed from this specific repo |
 | `install_env` | no | Environment for this repo's `apt-get install` |
 
-`key_fingerprint` is uppercase hex with no spaces. The build fails when the downloaded key does not match, and an empty value skips the check. The basename of `keyring`, without the extension, names the sources-list file. `codename`, for example `noble`, falls back to the contract's `distro_codename` when empty. `install_env` applies to the `apt-get install` of this repo's packages only, never an image `ENV`, and is left out of the contract JSON when empty.
+`key_fingerprint` is uppercase hex with no spaces. The build fails when the downloaded key doesn't match, and an empty value skips the check. The basename of `keyring`, without the extension, names the sources-list file. `codename`, for example `noble`, falls back to the contract's `distro_codename` when empty. `install_env` applies to the `apt-get install` of this repo's packages only, never an image `ENV`, and is left out of the contract JSON when empty.
 
 A package that refuses to install until a licence is accepted takes `install_env: {"ACCEPT_EULA": "Y"}`, and its repo gets its own install line, `&& ACCEPT_EULA='Y' apt-get install -y --no-install-recommends <packages>`. Keys are sorted and values single-quoted, as scalo-rs writes them.
 
@@ -93,7 +89,7 @@ The libgit2 name comes from `distro_codename` via `libgit2_runtime_package()`, w
 
 scalo-rs's `NativeDepsContract::for_scalo_features` names the same packages. It derives the release from `base_image` and records `unresolved_base_image` or `contradicted_base_image`, where scalo-py takes `distro_codename` as given and ignores `base_image`.
 
-Check a package name by building the image on the target base, never by reading a distribution's package pages or search UI. A name that resolves through a `Provides:` alias does not show on those pages, so a name that looks missing there can still install.
+Check a package name by building the image on the target base, never by reading a distribution's package pages or search UI. A name that resolves through a `Provides:` alias doesn't show on those pages, so a name that looks missing there can still install.
 
 ## No musl, no Alpine
 
@@ -111,11 +107,11 @@ packages (plus dev tools when `image_profile=ImageProfile.DEVELOPMENT`).
 
 When non-empty, the block:
 
-1. Installs the base packages, adding `gnupg` when the contract names a custom repository, so the next step can read its key.
+1. Installs the base packages, adding `curl` and `gnupg` when the contract names a custom repository, so the next step can fetch and read its key.
 2. For each `AptRepoContract`: downloads the GPG key, checks it against `key_fingerprint` when one is set, dearmors it to the `keyring` path, and writes a `deb [signed-by=<keyring>] <url> <codename> main` entry to `/etc/apt/sources.list.d/<keyring-stem>.list`.
 3. Re-runs `apt-get update` and installs the packages of every repo without `install_env`, plus `apt_packages`, when there are any.
 4. Installs each repo with `install_env` in its own command, the variables as its prefix.
-5. Cleans `/var/lib/apt/lists/*`.
+5. When the contract names a custom repository, removes `curl` and `gnupg` from a production image unless the contract lists one or an installed package needs it. That includes a copy the base image had, and `apt-get autoremove` takes any other package nothing needs. List what the app calls in `apt_packages`.
+6. Cleans `/var/lib/apt/lists/*`.
 
-The development profile also installs `bash strace tcpdump
-procps dnsutils net-tools less jq` in the base packages step.
+The development profile also installs `curl netcat-openbsd iputils-ping bash strace tcpdump procps dnsutils net-tools less jq` in the base packages step.

@@ -15,18 +15,22 @@ and runs the entrypoint as a pod would: UID 1000 on a read-only root.
 Skipped unless docker + uv are available (release CI provides both).
 """
 
-from __future__ import annotations
-
+import json
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 
 import pytest
 
 from scalo.deployment import (
+    DEFAULT_DISTRO_CODENAME,
+    AptRepoContract,
     DeploymentContract,
     HealthContract,
+    NativeDepsContract,
     generate_dockerfile,
+    generate_dockerignore,
 )
 from scalo.deployment.test_support import (
     docker_build_cmd,
@@ -48,6 +52,24 @@ def _require_docker_daemon() -> None:
     reason = docker_unreachable_reason()
     if reason is not None:
         pytest.skip(f"requires a running docker daemon: {reason}")
+
+
+# A signed repo with a release for the default base image, and one small library from it.
+_POSTGRES_REPO = AptRepoContract(
+    key_url="https://www.postgresql.org/media/keys/ACCC4CF8.asc",
+    key_fingerprint="B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
+    keyring="/usr/share/keyrings/pgdg.gpg",
+    url="https://apt.postgresql.org/pub/repos/apt",
+    codename=f"{DEFAULT_DISTRO_CODENAME}-pgdg",
+    packages=["libpq5"],
+)
+
+# Serves /livez on the port until the check has read it.
+_CHECKED_WHILE_SERVING = """
+cd "$(mktemp -d)" && touch livez && python -m http.server 8000 &
+for _ in {1..200}; do (exec 3<>/dev/tcp/localhost/8000) 2>/dev/null && break; sleep 0.1; done
+"$@"
+"""
 
 
 def _write_minimal_uv_app(root: Path, binary: str) -> None:
@@ -95,8 +117,12 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
         config_mount_path="/etc/smoke/app.yaml",
         image_registry="registry.example.com",
         entrypoint_args=["run"],
+        native_deps=NativeDepsContract(apt_repos=[_POSTGRES_REPO]),
     )
     (tmp_path / "Dockerfile").write_text(generate_dockerfile(contract), encoding="utf-8", newline="\n")
+    (tmp_path / ".dockerignore").write_text(generate_dockerignore(contract), encoding="utf-8", newline="\n")
+    for name in (".env", ".env.example", "server.key"):
+        (tmp_path / "src" / "smoke_app" / name).touch()
 
     # Clean docker config so the public base images pull anonymously,
     # regardless of any credential helper configured on the host.
@@ -105,7 +131,7 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
     (docker_cfg / "config.json").write_text(docker_empty_creds_json(), encoding="utf-8", newline="\n")
     env = docker_env(docker_cfg)
 
-    tag = "scalo-smoke-py:test"
+    tag = f"scalo-smoke-py:{uuid.uuid4().hex[:8]}"
     build = subprocess.run(
         docker_build_cmd(tag),
         cwd=tmp_path,
@@ -118,18 +144,41 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
     )
     try:
         assert build.returncode == 0, f"docker build failed:\n{build.stdout}\n{build.stderr}"
-        run = subprocess.run(
-            ["docker", "run", "--rm", "--read-only", "--cap-drop", "ALL", "--entrypoint", binary, tag],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            env=env,
-        )
+
+        def docker(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["docker", *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                env=env,
+            )
+
+        locked_down = ("run", "--rm", "--read-only", "--cap-drop", "ALL")
+        run = docker(*locked_down, "--entrypoint", binary, tag)
         assert run.returncode == 0, f"entrypoint failed:\n{run.stdout}\n{run.stderr}"
         status, uid, python_dir, has_ca_certs = run.stdout.split()
         assert (status, uid, has_ca_certs) == ("ok", "1000", "True")
         assert python_dir.startswith("/opt/python/")
+
+        tools = docker("run", "--rm", "--entrypoint", "bash", tag, "-c", "command -v curl nc ping gpg; dpkg -s libpq5")
+        assert tools.returncode == 0, tools.stderr
+        assert tools.stdout.startswith("Package: libpq5\nStatus: install ok installed\n")
+
+        found = docker(
+            "run", "--rm", "--entrypoint", "bash", tag, "-c", "shopt -s globstar dotglob; echo /app/**/smoke_app/*"
+        )
+        names = {Path(path).name for path in found.stdout.split()}
+        assert names & {".env", ".env.example", "server.key"} == {".env.example"}, found.stdout
+
+        stored = docker("inspect", "--format", "{{json .Config.Healthcheck.Test}}", tag)
+        kind, *check = json.loads(stored.stdout)
+        assert kind == "CMD"
+        in_bash = (*locked_down, "--tmpfs", "/tmp", "--entrypoint", "bash", tag, "-c")
+        served = docker(*in_bash, _CHECKED_WHILE_SERVING, "serve", *check)
+        assert served.returncode == 0, served.stderr
+        assert docker(*in_bash, '"$@"', "check", *check).returncode == 1
     finally:
         subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, env=env)
