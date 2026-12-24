@@ -41,8 +41,10 @@ per-context setters. Where OpenSSL refuses them, as one before 3.5 does, it fail
 import logging
 import os
 import ssl
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
 
 from scalo.crypto.exception import (
     ExceptionAxis,
@@ -52,6 +54,7 @@ from scalo.crypto.exception import (
     widen,
 )
 from scalo.crypto.profile import CryptoProfile, OpenSslLists, ProfileLists, check_cascade
+from scalo.crypto.server_tls import ReloadingServerContext
 
 logger = logging.getLogger(__name__)
 
@@ -196,11 +199,17 @@ def server_ssl_context(
     client_auth: str = "none",
     exception: TlsException | None = None,
     connection: str | None = None,
+    reload_interval_secs: float = 30,
+    metrics: Any = None,
 ) -> ssl.SSLContext:
     """Mint a server ``ssl.SSLContext`` with the profile's posture, for a TLS listener such as uvicorn's.
 
     The names are scalo-rs's ``ServerTlsConfig``. The floor, suites, groups and signature algorithms
     apply as :func:`ssl_context` applies them.
+
+    A renewed certificate, key or client CA is served to new connections, and open ones carry on. Files
+    that don't load leave the ones in service, with an error logged. ALPN protocols set on the context
+    survive a reload, and any other change to it is lost at the first one.
 
     Args:
         profile: The profile.
@@ -211,13 +220,17 @@ def server_ssl_context(
             and ``required`` refuses a client without one.
         exception: What this listener adds to the profile, logged once with its reason.
         connection: The listener, named in the exception's log line.
+        reload_interval_secs: The least time between looks at the files, which happen as a connection
+            arrives. 0 loads them once.
+        metrics: A ``MetricsManager`` to count reloads on, as ``tls_certificate_reloads_total``, label
+            ``result``.
 
     Returns:
         The context.
 
     Raises:
         ValueError: A client-only profile, an unknown ``client_auth``, ``optional`` or ``required`` with
-            no ``ca_files``, a malformed ``tls.profiles`` cascade section, or an exception the profile
+            no ``ca_files``, a negative ``reload_interval_secs``, a malformed ``tls.profiles`` cascade section, or an exception the profile
             refuses.
         ProfileUnavailableError: OpenSSL refused the groups or signature algorithms.
         OSError: A certificate, key or CA file can't be read.
@@ -230,14 +243,26 @@ def server_ssl_context(
     cas = [ca_files] if isinstance(ca_files, str | os.PathLike) else list(ca_files)
     if verify_mode is not ssl.CERT_NONE and not cas:
         raise ValueError(f"TLS: client_auth `{client_auth}` needs `ca_files`")
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    _apply_lists(ctx, profile, _context_lists(profile, exception, connection))
-    ctx.load_cert_chain(cert_file, key_file)
-    if verify_mode is not ssl.CERT_NONE:
+    if not reload_interval_secs >= 0:
+        raise ValueError(f"TLS: reload_interval_secs {reload_interval_secs}: expected 0 or more")
+    if verify_mode is ssl.CERT_NONE:
+        cas = []
+    lists = _context_lists(profile, exception, connection)
+
+    def load(ctx: ssl.SSLContext, password: Callable[[], str] | None = None) -> None:
+        _apply_lists(ctx, profile, lists)
+        ctx.load_cert_chain(cert_file, key_file, password)
         for ca in cas:
             ctx.load_verify_locations(cafile=ca)
         ctx.verify_mode = verify_mode
-    return ctx
+
+    if not reload_interval_secs:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        load(ctx)
+        return ctx
+    reloading = ReloadingServerContext(ssl.PROTOCOL_TLS_SERVER)
+    reloading.watch(load, [Path(file) for file in (cert_file, key_file, *cas)], reload_interval_secs, metrics)
+    return reloading
 
 
 # The group names TlsParts and the infra emitters print, which Envoy and the cloud load balancers use.

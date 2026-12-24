@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.56 -- `server_ssl_context` serves a renewed certificate without a restart (BEHAVIOUR CHANGE)
+
+A server context reads its certificate, key and client CA files again when they change, at most once every 30 seconds. It read them once, so a server that outlived its certificate served an expired one. See [api/crypto.md](api/crypto.md#certificate-reload).
+
+**Consumer adjustment** -- pass `metrics=` to count reloads. Pass `reload_interval_secs=0` if you delete the files after startup, or change the returned context beyond its ALPN protocols.
+
 ## 2.32.56 -- OTLP export over https runs on scalo's TLS profile (BEHAVIOUR CHANGE)
 
 Span and metric export to an `https://` endpoint over `protocol: http` runs on `cnsa2`. It ran on the OTel SDK's TLS, which took any public certificate. `otel_tracing.tls` and `metrics.otel.tls` set the CA, the client certificate and an exception. See [core-pillars/tracing.md](core-pillars/tracing.md#over-tls).

@@ -408,4 +408,6 @@ dev = [
     # The real ClickHouse client the DDL engine-selection tests drive.
     "clickhouse-connect>=1.11.0",
     "hypothesis>=6.170.28",
+    # uvicorn picks this loop when it is installed, and its TLS code is its own.
+    "uvloop>=0.24.0; sys_platform != 'win32'",
 ]

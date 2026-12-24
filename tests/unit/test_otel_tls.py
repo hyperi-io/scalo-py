@@ -19,7 +19,7 @@ import pytest
 
 pytest.importorskip("opentelemetry.exporter.otlp.proto.http")
 
-from cryptography import x509
+from common.pki import Pki
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
@@ -57,71 +57,14 @@ def logged():
     logger.remove(sink)
 
 
-class _Pki:
-    """A private CA on P-384, and the certificates it issues."""
-
-    def __init__(self, directory: Path, name: str) -> None:
-        self._dir = directory
-        self._name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-        self._key = ec.generate_private_key(ec.SECP384R1())
-        self.ca = self._write("ca.pem", self._sign(self._name, self._key.public_key(), ca=True))
-
-    def issue(self, name: str, key: Any = None) -> tuple[str, str]:
-        """Return the certificate and key paths of a leaf for localhost."""
-        key = key or ec.generate_private_key(ec.SECP384R1())
-        cert = self._sign(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]), key.public_key(), ca=False)
-        pem = key.private_bytes(
-            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-        )
-        path = self._dir / f"{name}.key"
-        path.write_bytes(pem)
-        return self._write(f"{name}.pem", cert), str(path)
-
-    def _sign(self, subject: x509.Name, public_key: Any, *, ca: bool) -> x509.Certificate:
-        now = datetime.datetime.now(datetime.UTC)
-        return (
-            x509.CertificateBuilder()
-            .subject_name(subject)
-            .issuer_name(self._name)
-            .public_key(public_key)
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - datetime.timedelta(days=1))
-            .not_valid_after(now + datetime.timedelta(days=1))
-            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-            .add_extension(
-                x509.KeyUsage(
-                    digital_signature=True,
-                    content_commitment=False,
-                    key_encipherment=False,
-                    data_encipherment=False,
-                    key_agreement=False,
-                    key_cert_sign=ca,
-                    crl_sign=ca,
-                    encipher_only=False,
-                    decipher_only=False,
-                ),
-                critical=True,
-            )
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
-            .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
-            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(self._key.public_key()), critical=False)
-            .sign(self._key, hashes.SHA384())
-        )
-
-    def _write(self, name: str, cert: x509.Certificate) -> str:
-        path = self._dir / name
-        path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        return str(path)
-
-
 @pytest.fixture(scope="module")
-def pki(tmp_path_factory) -> _Pki:
-    return _Pki(tmp_path_factory.mktemp("pki"), "scalo test CA")
+def pki(tmp_path_factory) -> Pki:
+    return Pki(tmp_path_factory.mktemp("pki"), "scalo test CA")
 
 
 @pytest.fixture(scope="module")
 def other_ca(tmp_path_factory) -> str:
-    return _Pki(tmp_path_factory.mktemp("other"), "another CA").ca
+    return Pki(tmp_path_factory.mktemp("other"), "another CA").ca
 
 
 class _Collector:
