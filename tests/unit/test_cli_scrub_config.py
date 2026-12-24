@@ -63,7 +63,7 @@ def _run_capturing_stderr(monkeypatch, argv: list[str]) -> str:
 
 def _config_file(tmp_path, scrub: dict) -> str:
     path = tmp_path / "settings.yaml"
-    path.write_text(yaml.safe_dump({"logging": {"scrub": scrub}}), encoding="utf-8", newline="\n")
+    path.write_text(yaml.safe_dump({"logger": {"scrub": scrub}}), encoding="utf-8", newline="\n")
     return str(path)
 
 
@@ -79,7 +79,7 @@ def test_a_config_file_rule_turns_one_layer_off_and_leaves_the_others(monkeypatc
 
     output = _run_capturing_stderr(monkeypatch, ["run", "--config", path])
 
-    assert EMAIL in output, "logging.scrub.pii.enabled: false did not reach the logger"
+    assert EMAIL in output, "logger.scrub.pii.enabled: false did not reach the logger"
     assert GITHUB_TOKEN not in output
 
 
@@ -95,7 +95,7 @@ def test_a_config_file_can_turn_the_scrubber_off(monkeypatch, tmp_path):
 @pytest.mark.parametrize("bare", [False, 0, [], ""])
 def test_a_malformed_scrub_section_stops_startup_even_when_it_is_falsy(monkeypatch, tmp_path, bare):
     path = tmp_path / "settings.yaml"
-    path.write_text(yaml.safe_dump({"logging": {"scrub": bare}}), encoding="utf-8", newline="\n")
+    path.write_text(yaml.safe_dump({"logger": {"scrub": bare}}), encoding="utf-8", newline="\n")
 
     stream = StreamDouble(tty=False)
     monkeypatch.setattr("sys.stderr", stream)
@@ -106,9 +106,9 @@ def test_a_malformed_scrub_section_stops_startup_even_when_it_is_falsy(monkeypat
 
 
 def test_the_apps_env_prefix_reaches_the_scrubber(monkeypatch):
-    monkeypatch.setenv("SCRUBCFG_LOGGING__SCRUB__PII__ENABLED", "false")
+    monkeypatch.setenv("SCRUBCFG_LOGGER__SCRUB__PII__ENABLED", "false")
 
     output = _run_capturing_stderr(monkeypatch, ["run"])
 
-    assert EMAIL in output, "SCRUBCFG_LOGGING__SCRUB__PII__ENABLED did not reach the logger"
+    assert EMAIL in output, "SCRUBCFG_LOGGER__SCRUB__PII__ENABLED did not reach the logger"
     assert GITHUB_TOKEN not in output

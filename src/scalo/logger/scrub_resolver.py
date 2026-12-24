@@ -28,6 +28,8 @@ scrubber that returns input unchanged.
 import warnings
 from typing import Any, Literal
 
+from scalo._ignored import warn_ignored
+
 from .._bools import read_bool
 from .scrub import (
     FieldsConfig,
@@ -253,12 +255,14 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
             trace=_bool(sub.get("trace"), "log_levels.trace", True),
         )
 
-    def _int(value: Any, default: int) -> int:
+    def _int(key: str, default: int) -> int:
+        value = d.get(key)
         if value is None:
             return default
         try:
             return int(value)
-        except TypeError, ValueError:
+        except TypeError, ValueError, OverflowError:
+            warn_ignored(f"logger.scrub.{key}", value, "a whole number", default)
             return default
 
     def _mappings(key: str) -> tuple[dict[str, Any], ...]:
@@ -286,7 +290,7 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
         observe_only=_bool(d.get("observe_only"), "observe_only", False),
         hash_redaction=_bool(d.get("hash_redaction"), "hash_redaction", False),
         metrics_enabled=_bool(d.get("metrics_enabled"), "metrics_enabled", True),
-        metrics_type_cardinality_cap=_int(d.get("metrics_type_cardinality_cap"), 64),
+        metrics_type_cardinality_cap=_int("metrics_type_cardinality_cap", 64),
         fields=_fields(d.get("fields")),
         secrets=_secrets(d.get("secrets")),
         pii=_pii(d.get("pii")),

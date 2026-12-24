@@ -27,6 +27,9 @@ from typing import Any, ClassVar, Literal
 
 import grippo
 
+from scalo._bools import FALSE_WORDS
+from scalo._ignored import warn_ignored
+
 # A name whose last words spell one of these is a credential.
 SENSITIVE_FIELDS: frozenset[str] = grippo.SENSITIVE_FIELDS
 
@@ -226,13 +229,14 @@ def _normalise_message(message: str) -> str:
 
 
 def _env_float(name: str, default: float) -> float:
-    """Return environment variable ``name`` as a float, or ``default`` when it is unset or not a number."""
+    """Return environment variable ``name`` as a float, or ``default`` when it is unset or, with a warning, not a number."""
     raw = os.environ.get(name)
-    if raw is None:
+    if raw is None or not raw.strip():
         return default
     try:
         return float(raw)
     except ValueError:
+        warn_ignored(name, raw, "a number", default)
         return default
 
 
@@ -280,14 +284,17 @@ class ThrottleConfig:
         """Return the settings ``LOG_THROTTLE_ENABLED``, ``LOG_THROTTLE_BURST`` and ``LOG_THROTTLE_RATE`` give.
 
         ``LOG_THROTTLE_ENABLED`` is on for ``1`` or ``true`` in any case. An
-        unset or unparsable burst or rate takes its default.
+        unset or unparsable burst or rate takes its default. A value that
+        can't be read logs a warning.
 
         Returns:
             The settings, the other fields at their defaults.
         """
-        enabled = os.environ.get("LOG_THROTTLE_ENABLED", "")
+        enabled = os.environ.get("LOG_THROTTLE_ENABLED", "").lower()
+        if enabled.strip() and enabled not in {"1", "true"} | FALSE_WORDS:
+            warn_ignored("LOG_THROTTLE_ENABLED", enabled, "1 or true", False)
         return cls(
-            enabled=enabled == "1" or enabled.lower() == "true",
+            enabled=enabled in ("1", "true"),
             burst=_env_float("LOG_THROTTLE_BURST", _DEFAULT_BURST),
             rate=_env_float("LOG_THROTTLE_RATE", _DEFAULT_RATE),
         )

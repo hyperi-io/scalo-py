@@ -35,8 +35,11 @@ Configuration (settings.yaml):
 
 import os
 import threading
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any
+
+from scalo._ignored import warn_ignored
 
 from .._bools import read_bool
 from ..logger import logger
@@ -142,8 +145,10 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
     """
     otel_config = otel_config or {}
 
-    protocol_env, _ = signal_env("METRICS", "PROTOCOL")
-    protocol = normalise_protocol(protocol_env, normalise_protocol(otel_config.get("protocol"), "grpc"))
+    protocol_env, per_signal = signal_env("METRICS", "PROTOCOL")
+    configured_protocol = normalise_protocol(otel_config.get("protocol"), "grpc", "metrics.otel.protocol")
+    protocol_name = f"OTEL_EXPORTER_OTLP_{'METRICS_' if per_signal else ''}PROTOCOL"
+    protocol = normalise_protocol(protocol_env, configured_protocol, protocol_name)
 
     # A whitespace-only endpoint resolves to empty, so OTEL_EXPORTER_OTLP_ENDPOINT=" "
     # reads as "off" rather than as an unparseable URI. It is the off switch for
@@ -153,8 +158,8 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
     endpoint = endpoint_env if endpoint_env is not None else configured_endpoint
     endpoint = (endpoint or "").strip()
 
-    interval = _int_env("OTEL_METRIC_EXPORT_INTERVAL", otel_config.get("export_interval_millis", 60_000))
-    timeout = _int_env("OTEL_METRIC_EXPORT_TIMEOUT", otel_config.get("export_timeout_millis", 10_000))
+    interval = _millis("OTEL_METRIC_EXPORT_INTERVAL", otel_config, "export_interval_millis", 60_000)
+    timeout = _millis("OTEL_METRIC_EXPORT_TIMEOUT", otel_config, "export_timeout_millis", 10_000)
 
     from ..config import get_app_env
 
@@ -172,18 +177,22 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
     )
 
 
-def _int_env(name: str, fallback: Any) -> int:
-    """Read a millisecond env var, falling back to the configured value."""
-    raw = os.environ.get(name)
+def _millis(env_name: str, otel_config: Mapping[str, Any], key: str, default: int) -> int:
+    """Read a millisecond env var, else ``key`` from the config, else ``default``."""
+    value = otel_config.get(key)
+    used = default
+    if value is not None:
+        try:
+            used = int(value)
+        except TypeError, ValueError, OverflowError:
+            warn_ignored(f"metrics.otel.{key}", value, "a whole number", default)
+    raw = os.environ.get(env_name)
     if raw:
         try:
             return int(raw)
         except ValueError:
-            logger.warning(f"{name}={raw!r} is not an integer -- using {fallback}")
-    try:
-        return int(fallback)
-    except TypeError, ValueError:
-        return 0
+            warn_ignored(env_name, raw, "a whole number", used)
+    return used
 
 
 def _create_otlp_exporter(

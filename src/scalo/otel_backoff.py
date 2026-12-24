@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 # scalo._loguru rather than ``scalo.logger``: ``logger.setup()`` composes the
 # span exporter, so importing back through the package would run during its own
 # initialisation. It is the same singleton object either way.
+from scalo._ignored import warn_ignored
 from scalo._loguru import logger
 from scalo.backoff import JITTER_PCT, Backoff
 
@@ -74,20 +75,22 @@ MAX_BACKOFF_SECONDS = 900.0
 MIN_BASE_SECONDS = 0.1
 
 
-def normalise_protocol(value: str | None, fallback: str) -> str:
+def normalise_protocol(value: str | None, fallback: str, setting: str = "protocol") -> str:
     """Map an OTLP protocol name onto "grpc" or "http".
 
     Accepts the spec's ``http/protobuf`` and ``http/json`` spellings. An
-    unrecognised value falls back rather than raising: a typo in one env var
-    should not stop a service starting.
+    unrecognised value warns, naming ``setting``, and falls back rather than
+    raising: a typo in one env var should not stop a service starting.
     """
     if not value:
         return fallback
-    lowered = value.strip().lower()
+    lowered = str(value).strip().lower()
     if lowered in ("http", "http/protobuf", "http/json"):
         return "http"
     if lowered == "grpc":
         return "grpc"
+    if lowered:
+        warn_ignored(setting, value, "grpc, http, http/protobuf or http/json", fallback)
     return fallback
 
 

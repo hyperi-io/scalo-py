@@ -69,6 +69,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from scalo import logger
+from scalo._ignored import warn_ignored
 
 if TYPE_CHECKING:
     from .metrics import KafkaMetricsCollector
@@ -94,31 +95,26 @@ def _get_health_config() -> dict:
         health_config = {}
 
     # Support direct KAFKA_HEALTH_* environment variables
-    def _get_env_int(key: str, default: int) -> int:
-        val = os.getenv(f"KAFKA_HEALTH_{key.upper()}")
-        if val:
-            try:
-                return int(val)
-            except ValueError:
-                pass
-        return health_config.get(key, default)
-
-    def _get_env_float(key: str, default: float) -> float:
-        val = os.getenv(f"KAFKA_HEALTH_{key.upper()}")
-        if val:
-            try:
-                return float(val)
-            except ValueError:
-                pass
-        return health_config.get(key, default)
+    def _get[N: (int, float)](key: str, default: N) -> N:
+        configured = health_config.get(key, default)
+        name = f"KAFKA_HEALTH_{key.upper()}"
+        val = os.getenv(name)
+        if not val:
+            return configured
+        try:
+            return type(default)(val)
+        except ValueError:
+            wanted = "a whole number" if isinstance(default, int) else "a number"
+            warn_ignored(name, val, wanted, configured)
+            return configured
 
     return {
-        "warning_rate_limit_sec": _get_env_int("warning_rate_limit_sec", 60),
-        "lag_threshold": _get_env_int("lag_threshold", 10000),
-        "lag_growth_threshold": _get_env_int("lag_growth_threshold", 1000),
-        "rebalance_threshold": _get_env_int("rebalance_threshold", 3),
-        "rebalance_window_sec": _get_env_int("rebalance_window_sec", 300),
-        "imbalance_ratio": _get_env_float("imbalance_ratio", 3.0),
+        "warning_rate_limit_sec": _get("warning_rate_limit_sec", 60),
+        "lag_threshold": _get("lag_threshold", 10000),
+        "lag_growth_threshold": _get("lag_growth_threshold", 1000),
+        "rebalance_threshold": _get("rebalance_threshold", 3),
+        "rebalance_window_sec": _get("rebalance_window_sec", 300),
+        "imbalance_ratio": _get("imbalance_ratio", 3.0),
     }
 
 

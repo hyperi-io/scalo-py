@@ -45,6 +45,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from scalo._ignored import forget_ignored, ignored_settings, warn_ignored
+from scalo.cli._held_log import hold_log
+
 from .error import CliError, ConfigError, LoggerError, ServiceError
 from .output import print_error, print_info, print_success
 from .version_info import VersionInfo
@@ -641,16 +644,15 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
         # level, format and span exporter all come from the cascade, so building
         # it first left them reachable only from a flag or an env var.
         #
-        # The cost is that anything the cascade itself logs on the way up has no
-        # scalo sink yet and goes through loguru's default handler -- unformatted
-        # and unscrubbed. It is DEBUG-gated (config._debug_log), so the exposure
-        # is a developer who asked for it; the resolved config path is reported
-        # below regardless.
-        config = args.load_config(service_app.env_prefix, service_app.managed_source)
+        # The cascade's warnings are held until the sinks are up. Its debug lines
+        # (config._debug_log) go through loguru's default handler, unscrubbed, to
+        # a developer who asked for them.
+        with hold_log():
+            config = args.load_config(service_app.env_prefix, service_app.managed_source)
 
-        info = service_app.version_info()
-        service_version = os.environ.get("SERVICE_VERSION") or info.version
-        args.init_logger(config=config, service_name=service_app.name, service_version=service_version)
+            info = service_app.version_info()
+            service_version = os.environ.get("SERVICE_VERSION") or info.version
+            args.init_logger(config=config, service_name=service_app.name, service_version=service_version)
 
         from scalo.logger import logger
 
@@ -663,12 +665,10 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
 
         # Auto-init metrics if available (metrics extra installed)
         try:
-            from scalo._env_compat import control_var
             from scalo.metrics import create_metrics
             from scalo.metrics.groups import AppMetrics, ResourceMetrics
 
-            # Plain dicts lose Dynaconf's case-insensitive lookup, and an env-set key arrives upper-cased.
-            metrics_section = {str(k).lower(): v for k, v in _config_section(config, "metrics").items()}
+            metrics_section = _metrics_section(config)
             otel_section = {str(k).lower(): v for k, v in (metrics_section.get("otel") or {}).items()}
             legacy = metrics_section.get("opentelemetry") or {}
             if not otel_section.get("service_version") and not legacy.get("service_version"):
@@ -679,7 +679,7 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
             # -- so defaulting to it costs a Prometheus-estate deployer nothing
             # and stops a service silently exporting nothing when the platform
             # has handed it a collector endpoint.
-            backend = control_var("METRICS_BACKEND") or metrics_section.get("backend") or "opentelemetry"
+            backend = _metrics_backend(metrics_section)
             _warn_on_unreachable_otlp_endpoint(backend)
             metrics_manager = create_metrics(service_app.name, backend=backend, backend_config=metrics_section)
             # A second setup() gives the scrub layers their log_scrub_* metrics, because
@@ -793,6 +793,39 @@ def _run_check_config(service_app: ServiceApp, config: Any) -> None:
         raise ConfigError(str(exc)) from exc
 
 
+def _check_scalo_settings(service_app: ServiceApp, args: CommonArgs, config: Any) -> None:
+    """Read the settings scalo reads under ``run``, connecting to nothing.
+
+    Raises:
+        ConfigError: ``run`` would ignore a value because it can't be read. The
+            message names each setting and leaves out its value.
+        ValueError: A setting holds a value ``run`` rejects.
+    """
+    from scalo.health import parse_addr
+    from scalo.otel_tracing import config_from_cascade, resolve
+    from scalo.version_check import VersionCheckConfig
+
+    resolve(config_from_cascade(config))
+    VersionCheckConfig()
+    if service_app.serve_observability:
+        parse_addr(args.effective_metrics_addr(config))
+
+    metrics_section = _metrics_section(config)
+    backend = _metrics_backend(metrics_section)
+    if backend not in ("prometheus", "opentelemetry"):
+        warn_ignored("metrics.backend", backend, "prometheus or opentelemetry", "prometheus")
+    try:
+        from scalo.metrics.opentelemetry_backend import otel_section, resolve_otel_config
+    except ImportError:
+        pass  # Without the metrics extra, run reads none of these.
+    else:
+        resolve_otel_config(otel_section(metrics_section))
+
+    ignored = ignored_settings()
+    if ignored:
+        raise ConfigError(f"the value of {', '.join(ignored)} can't be read, so it is ignored")
+
+
 def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
     """Handle the 'config-check' subcommand."""
     from typer import Exit
@@ -801,9 +834,12 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
         # Same order as `run`, and for a second reason: this subcommand PRINTS
         # the resolved log level, so building the logger first would report the
         # hard-coded default rather than what the cascade yields.
-        config = args.load_config(service_app.env_prefix, service_app.managed_source)
-        args.init_logger(config=config, otel_tracing=False)
+        forget_ignored()
+        with hold_log():
+            config = args.load_config(service_app.env_prefix, service_app.managed_source)
+            args.init_logger(config=config, otel_tracing=False)
         _run_check_config(service_app, config)
+        _check_scalo_settings(service_app, args, config)
 
         print_success("configuration is valid")
 
@@ -1061,6 +1097,21 @@ def _config_section(config: Any | None, name: str) -> dict[str, Any]:
         return dict(section)
     except TypeError, ValueError:
         return {}
+
+
+def _metrics_section(config: Any | None) -> dict[str, Any]:
+    """Return the ``metrics`` section with its keys in lowercase.
+
+    A plain dict loses Dynaconf's case-insensitive lookup, and an env-set key arrives upper-cased.
+    """
+    return {str(key).lower(): value for key, value in _config_section(config, "metrics").items()}
+
+
+def _metrics_backend(metrics_section: dict[str, Any]) -> str:
+    """Return the metrics backend: ``METRICS_BACKEND``, then ``metrics.backend``, then ``opentelemetry``."""
+    from scalo._env_compat import control_var
+
+    return control_var("METRICS_BACKEND") or metrics_section.get("backend") or "opentelemetry"
 
 
 def _print_kv(key: str, value: str) -> None:

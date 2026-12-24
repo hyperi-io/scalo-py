@@ -30,6 +30,15 @@ def _reset_scalo_env_prefix():
     _ec._metric_prefix_override = None
 
 
+@pytest.fixture(autouse=True)
+def _forget_ignored_settings():
+    """Start each test with no ignored setting noted and no warning about one given."""
+    from scalo import _ignored
+
+    _ignored.forget_ignored()
+    _ignored._warned.clear()
+
+
 _settings_changed = False
 
 

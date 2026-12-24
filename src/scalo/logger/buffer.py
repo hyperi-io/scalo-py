@@ -54,12 +54,14 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from scalo._bools import FALSE_WORDS, TRUE_WORDS
+from scalo._ignored import warn_ignored
+
 _WARNING_LEVEL = 30
 _HEADROOM = 0.2
 _EXIT_WAIT_SECONDS = 2.0
 _FULL_QUEUE_WAIT_SECONDS = 0.01
 _REPORT_EVERY_SECONDS = 10.0
-_OFF_WORDS = frozenset({"false", "0", "no", "off"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,29 +87,41 @@ class WriterConfig:
 
     @classmethod
     def from_mapping(cls, section: Mapping[str, Any] | None) -> WriterConfig:
-        """Build from the logging section, keeping the default for a missing or unusable value."""
+        """Build from the logging section, keeping the default for a missing value and, with a warning, an unusable one."""
         section = section or {}
         buffer = section.get("buffer") or {}
         default = cls()
         enabled = buffer.get("enabled", True)
         if isinstance(enabled, str):
-            enabled = enabled.strip().lower() not in _OFF_WORDS
+            word = enabled.strip().lower()
+            if word and word not in TRUE_WORDS and word not in FALSE_WORDS:
+                warn_ignored("logger.buffer.enabled", enabled, "a boolean", True)
+            enabled = word not in FALSE_WORDS
         return cls(
             buffered=bool(enabled),
-            max_records=_positive(buffer.get("max_records"), default.max_records),
-            max_bytes=_positive(buffer.get("max_bytes"), default.max_bytes),
-            queue_max_lines=_positive(section.get("queue_max_lines"), default.queue_max_lines),
-            queue_max_bytes=_positive(section.get("queue_max_bytes"), default.queue_max_bytes),
-            max_line_bytes=_positive(section.get("max_line_bytes"), default.max_line_bytes),
+            max_records=_positive("logger.buffer.max_records", buffer.get("max_records"), default.max_records),
+            max_bytes=_positive("logger.buffer.max_bytes", buffer.get("max_bytes"), default.max_bytes),
+            queue_max_lines=_positive(
+                "logger.queue_max_lines", section.get("queue_max_lines"), default.queue_max_lines
+            ),
+            queue_max_bytes=_positive(
+                "logger.queue_max_bytes", section.get("queue_max_bytes"), default.queue_max_bytes
+            ),
+            max_line_bytes=_positive("logger.max_line_bytes", section.get("max_line_bytes"), default.max_line_bytes),
         )
 
 
-def _positive(value: Any, default: int) -> int:
+def _positive(setting: str, value: Any, default: int) -> int:
+    if value is None:
+        return default
     try:
         number = int(value)
-    except TypeError, ValueError:
-        return default
-    return number if number > 0 else default
+    except TypeError, ValueError, OverflowError:
+        number = 0
+    if number > 0:
+        return number
+    warn_ignored(setting, value, "a whole number above 0", default)
+    return default
 
 
 def tracing_level(number: int) -> str:
