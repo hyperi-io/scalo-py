@@ -10,15 +10,19 @@
 
 import asyncio
 import socket
+import tempfile
 import threading
 import time
+import weakref
 from collections.abc import Generator
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
-from scalo.secrets.exceptions import ProviderError
-from scalo.secrets.types import AWSConfig, AzureConfig, GCPConfig
+from scalo.secrets.manager import SecretsManager
+from scalo.secrets.providers.base import NoAnswerError
+from scalo.secrets.types import AWSConfig, AzureConfig, CacheConfig, GCPConfig, KubernetesConfig, OpenBaoConfig
 
 
 @pytest.fixture
@@ -103,6 +107,52 @@ def _gcp(port: int):
     return provider
 
 
+def _openbao(port: int):
+    pytest.importorskip("httpx")
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+
+    return OpenBaoProvider(
+        OpenBaoConfig(address=f"http://127.0.0.1:{port}", auth_method="token", token="made-up", timeout_secs=1)
+    )
+
+
+def _openbao_approle(port: int):
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+
+    return OpenBaoProvider(
+        OpenBaoConfig(
+            address=f"http://127.0.0.1:{port}",
+            auth_method="approle",
+            role_id="made-up",
+            secret_id="made-up",
+            timeout_secs=1,
+        )
+    )
+
+
+def _kubernetes(port: int):
+    pytest.importorskip("httpx")
+    from scalo.secrets.providers.kubernetes import KubernetesProvider
+
+    folder = tempfile.TemporaryDirectory()
+    token = Path(folder.name) / "token"
+    token.write_text("made-up", encoding="utf-8")
+    provider = KubernetesProvider(
+        KubernetesConfig(
+            secret_name="app",
+            namespace="default",
+            api_server=f"http://127.0.0.1:{port}",
+            token_path=str(token),
+            allow_insecure_http=True,
+            ca_cert=None,
+            timeout_secs=1,
+        )
+    )
+    # The token is read at each call, so its directory lives as long as the provider.
+    weakref.finalize(provider, folder.cleanup)
+    return provider
+
+
 @pytest.mark.parametrize(
     ("build", "call"),
     [
@@ -112,6 +162,10 @@ def _gcp(port: int):
         (_azure, "get_sync"),
         (_azure, "get_async"),
         (_gcp, "get_sync"),
+        (_openbao, "get_sync"),
+        (_openbao, "get_async"),
+        (_kubernetes, "get_sync"),
+        (_kubernetes, "get_async"),
     ],
     ids=lambda value: getattr(value, "__name__", value).lstrip("_"),
 )
@@ -121,13 +175,26 @@ def test_a_call_to_a_silent_server_ends_at_timeout_secs(silent_server, build, ca
     args = () if call.startswith("list") else ("app",)
     started = time.monotonic()
 
-    with pytest.raises(ProviderError, match="no answer within 1s"):
+    with pytest.raises(NoAnswerError, match="no answer within 1s"):
         if call.endswith("async"):
             asyncio.run(method(*args))
         else:
             method(*args)
 
     assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize("build", [_openbao, _openbao_approle, _kubernetes])
+def test_a_batch_from_a_silent_server_stops_early(silent_server, build):
+    manager = SecretsManager(
+        providers={"silent": build(silent_server)}, cache=CacheConfig(enabled=False), batch_concurrency=4
+    )
+    started = time.monotonic()
+
+    assert asyncio.run(manager.batch_get([f"app-{n}" for n in range(60)], provider="silent")) == {}
+
+    # Each of the 15 rounds would take a second.
+    assert 1 <= time.monotonic() - started < 10
 
 
 def test_a_sync_write_slower_than_timeout_secs_reports_what_it_did():

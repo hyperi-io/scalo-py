@@ -1,7 +1,9 @@
 """Unit tests for secrets manager."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,7 +19,8 @@ from scalo.secrets.exceptions import (
     VersioningNotSupportedError,
 )
 from scalo.secrets.manager import SecretsManager
-from scalo.secrets.providers.base import VersionedProvider
+from scalo.secrets.providers.base import VersionedProvider, deadline
+from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.providers.kubernetes import KubernetesProvider
 from scalo.secrets.types import (
     CacheConfig,
@@ -500,31 +503,106 @@ class TestSecretsManagerBatchGet:
     """Tests for SecretsManager.batch_get / batch_get_sync."""
 
     @pytest.mark.asyncio
-    async def test_batch_get_returns_all(self, tmp_path):
-        p1 = tmp_path / "a"
-        p1.write_text("value-a")
-        p2 = tmp_path / "b"
-        p2.write_text("value-b")
+    @pytest.mark.parametrize(
+        ("config", "most"), [({}, 20), ({"batch_concurrency": 1}, 1), ({"batch_concurrency": "3"}, 3)]
+    )
+    async def test_batch_get_bounds_the_reads_in_flight(self, tmp_path, config, most):
+        in_flight = peak = 0
+        read = []
 
-        manager = SecretsManager()
-        result = await manager.batch_get([str(p1), str(p2)])
+        class Slow(FileProvider):
+            async def get_async(self, path: str, key: str | None = None) -> SecretValue:
+                nonlocal in_flight, peak
+                read.append(path)
+                in_flight += 1
+                peak = max(peak, in_flight)
+                await asyncio.sleep(0.001)
+                try:
+                    return await super().get_async(path, key)
+                finally:
+                    in_flight -= 1
 
-        assert len(result) == 2
-        assert result[str(p1)].decode() == "value-a"
-        assert result[str(p2)].decode() == "value-b"
+        paths = [str(tmp_path / f"s{n}") for n in range(60)]
+        for path in paths[:-1]:
+            Path(path).write_text(path, encoding="utf-8")
+        manager = SecretsManager.from_config(config)
+        manager._providers["file"] = Slow()
+
+        result = await manager.batch_get([*paths, paths[0]])
+
+        assert {path: value.decode() for path, value in result.items()} == {path: path for path in paths[:-1]}
+        assert list(result) == paths[:-1]
+        assert peak == most
+        assert sorted(read) == sorted(paths)
 
     @pytest.mark.asyncio
-    async def test_batch_get_omits_failures(self, tmp_path):
-        """Failed fetches are logged and omitted, not raised."""
-        p1 = tmp_path / "exists"
-        p1.write_text("v")
-        p2 = tmp_path / "missing"
+    async def test_batch_get_of_nothing_is_empty(self):
+        assert await SecretsManager().batch_get([]) == {}
 
-        manager = SecretsManager()
-        result = await manager.batch_get([str(p1), str(p2)])
+    @pytest.mark.asyncio
+    async def test_batch_get_ends_its_other_reads_before_it_raises(self):
+        read, ended = [], []
 
-        assert str(p1) in result
-        assert str(p2) not in result
+        class Broken(FileProvider):
+            async def get_async(self, path: str, key: str | None = None) -> SecretValue:
+                read.append(path)
+                await asyncio.sleep(0)
+                if path == "s0":
+                    raise ValueError(path)
+                try:
+                    return await asyncio.Future()
+                finally:
+                    await asyncio.sleep(0)
+                    ended.append(path)
+
+        manager = SecretsManager(providers={"file": Broken()}, batch_concurrency=2)
+        with pytest.raises(ValueError, match="s0"):
+            await manager.batch_get([f"s{n}" for n in range(60)])
+
+        assert read == ["s0", "s1"]
+        assert ended == ["s1"]
+
+    @pytest.mark.asyncio
+    async def test_batch_get_stops_once_the_provider_gives_no_answer(self, caplog):
+        read = []
+
+        class Silent(FileProvider):
+            _config = SimpleNamespace(timeout_secs=0.01)
+
+            @deadline
+            async def get_async(self, path: str, key: str | None = None) -> SecretValue:
+                read.append(path)
+                return await asyncio.Future()
+
+        paths = [f"s{n}" for n in range(60)]
+        manager = SecretsManager(providers={"file": Silent()}, batch_concurrency=4)
+
+        assert await manager.batch_get(paths) == {}
+        assert 4 <= len(read) <= 8
+        assert caplog.records[-1].paths == paths[len(read) :]
+
+    @pytest.mark.asyncio
+    async def test_batch_get_reads_on_past_two_slow_secrets(self, tmp_path):
+        class TwoSlow(FileProvider):
+            _config = SimpleNamespace(timeout_secs=0.05)
+
+            @deadline
+            async def get_async(self, path: str, key: str | None = None) -> SecretValue:
+                if "slow" in path:
+                    return await asyncio.Future()
+                return await super().get_async(path, key)
+
+        paths = [str(tmp_path / name) for name in ("slow0", "slow1", *(f"s{n}" for n in range(10)))]
+        for path in paths[2:]:
+            Path(path).write_text("v", encoding="utf-8")
+        manager = SecretsManager(providers={"file": TwoSlow()}, batch_concurrency=1)
+
+        assert list(await manager.batch_get(paths)) == paths[2:]
+
+    @pytest.mark.parametrize("unusable", [0, -1, "0", "lots", "", True, 2.9])
+    def test_a_batch_concurrency_that_is_no_count_is_rejected(self, unusable):
+        with pytest.raises(ValueError, match="batch_concurrency"):
+            SecretsManager.from_config({"batch_concurrency": unusable})
 
     def test_batch_get_sync(self, tmp_path):
         p1 = tmp_path / "a"
@@ -858,7 +936,6 @@ def _counter(metrics, name: str) -> float:
 @pytest.mark.parametrize("mode", ["sync", "async"])
 def test_secrets_counters_move_with_reads(tmp_path, mode):
     """A first read misses and fetches, a second read hits the memory tier."""
-    import asyncio
     import time
 
     from scalo.metrics import create_metrics

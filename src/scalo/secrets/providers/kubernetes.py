@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from scalo._retry_after import retry_after_seconds
-from scalo.secrets.providers.base import HealthLog, LoopClients, SecretProvider, json_key
+from scalo.secrets.providers.base import HealthLog, LoopClients, NoAnswerError, SecretProvider, json_key
 
 from ..exceptions import (
     AuthenticationError,
@@ -339,6 +339,9 @@ class KubernetesProvider(SecretProvider):
         return ProviderError(self.name, f"{operation} {location} failed: HTTP {status}")
 
     def _unreachable(self, operation: str, exc: Exception) -> ProviderError:
+        if isinstance(exc, httpx.TimeoutException):
+            limit = self._config.timeout_secs
+            return NoAnswerError(self.name, f"{operation} {self._location()} failed: no answer within {limit}s")
         return ProviderError(self.name, f"{operation} {self._location()} failed: API server unreachable: {exc}")
 
     def _read_gave_up(self, operation: str, transient: _TransientRead) -> ProviderError:

@@ -23,6 +23,7 @@ sm = SecretsManager.from_config({
         "allow_plaintext_disk_cache": False,  # True permits unencrypted disk entries; refused in production
     },
     "env_prefix": "MYSVC",
+    "batch_concurrency": 20,
     "sources": {
         "db_password": {"provider": "openbao", "path": "secret/data/db", "key": "password"},
         "api_key":     {"provider": "aws",     "secret_id": "prod/api-key"},

@@ -29,7 +29,7 @@ from .exceptions import (
     SecretsError,
     VersioningNotSupportedError,
 )
-from .providers.base import SecretProvider, VersionedProvider, mask_fault, mask_fault_off_loop
+from .providers.base import NoAnswerError, SecretProvider, VersionedProvider, mask_fault, mask_fault_off_loop
 from .providers.file import FileProvider
 from .types import (
     AWSConfig,
@@ -55,6 +55,9 @@ _AUTHORITATIVE = (SecretNotFoundError, SecretPendingDeletionError, SecretPermiss
 _FAULT_LOG = "Health check of provider %s raised %s: %s"
 
 _VAULT_TIMEOUT_SECS = 60
+DEFAULT_BATCH_CONCURRENCY = 20
+# The fewest reads in a row with no answer that batch_get takes for an outage.
+_OUTAGE_READS = 3
 _VAULT_TRUE = ("true", "1", "yes", "on")
 
 # Each old spelling warns once per process.
@@ -232,6 +235,7 @@ class SecretsManager:
         cache: CacheConfig | None = None,  # Alias for cache_config
         env_prefix: str | None = None,
         metrics: Any | None = None,
+        batch_concurrency: int = DEFAULT_BATCH_CONCURRENCY,
     ) -> None:
         """Initialize SecretsManager.
 
@@ -248,7 +252,16 @@ class SecretsManager:
             metrics: A ``MetricsManager`` to count cache hits, misses and backend
                 fetches on, as ``secrets_cache_hits_total``, ``secrets_cache_misses_total``
                 and ``secrets_fetch_total``. None counts nothing.
+            batch_concurrency: How many secrets :meth:`batch_get` reads at once from a
+                provider with no batch API.
+
+        Raises:
+            ValueError: ``batch_concurrency`` is not a whole number of 1 or more.
         """
+        # str() first, because int() reads True as 1 and cuts 2.9 to 2.
+        if not (word := str(batch_concurrency).strip()).isdecimal() or int(word) < 1:
+            raise ValueError(f"batch_concurrency must be a whole number of 1 or more, not {batch_concurrency!r}")
+        self._batch_concurrency = int(word)
         # Default to file provider
         self._providers: dict[str, SecretProvider] = providers.copy() if providers else {}
         if "file" not in self._providers:
@@ -295,6 +308,7 @@ class SecretsManager:
                 - aws: AWS Secrets Manager config
                 - cache: Cache configuration
                 - sources: Named secret sources
+                - batch_concurrency: Secrets ``batch_get`` reads at once (default 20)
 
         Returns:
             Configured SecretsManager instance.
@@ -392,7 +406,14 @@ class SecretsManager:
         )
 
         env_prefix = config.get("env_prefix") or control_var("SECRETS_ENV_PREFIX")
-        return cls(providers=providers, sources=sources, cache_config=cache_config, env_prefix=env_prefix)
+        batch_concurrency = config.get("batch_concurrency")
+        return cls(
+            providers=providers,
+            sources=sources,
+            cache_config=cache_config,
+            env_prefix=env_prefix,
+            batch_concurrency=DEFAULT_BATCH_CONCURRENCY if batch_concurrency is None else batch_concurrency,
+        )
 
     @staticmethod
     def _get_encryption_key(cache_cfg: dict) -> bytes | None:
@@ -774,8 +795,8 @@ class SecretsManager:
     ) -> dict[str, SecretValue]:
         """Fetch multiple secrets concurrently.
 
-        Uses native batch API for AWS. Falls back to asyncio.gather for all
-        other providers.
+        AWS uses its batch API. Any other provider is read ``batch_concurrency``
+        secrets at a time.
 
         Args:
             paths: List of secret paths/names to fetch.
@@ -783,7 +804,8 @@ class SecretsManager:
 
         Returns:
             Dict mapping each path to its SecretValue. Paths that fail are
-            omitted and a warning is logged rather than raising.
+            omitted and a warning is logged rather than raising. So are the
+            paths left when a provider stops answering.
 
         Raises:
             ProviderNotConfiguredError: Provider not configured.
@@ -796,16 +818,41 @@ class SecretsManager:
             # hasattr narrows the attribute to `object`, but the AWS provider defines it as an async method.
             return await p.batch_get_async(paths)  # ty: ignore[not-callable]
 
-        # Generic: concurrent gather with per-item error isolation.
-        async def _fetch(path: str) -> tuple[str, SecretValue | None]:
-            try:
-                return path, await p.get_async(path)
-            except (SecretNotFoundError, ProviderError) as e:
-                logger.warning("batch_get: failed to fetch secret", extra={"path": path, "error": str(e)})
-                return path, None
+        found: dict[str, SecretValue] = {}
+        unique = dict.fromkeys(paths)
+        waiting = iter(unique)
+        readers = min(self._batch_concurrency, len(unique))
+        unanswered = 0
 
-        results_list = await asyncio.gather(*[_fetch(path) for path in paths])
-        return {k: v for k, v in results_list if v is not None}
+        async def _work() -> None:
+            nonlocal unanswered
+            # The workers share one iterator, so each path is read once.
+            for path in waiting:
+                try:
+                    found[path] = await p.get_async(path)
+                    unanswered = 0
+                except (SecretNotFoundError, ProviderError) as e:
+                    unanswered = unanswered + 1 if isinstance(e, NoAnswerError) else 0
+                    logger.warning("batch_get: failed to fetch secret", extra={"path": path, "error": str(e)})
+                # Each read left would wait out the whole timeout as well.
+                if unanswered >= max(readers, _OUTAGE_READS):
+                    return
+
+        workers = [asyncio.create_task(_work()) for _ in range(readers)]
+        try:
+            await asyncio.gather(*workers)
+        finally:
+            # An unexpected error in one leaves the others reading.
+            for worker in workers:
+                worker.cancel()
+            # The caller may close the provider next.
+            await asyncio.gather(*workers, return_exceptions=True)
+        if unread := list(waiting):
+            logger.warning(
+                "batch_get: provider stopped answering, secrets left unread",
+                extra={"provider": provider_name, "paths": unread},
+            )
+        return {path: found[path] for path in paths if path in found}
 
     def batch_get_sync(
         self,

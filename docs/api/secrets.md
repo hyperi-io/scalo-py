@@ -112,7 +112,7 @@ await sm.delete("secret/data/old-key", provider="openbao")
 
 Tags are stored by the providers that have them and ignored by the file and Kubernetes providers. Writes raise `SecretAlreadyExistsError`, `SecretPermissionError`, or `ProviderError`, and never fail silently.
 
-The file provider writes each secret file as `0600` and makes any missing directory `0700`, whatever the umask. A create or update writes a private sibling, flushes it to disk and then renames it into place, so a reader sees the old secret or the new one, never an empty or partial file, and a write that fails (a full disk) leaves the old secret. Updating a file the process cannot write, or does not hold as owner, raises `SecretPermissionError` and leaves the file as it was. An update through a symlink replaces the file it points to.
+The file provider writes each secret file as `0600` and makes any missing directory `0700`, whatever the umask. A create or update writes a private sibling, flushes it to disk and then renames it into place, so a reader sees the old secret or the new one, never an empty or partial file, and a write that fails (a full disk) leaves the old secret. Updating a file the process can't write or doesn't hold as owner raises `SecretPermissionError` and leaves the file as it was. An update through a symlink replaces the file it points to.
 
 On AWS, `delete()` follows `recovery_window_days` (see [AWS region, KMS key and deletion window](secrets-providers.md#aws-region-kms-key-and-deletion-window)).
 
@@ -144,7 +144,7 @@ secrets = await sm.batch_get(
 )
 ```
 
-AWS uses its native `BatchGetSecretValue` API, twenty ids a call, and keys each value by the id asked for, a name or an ARN. Other providers fall back to `asyncio.gather` with per-item error isolation: a `SecretNotFoundError` or `ProviderError` is logged and the path omitted from the result. `batch_get` reads the provider directly, never the cache.
+AWS uses its native `BatchGetSecretValue` API, twenty ids a call, and keys each value by the id asked for, a name or an ARN. A failed call raises, and an error for one secret is logged and its path omitted. Other providers are read 20 secrets at a time, or as many as `secrets.batch_concurrency` says. A `SecretNotFoundError` or `ProviderError` is logged and the path omitted from the result. Once as many reads in a row as it runs at once (at least 3) get no answer inside `timeout_secs`, it stops and logs the paths left unread in one warning. `batch_get` reads the provider directly, never the cache. `batch_get_sync` reads one secret at a time from every provider.
 
 ## Versioning
 

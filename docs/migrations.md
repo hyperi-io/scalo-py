@@ -22,6 +22,12 @@ The time has milliseconds and `Z`, as every other line's does. It had microsecon
 
 **Consumer adjustment** -- none, unless a parser matches that line.
 
+## 2.32.57 -- `batch_get` reads 20 secrets at a time (BEHAVIOUR CHANGE)
+
+`SecretsManager.batch_get` asked a provider with no batch API for every secret at once. In a long list some waited for a connection past `timeout_secs` and were left out of the result. `secrets.batch_concurrency` sets the number. Once that many reads in a row (at least 3) get no answer, it stops and logs the paths left unread.
+
+**Consumer adjustment** -- none, unless a provider needs fewer than 20 at once.
+
 ## 2.32.56 -- `config-check` fails on a value scalo can't read (BEHAVIOUR CHANGE)
 
 `config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` logs a warning for each one it reads and starts on the values it did before, with these exceptions:
