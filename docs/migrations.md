@@ -46,6 +46,12 @@ An OpenAPI spec that isn't UTF-8 raises `SpecError`. A log level name with a let
 
 **Consumer adjustment** -- check an alert that counts every 4xx, or one that watched stream length through this histogram.
 
+## 2.32.56 -- `ReconnectingResilience` logs an outage once (BEHAVIOUR CHANGE)
+
+An outage logs one warning when it starts, one error when a budget first runs out and one info line when it ends. Every call that gave up wrote a warning and an error before. Repeats are at debug, and a new cause is an error again. The error line has the last error in `error`. The `<name> connection healthy` line is gone, and `<name> recovered` is written for every outage that ends.
+
+**Consumer adjustment** -- an alert that counts these lines sees one an outage. Alert on `healthy` for an outage that goes on.
+
 ## 2.32.56 -- Kafka offset queries use no consumer group (BEHAVIOUR CHANGE)
 
 `describe_topic`, `get_watermark_offsets`, `get_topic_message_count` and `get_offsets_for_times` built a consumer in the group `<group.id>-admin` and closed it. On a TLS or SASL broker that could log `FAIL [thrd:GroupCoordinator]` on a healthy connection. They ask through the admin client. `KafkaAdmin`'s offset resets read the offsets the same way.

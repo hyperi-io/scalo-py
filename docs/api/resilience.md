@@ -331,6 +331,16 @@ type instead.
 
 The message counts the calls `run()` made, the first one included, so a `budget_seconds=0.0` outage reads `ClickHouse unreachable after 0s (1 attempt): <last error>`. The `<name> recovered` and `<name> unavailable after resilience budget exhausted` log lines have the same count in their `attempts` field.
 
+### What an outage logs
+
+Each instance logs these lines once an outage, and any repeat at debug:
+
+- A warning when the first call fails.
+- An error when a budget first runs out, with the last error in its `error` field. A later one is an error too if its exception types, `__cause__` included, are new to this outage.
+- One info line, `<name> recovered`, for the first success that started after the outage was logged.
+
+A caller that retries every 15 seconds for an hour adds nothing above debug after the first error. Watch `state` or `healthy` to see that an outage goes on.
+
 ### When to reach for which
 
 What to reach for, by what you have:
