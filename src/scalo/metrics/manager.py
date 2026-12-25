@@ -78,10 +78,10 @@ class MetricsManager:
 
         # Determine backend: explicit param > env var > config file > default (opentelemetry)
         if backend is None:
-            backend = control_var("METRICS_BACKEND")
+            backend = control_var("METRICS_BACKEND") or None
         if backend is None:
             try:
-                backend = _settings_metrics().get("backend")
+                backend = _settings_metrics().get("backend") or None
             except Exception:
                 backend = None
         self._backend_chosen = backend is not None

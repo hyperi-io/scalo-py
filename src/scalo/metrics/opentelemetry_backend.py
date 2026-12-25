@@ -125,12 +125,11 @@ def otel_section(metrics_config: dict[str, Any] | None) -> dict[str, Any]:
 
     metrics_config = {str(k).lower(): v for k, v in (metrics_config or {}).items()}
     new = {str(k).lower(): v for k, v in (metrics_config.get("otel") or {}).items()}
-    for secs, millis in (
-        ("export_interval_secs", "export_interval_millis"),
-        ("export_timeout_secs", "export_timeout_millis"),
-    ):
-        if new.get(secs) is not None:
-            new[millis] = int(float(new.pop(secs)) * 1000)
+    for name, default in (("export_interval", 60.0), ("export_timeout", 10.0)):
+        seconds = new.pop(f"{name}_secs", None)
+        if seconds is not None:
+            seconds = number_or_default(f"metrics.otel.{name}_secs", seconds, default, float, low=0.001)
+            new[f"{name}_millis"] = int(seconds * 1000)
     return dict(renamed_section(new, metrics_config.get("opentelemetry"), "metrics.otel", "metrics.opentelemetry"))
 
 
@@ -159,16 +158,16 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
     endpoint = (endpoint or "").strip()
 
     interval = number_or_default(
-        "metrics.otel.export_interval_millis", otel_config.get("export_interval_millis"), 60_000, int
+        "metrics.otel.export_interval_millis", otel_config.get("export_interval_millis"), 60_000, int, low=1
     )
     interval = number_or_default(
-        "OTEL_METRIC_EXPORT_INTERVAL", os.environ.get("OTEL_METRIC_EXPORT_INTERVAL") or None, interval, int
+        "OTEL_METRIC_EXPORT_INTERVAL", os.environ.get("OTEL_METRIC_EXPORT_INTERVAL") or None, interval, int, low=1
     )
     timeout = number_or_default(
-        "metrics.otel.export_timeout_millis", otel_config.get("export_timeout_millis"), 10_000, int
+        "metrics.otel.export_timeout_millis", otel_config.get("export_timeout_millis"), 10_000, int, low=1
     )
     timeout = number_or_default(
-        "OTEL_METRIC_EXPORT_TIMEOUT", os.environ.get("OTEL_METRIC_EXPORT_TIMEOUT") or None, timeout, int
+        "OTEL_METRIC_EXPORT_TIMEOUT", os.environ.get("OTEL_METRIC_EXPORT_TIMEOUT") or None, timeout, int, low=1
     )
 
     from ..config import get_app_env

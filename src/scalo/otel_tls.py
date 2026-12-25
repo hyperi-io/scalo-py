@@ -25,6 +25,7 @@ from scalo._file_stamps import read_stamps
 from scalo._loguru import logger
 from scalo.crypto import CryptoProfile
 from scalo.crypto.client_tls import ClientTls
+from scalo.crypto.exception import widen
 from scalo.otel_backoff import signal_env
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -46,7 +47,8 @@ def _settings(section: Any, signal: str, owner: str) -> ClientTls:
     """
     tls = ClientTls.read(section, owner, refused=_REFUSED)
     ca, cert, key = (
-        signal_env(signal, name)[0] or None for name in ("CERTIFICATE", "CLIENT_CERTIFICATE", "CLIENT_KEY")
+        signal_env(signal, name)[0] or os.environ.get(f"OTEL_EXPORTER_OTLP_{name}") or None
+        for name in ("CERTIFICATE", "CLIENT_CERTIFICATE", "CLIENT_KEY")
     )
     if ca:
         tls = replace(tls, trust="bundle", ca_paths=(ca,))
@@ -135,6 +137,11 @@ def check_section(endpoint: str, protocol: str, section: Any, signal: str, owner
         tls = _settings(section, signal, owner)
         if protocol == "grpc":
             _refuse_over_grpc(tls, owner)
+        elif tls.exception is not None:
+            try:
+                widen(tls.profile, tls.exception)
+            except ValueError as e:
+                raise ValueError(f"{owner}: tls: {e}") from e
 
 
 def _refuse_over_grpc(tls: ClientTls, owner: str) -> None:

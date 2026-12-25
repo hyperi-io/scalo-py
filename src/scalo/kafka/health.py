@@ -95,17 +95,19 @@ def _get_health_config() -> dict:
         health_config = {}
 
     # Support direct KAFKA_HEALTH_* environment variables
-    def _get[N: (int, float)](key: str, default: N) -> N:
+    def _get[N: (int, float)](key: str, default: N, low: N) -> N:
         name = f"KAFKA_HEALTH_{key.upper()}"
-        return number_or_default(name, os.getenv(name) or None, health_config.get(key, default), type(default))
+        kind = type(default)
+        section = number_or_default(f"kafka.health.{key}", health_config.get(key), default, kind, low=low)
+        return number_or_default(name, os.getenv(name) or None, section, kind, low=low)
 
     return {
-        "warning_rate_limit_sec": _get("warning_rate_limit_sec", 60),
-        "lag_threshold": _get("lag_threshold", 10000),
-        "lag_growth_threshold": _get("lag_growth_threshold", 1000),
-        "rebalance_threshold": _get("rebalance_threshold", 3),
-        "rebalance_window_sec": _get("rebalance_window_sec", 300),
-        "imbalance_ratio": _get("imbalance_ratio", 3.0),
+        "warning_rate_limit_sec": _get("warning_rate_limit_sec", 60, 0),
+        "lag_threshold": _get("lag_threshold", 10000, 0),
+        "lag_growth_threshold": _get("lag_growth_threshold", 1000, 0),
+        "rebalance_threshold": _get("rebalance_threshold", 3, 1),
+        "rebalance_window_sec": _get("rebalance_window_sec", 300, 1),
+        "imbalance_ratio": _get("imbalance_ratio", 3.0, 1.0),
     }
 
 

@@ -552,7 +552,9 @@ def test_reset_gives_every_signature_a_full_bucket():
         ),
         pytest.param({"LOG_THROTTLE_BURST": "many"}, ThrottleConfig(), id="unparsable-burst"),
         pytest.param({"LOG_THROTTLE_RATE": ""}, ThrottleConfig(), id="blank-rate"),
-        pytest.param({"LOG_THROTTLE_RATE": "-2"}, ThrottleConfig(rate=-2.0), id="negative-rate-kept-for-the-filter"),
+        pytest.param(
+            {"LOG_THROTTLE_BURST": "5", "LOG_THROTTLE_RATE": "-2"}, ThrottleConfig(burst=5.0), id="negative-rate"
+        ),
     ],
 )
 def test_env_knobs(monkeypatch, env, expected):
