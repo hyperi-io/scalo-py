@@ -7,6 +7,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 
+from scalo.concurrency import run_blocking
 from scalo.secrets.providers.base import SecretProvider, json_key
 
 from ..exceptions import ProviderError, SecretAlreadyExistsError, SecretNotFoundError, SecretPermissionError
@@ -169,8 +170,6 @@ class FileProvider(SecretProvider):
 
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Async get via run_blocking (file I/O is blocking)."""
-        from scalo.concurrency import run_blocking
-
         return await run_blocking(self.get_sync, path, key)
 
     def get_sync(self, path: str, key: str | None = None) -> SecretValue:
@@ -215,8 +214,6 @@ class FileProvider(SecretProvider):
 
     async def list_async(self, filter: SecretFilter | None = None) -> list[str]:
         """Async list via run_blocking (glob is blocking)."""
-        from scalo.concurrency import run_blocking
-
         return await run_blocking(self.list_sync, filter)
 
     def list_sync(self, filter: SecretFilter | None = None) -> list[str]:
@@ -244,8 +241,8 @@ class FileProvider(SecretProvider):
     # --- Metadata ---
 
     async def get_metadata_async(self, path: str) -> SecretMetadata:
-        """Get file metadata (async delegates to sync)."""
-        return self.get_metadata_sync(path)
+        """Get file metadata, on a worker thread."""
+        return await run_blocking(self.get_metadata_sync, path)
 
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         """Get file metadata without reading contents."""
@@ -260,8 +257,8 @@ class FileProvider(SecretProvider):
     # --- Create ---
 
     async def create_async(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
-        """Create file (async delegates to sync)."""
-        return self.create_sync(path, value, tags)
+        """Create the file, on a worker thread."""
+        return await run_blocking(self.create_sync, path, value, tags)
 
     def create_sync(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         """Create a new secret file, mode 0o600, in directories it creates as 0o700. Fails if file already exists."""
@@ -285,8 +282,8 @@ class FileProvider(SecretProvider):
     # --- Update ---
 
     async def update_async(self, path: str, value: bytes) -> SecretMetadata:
-        """Update file (async delegates to sync)."""
-        return self.update_sync(path, value)
+        """Update the file, on a worker thread."""
+        return await run_blocking(self.update_sync, path, value)
 
     def update_sync(self, path: str, value: bytes) -> SecretMetadata:
         """Update an existing secret file, setting its mode to 0o600. Fails if file doesn't exist."""
@@ -309,8 +306,8 @@ class FileProvider(SecretProvider):
     # --- Delete ---
 
     async def delete_async(self, path: str) -> None:
-        """Delete file (async delegates to sync)."""
-        self.delete_sync(path)
+        """Delete the file, on a worker thread."""
+        await run_blocking(self.delete_sync, path)
 
     def delete_sync(self, path: str) -> None:
         """Delete a secret file."""

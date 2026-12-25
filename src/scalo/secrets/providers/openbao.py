@@ -10,6 +10,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from scalo.concurrency import run_blocking
+
 from ..exceptions import (
     AuthenticationError,
     ProviderError,
@@ -525,7 +527,7 @@ class OpenBaoProvider(VersionedProvider):
     async def close(self) -> None:
         """Close HTTP clients."""
         await self._clients.close()
-        self._close_sync()
+        await run_blocking(self._close_sync)
 
     def _close_sync(self) -> None:
         """Close the sync client."""
