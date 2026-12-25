@@ -13,7 +13,7 @@ import os
 import re
 import ssl
 import sys
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -99,7 +99,11 @@ class ClientTls:
         except ValueError as e:
             raise ValueError(f"{owner}: tls.profile: {e}") from e
         raw_paths = fields.get("ca_paths") or ()
-        ca_paths = (str(raw_paths),) if isinstance(raw_paths, str | os.PathLike) else tuple(map(str, raw_paths))
+        if isinstance(raw_paths, str | os.PathLike):
+            raw_paths = (raw_paths,)
+        elif not isinstance(raw_paths, list | tuple):
+            raise ValueError(f"{owner}: tls.ca_paths is not a path or a list of paths")
+        ca_paths = tuple(map(str, raw_paths))
         trust = _trust(str(fields.get("trust", "native")), ca_paths, owner)
         cert, key = fields.get("client_cert_path"), fields.get("client_key_path")
         if (cert is None) != (key is None):
@@ -126,18 +130,31 @@ class ClientTls:
 
         Raises:
             ValueError: The profile refuses the exception.
-            OSError: A CA, certificate or key file can't be read.
+            UnreadableCaError: A CA file can't be read, or isn't PEM.
+            OSError: The client certificate or key can't be read, or they don't match.
             ProfileUnavailableError: OpenSSL refused the profile's groups or signature algorithms.
         """
-        paths = [{"capath" if Path(path).is_dir() else "cafile": path} for path in self.ca_paths]
+        paths = list(self.ca_paths)
         # ssl_context trusts a CA it is given in place of the OS store.
-        first = paths.pop(0) if self.trust == "bundle" else {}
-        context = ssl_context(self.profile, **first, exception=self.exception, connection=connection)
+        first = paths.pop(0) if self.trust == "bundle" else None
+        with _naming_ca(first):
+            context = ssl_context(self.profile, **_ca_argument(first), exception=self.exception, connection=connection)
         for path in paths:
-            context.load_verify_locations(**path)
+            with _naming_ca(path):
+                context.load_verify_locations(**_ca_argument(path))
         if self.client_cert_path is not None:
-            context.load_cert_chain(self.client_cert_path, self.client_key_path)
+            try:
+                context.load_cert_chain(self.client_cert_path, self.client_key_path)
+            except OSError as e:
+                raise OSError(
+                    f"client certificate {self.client_cert_path} with key {self.client_key_path} can't be loaded: "
+                    f"{e.strerror or e}"
+                ) from e
         return context
+
+    def files(self) -> list[Path]:
+        """Return every file and directory :meth:`context` reads."""
+        return [Path(path) for path in (*self.ca_paths, self.client_cert_path, self.client_key_path) if path]
 
     def ca_pem(self) -> str:
         """Return every CA these settings trust as one PEM string.
@@ -162,6 +179,24 @@ class UnreadableCaError(OSError):
     def __init__(self, path: str) -> None:
         self.path = path
         super().__init__(f"CA file {path} can't be read")
+
+
+def _ca_argument(path: str | None) -> dict[str, str]:
+    """Return the keyword ``ssl`` takes ``path`` under."""
+    if path is None:
+        return {}
+    return {"capath" if Path(path).is_dir() else "cafile": path}
+
+
+@contextlib.contextmanager
+def _naming_ca(path: str | None) -> Generator[None]:
+    """Raise :class:`UnreadableCaError` for ``path``, where ``ssl`` raises an ``OSError`` that names no file."""
+    try:
+        yield
+    except OSError as e:
+        if path is None:
+            raise
+        raise UnreadableCaError(path) from e
 
 
 def _refuse_unsupported(fields: Mapping[str, Any], owner: str, refused: Mapping[str, str]) -> None:

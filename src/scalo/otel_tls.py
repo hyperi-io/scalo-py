@@ -21,14 +21,13 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 # scalo._loguru rather than ``scalo.logger``: ``logger.setup()`` composes the span exporter.
+from scalo._file_stamps import read_stamps
 from scalo._loguru import logger
 from scalo.crypto import CryptoProfile
 from scalo.crypto.client_tls import ClientTls
 from scalo.otel_backoff import signal_env
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    import ssl
-
     import grpc
     import requests
 
@@ -73,6 +72,8 @@ def _is_https(endpoint: str, section: Any, owner: str) -> bool:
 def http_session(endpoint: str, section: Any, signal: str, owner: str) -> requests.Session | None:
     """Return the session an http exporter posts to ``endpoint`` through, or None for a plaintext one.
 
+    A changed CA, certificate or key file is read again at the next export.
+
     Args:
         endpoint: The URL the exporter posts to.
         section: The exporter's ``tls`` section, or None.
@@ -90,15 +91,16 @@ def http_session(endpoint: str, section: Any, signal: str, owner: str) -> reques
     origin = f"https://{urlsplit(endpoint).netloc}/"
     if tls.exception is not None:
         # The exception is the collector's alone, so a redirect elsewhere runs on the plain profile.
-        session.mount("https://", _adapter(replace(tls, exception=None).context(origin)))
-    session.mount(origin if tls.exception is not None else "https://", _adapter(tls.context(origin)))
+        session.mount("https://", _adapter(replace(tls, exception=None), origin, owner))
+    session.mount(origin if tls.exception is not None else "https://", _adapter(tls, origin, owner))
     return session
 
 
 def grpc_credentials(endpoint: str, section: Any, signal: str, owner: str) -> grpc.ChannelCredentials | None:
     """Return the credentials a gRPC exporter dials ``endpoint`` with.
 
-    None leaves them to the OTel SDK: for a plaintext endpoint, or with no ``tls`` section.
+    None leaves them to the OTel SDK: for a plaintext endpoint, or with no ``tls`` section and no
+    certificate variable.
 
     Raises:
         ValueError: As :func:`http_session`, or a profile or exception, which gRPC can't apply.
@@ -107,15 +109,12 @@ def grpc_credentials(endpoint: str, section: Any, signal: str, owner: str) -> gr
     if not _is_https(endpoint, section, owner):
         return None
     tls = _settings(section, signal, owner)
-    if tls.exception is not None or tls.profile is not CryptoProfile.DEFAULT:
-        raise ValueError(
-            f"{owner}: tls.profile and tls.exception need protocol: http, because grpcio's own TLS takes neither"
-        )
+    _refuse_over_grpc(tls, owner)
     logger.warning(
         f"{owner}: OTLP over gRPC to {endpoint} runs on grpcio's own TLS, which scalo can't hold to the "
         f"{tls.profile.value} profile: set protocol: http to use it"
     )
-    if not section:
+    if not section and tls == ClientTls():
         return None
 
     import grpc
@@ -124,6 +123,26 @@ def grpc_credentials(endpoint: str, section: Any, signal: str, owner: str) -> gr
         None if path is None else Path(path).read_bytes() for path in (tls.client_cert_path, tls.client_key_path)
     )
     return grpc.ssl_channel_credentials(tls.ca_pem().encode(), key, cert)
+
+
+def check_section(endpoint: str, protocol: str, section: Any, signal: str, owner: str) -> None:
+    """Raise for a ``tls`` section the exporter would reject, reading no file and connecting to nothing.
+
+    Raises:
+        ValueError: As :func:`http_session`, or :func:`grpc_credentials` when ``protocol`` is ``grpc``.
+    """
+    if _is_https(endpoint, section, owner):
+        tls = _settings(section, signal, owner)
+        if protocol == "grpc":
+            _refuse_over_grpc(tls, owner)
+
+
+def _refuse_over_grpc(tls: ClientTls, owner: str) -> None:
+    """Raise ``ValueError`` for a profile or exception, which grpcio's TLS has no setting for."""
+    if tls.exception is not None or tls.profile is not CryptoProfile.DEFAULT:
+        raise ValueError(
+            f"{owner}: tls.profile and tls.exception need protocol: http, because grpcio's own TLS takes neither"
+        )
 
 
 def _credential_session(signal: str) -> requests.Session:
@@ -147,18 +166,55 @@ def _credential_session(signal: str) -> requests.Session:
     return found[0].load()()
 
 
-def _adapter(context: ssl.SSLContext) -> Any:
-    """Return a ``requests`` adapter whose every TLS connection runs on ``context`` alone."""
+def _adapter(tls: ClientTls, origin: str, owner: str) -> Any:
+    """Return a ``requests`` adapter whose every TLS connection runs on ``tls`` alone."""
     from requests.adapters import HTTPAdapter
+
+    # A reload reads the files again, after the app may have changed directory.
+    tls = replace(
+        tls,
+        ca_paths=tuple(os.path.abspath(path) for path in tls.ca_paths),
+        client_cert_path=tls.client_cert_path and os.path.abspath(tls.client_cert_path),
+        client_key_path=tls.client_key_path and os.path.abspath(tls.client_key_path),
+    )
+    files = tls.files()
 
     class ContextAdapter(HTTPAdapter):
         """``requests`` would add its CA bundle to the context, so ``verify`` and ``cert`` are left out."""
 
+        def __init__(self) -> None:
+            # Stamped before the load, so a file that changes during it is loaded again.
+            self._stamps = read_stamps(files)
+            self._context = tls.context(origin)
+            self._failure: str | None = None
+            super().__init__()
+
+        def send(self, *args: Any, **kwargs: Any) -> Any:
+            stamps = read_stamps(files)
+            if stamps != self._stamps:
+                self._reload(stamps)
+            return super().send(*args, **kwargs)
+
+        def _reload(self, stamps: Any) -> None:
+            """Move to a context on the changed files, or log once why the old one stays."""
+            try:
+                context = tls.context(origin)
+            except OSError as e:
+                if str(e) != self._failure:
+                    logger.warning(f"{owner}: TLS files changed and don't load, keeping the ones in use: {e}")
+                self._failure = str(e)
+                return
+            self._context, self._stamps, self._failure = context, stamps, None
+            # An open connection, and a pool built on the old context, would go on using the old files.
+            self.close()
+            self.proxy_manager.clear()
+            self.init_poolmanager(self._pool_connections, self._pool_maxsize, block=self._pool_block)
+
         def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
-            super().init_poolmanager(*args, ssl_context=context, **kwargs)
+            super().init_poolmanager(*args, ssl_context=self._context, **kwargs)
 
         def proxy_manager_for(self, proxy: str, **kwargs: Any) -> Any:
-            return super().proxy_manager_for(proxy, ssl_context=context, **kwargs)
+            return super().proxy_manager_for(proxy, ssl_context=self._context, **kwargs)
 
         def build_connection_pool_key_attributes(self, request: Any, verify: Any, cert: Any = None) -> Any:
             host, _tls = super().build_connection_pool_key_attributes(request, True, None)

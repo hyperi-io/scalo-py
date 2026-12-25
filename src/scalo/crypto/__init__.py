@@ -208,8 +208,9 @@ def server_ssl_context(
     apply as :func:`ssl_context` applies them.
 
     A renewed certificate, key or client CA is served to new connections, and open ones carry on. Files
-    that don't load leave the ones in service, with an error logged. ALPN protocols set on the context
-    survive a reload, and any other change to it is lost at the first one.
+    that don't load leave the ones in service, with an error logged. ALPN protocols, ``options``,
+    ``verify_mode`` and ``verify_flags`` set on the context survive a reload, and any other change to it
+    is lost at the first one.
 
     Args:
         profile: The profile.
@@ -230,8 +231,8 @@ def server_ssl_context(
 
     Raises:
         ValueError: A client-only profile, an unknown ``client_auth``, ``optional`` or ``required`` with
-            no ``ca_files``, a negative ``reload_interval_secs``, a malformed ``tls.profiles`` cascade section, or an exception the profile
-            refuses.
+            no ``ca_files``, a negative ``reload_interval_secs``, a malformed ``tls.profiles`` cascade
+            section, or an exception the profile refuses.
         ProfileUnavailableError: OpenSSL refused the groups or signature algorithms.
         OSError: A certificate, key or CA file can't be read.
         ssl.SSLError: A certificate, key or CA file doesn't parse, or the key doesn't match.
@@ -241,6 +242,9 @@ def server_ssl_context(
     if verify_mode is None:
         raise ValueError(f"TLS: client_auth `{client_auth}`: expected none, optional or required")
     cas = [ca_files] if isinstance(ca_files, str | os.PathLike) else list(ca_files)
+    # A reload reads the files again, after the app may have changed directory.
+    cert_file, key_file = Path(cert_file).absolute(), Path(key_file).absolute()
+    cas = [Path(ca).absolute() for ca in cas]
     if verify_mode is not ssl.CERT_NONE and not cas:
         raise ValueError(f"TLS: client_auth `{client_auth}` needs `ca_files`")
     if not reload_interval_secs >= 0:
@@ -261,7 +265,7 @@ def server_ssl_context(
         load(ctx)
         return ctx
     reloading = ReloadingServerContext(ssl.PROTOCOL_TLS_SERVER)
-    reloading.watch(load, [Path(file) for file in (cert_file, key_file, *cas)], reload_interval_secs, metrics)
+    reloading.watch(load, [cert_file, key_file, *cas], reload_interval_secs, metrics)
     return reloading
 
 
