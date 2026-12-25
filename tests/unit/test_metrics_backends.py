@@ -603,6 +603,13 @@ def test_the_same_metric_code_gives_the_same_series_on_both_backends(backend):
         gauge.labels(area).set(1)
     gauge.remove("gone")
     gauge.remove_by_labels({"area": "matched"})
+    gauge.remove_by_labels({})
+    plain.set(1)
+    plain.clear()
+    assert _samples(metrics, f"{prefix}_plain") == {(f"{prefix}_plain", ()): 1}
+    for call in (gauge.remove, plain.remove, lambda: gauge.remove_by_labels({"zone": "x"})):
+        with pytest.raises(ValueError):
+            call()
     before = time.time()
     plain.set_to_current_time()
 
@@ -628,12 +635,17 @@ def test_an_opentelemetry_counter_or_histogram_keeps_its_series_and_warns_once(c
     counter = metrics.counter("otel_kept_total", "Kept", labels=["area"])
     counter.labels("db").inc()
 
-    counter.remove("db")
-    counter.remove_by_labels({"area": "db"})
-    counter.clear()
+    histogram = metrics.histogram("otel_kept_seconds", "Kept", labels=["area"])
+    histogram.labels("db").observe(1)
+
+    for metric in (counter, histogram):
+        metric.remove("db")
+        metric.remove_by_labels({"area": "db"})
+        metric.clear()
 
     assert _samples(metrics, "otel_kept_total") == {("otel_kept_total", (("area", "db"),)): 1}
-    assert sum("can't remove" in line for line in caplog_loguru) == 1
+    assert ("otel_kept_seconds_count", (("area", "db"),)) in _samples(metrics, "otel_kept_seconds")
+    assert sum("can't remove" in line for line in caplog_loguru) == 2
 
 
 @otel_required

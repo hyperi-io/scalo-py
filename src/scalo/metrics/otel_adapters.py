@@ -9,9 +9,9 @@
 """prometheus-client's metric API over OpenTelemetry instruments.
 
 The same metric code runs on either backend: ``counter.labels(method="GET").inc()``
-becomes ``counter.add(1, attributes={"method": "GET"})``. The one difference is
-that OpenTelemetry can't drop a counter or histogram series, so ``remove`` and
-``clear`` on those log one warning and leave it exported.
+becomes ``counter.add(1, attributes={"method": "GET"})``. OpenTelemetry can't
+drop a counter or histogram series, so ``remove`` and ``clear`` on those log one
+warning and leave it exported.
 """
 
 import threading
@@ -31,8 +31,16 @@ type _LabelConverter = Callable[[dict[str, Any]], dict[str, Any]]
 type _SeriesKey = tuple[tuple[str, Any], ...]
 
 
-class _CounterMethods:
-    """prometheus-client's counter helper, over ``inc``."""
+class _BoundCounter:
+    """OTel counter with pre-bound attribute set."""
+
+    def __init__(self, counter: Any, attributes: dict[str, Any] | None = None) -> None:
+        self._counter = counter
+        self._attributes = attributes
+
+    def inc(self, amount: float = 1) -> None:
+        """Add ``amount``."""
+        self._counter.add(amount, attributes=self._attributes)
 
     def count_exceptions(self, exception: type[BaseException] | tuple[type[BaseException], ...] = Exception) -> Any:
         """Return a context manager and decorator that adds 1 when ``exception`` is raised."""
@@ -40,12 +48,28 @@ class _CounterMethods:
         return ExceptionCounter(counter, exception)
 
 
-class _GaugeMethods:
-    """prometheus-client's gauge helpers, over ``set``, ``inc`` and ``dec``."""
+class _BoundGauge:
+    """OTel gauge with pre-bound attribute set."""
+
+    def __init__(self, adapter: OtelGaugeAdapter, attributes: dict[str, Any]) -> None:
+        self._adapter = adapter
+        self._attributes = attributes
 
     def set(self, value: float) -> None:
         """Set the gauge to ``value``."""
-        raise NotImplementedError
+        self._adapter._set(value, self._attributes)
+
+    def inc(self, amount: float = 1) -> None:
+        """Raise the gauge by ``amount``."""
+        self._adapter._add(amount, self._attributes)
+
+    def dec(self, amount: float = 1) -> None:
+        """Lower the gauge by ``amount``."""
+        self._adapter._add(-amount, self._attributes)
+
+    def set_function(self, f: Callable[[], float]) -> None:
+        """Read the gauge from ``f`` at each collection."""
+        self._adapter._set(f, self._attributes)
 
     def set_to_current_time(self) -> None:
         """Set the gauge to the current Unix time in seconds."""
@@ -60,54 +84,20 @@ class _GaugeMethods:
         return Timer(self, "set")
 
 
-class _HistogramMethods:
-    """prometheus-client's histogram helper, over ``observe``."""
-
-    def time(self) -> Any:
-        """Return a context manager and decorator that observes the seconds it took."""
-        return Timer(self, "observe")
-
-
-class _BoundCounter(_CounterMethods):
-    """OTel counter with pre-bound attribute set."""
-
-    def __init__(self, counter: Any, attributes: dict[str, Any]) -> None:
-        self._counter = counter
-        self._attributes = attributes
-
-    def inc(self, amount: float = 1) -> None:
-        self._counter.add(amount, attributes=self._attributes)
-
-
-class _BoundGauge(_GaugeMethods):
-    """OTel gauge with pre-bound attribute set."""
-
-    def __init__(self, adapter: OtelGaugeAdapter, attributes: dict[str, Any]) -> None:
-        self._adapter = adapter
-        self._attributes = attributes
-
-    def set(self, value: float) -> None:
-        self._adapter._set(value, self._attributes)
-
-    def inc(self, amount: float = 1) -> None:
-        self._adapter._add(amount, self._attributes)
-
-    def dec(self, amount: float = 1) -> None:
-        self._adapter._add(-amount, self._attributes)
-
-    def set_function(self, f: Callable[[], float]) -> None:
-        self._adapter._set(f, self._attributes)
-
-
-class _BoundHistogram(_HistogramMethods):
+class _BoundHistogram:
     """OTel histogram with pre-bound attribute set."""
 
-    def __init__(self, histogram: Any, attributes: dict[str, Any]) -> None:
+    def __init__(self, histogram: Any, attributes: dict[str, Any] | None = None) -> None:
         self._histogram = histogram
         self._attributes = attributes
 
     def observe(self, value: float) -> None:
+        """Record ``value``."""
         self._histogram.record(value, attributes=self._attributes)
+
+    def time(self) -> Any:
+        """Return a context manager and decorator that observes the seconds it took."""
+        return Timer(self, "observe")
 
 
 class _Adapter:
@@ -119,7 +109,7 @@ class _Adapter:
         self._label_names = tuple(labels)
         self._warned = False
 
-    def _attributes(self, values: tuple[Any, ...], named: dict[str, Any]) -> dict[str, Any]:
+    def _series(self, values: tuple[Any, ...], named: dict[str, Any]) -> dict[str, Any]:
         """Return the attributes of a series given by label position or by label name.
 
         Raises:
@@ -153,7 +143,7 @@ class _Adapter:
         self._warn_series_stays()
 
 
-class OtelCounterAdapter(_Adapter, _CounterMethods):
+class OtelCounterAdapter(_Adapter, _BoundCounter):
     """Wraps an OTel Counter with prometheus-client-compatible API.
 
     Translates ``.labels(k=v).inc()`` into ``counter.add(1, attributes={...})``.
@@ -162,23 +152,19 @@ class OtelCounterAdapter(_Adapter, _CounterMethods):
     def __init__(
         self, counter: Any, label_converter: _LabelConverter, name: str = "", labels: Sequence[str] = ()
     ) -> None:
-        super().__init__(label_converter, name, labels)
-        self._counter = counter
+        _Adapter.__init__(self, label_converter, name, labels)
+        _BoundCounter.__init__(self, counter)
 
     def labels(self, *args: Any, **kwargs: Any) -> _BoundCounter:
         """Return the counter bound to label values, by position in the declared order or by name."""
-        return _BoundCounter(self._counter, self._attributes(args, kwargs))
-
-    def inc(self, amount: float = 1) -> None:
-        """Add ``amount`` with no attributes."""
-        self._counter.add(amount)
+        return _BoundCounter(self._counter, self._series(args, kwargs))
 
     def add(self, amount: float, attributes: dict[str, Any] | None = None) -> None:
         """Native OTel API passthrough (for tests/advanced use)."""
         self._counter.add(amount, attributes=attributes)
 
 
-class OtelGaugeAdapter(_Adapter, _GaugeMethods):
+class OtelGaugeAdapter(_Adapter, _BoundGauge):
     """Backs an OTel observable gauge with a prometheus-client-compatible API.
 
     Holds the current value of every labelset and reports all of them on each
@@ -189,7 +175,8 @@ class OtelGaugeAdapter(_Adapter, _GaugeMethods):
     """
 
     def __init__(self, label_converter: _LabelConverter, name: str = "", labels: Sequence[str] = ()) -> None:
-        super().__init__(label_converter, name, labels)
+        _Adapter.__init__(self, label_converter, name, labels)
+        _BoundGauge.__init__(self, self, {})
         self._current: dict[_SeriesKey, float | Callable[[], float]] = {}
         self._lock = threading.Lock()
 
@@ -227,43 +214,44 @@ class OtelGaugeAdapter(_Adapter, _GaugeMethods):
 
     def labels(self, *args: Any, **kwargs: Any) -> _BoundGauge:
         """Return the gauge bound to label values, by position in the declared order or by name."""
-        return _BoundGauge(self, self._attributes(args, kwargs))
-
-    def set(self, value: float) -> None:
-        """Set the unlabelled value to ``value``."""
-        self._set(value, {})
-
-    def inc(self, amount: float = 1) -> None:
-        """Raise the unlabelled value by ``amount``."""
-        self._add(amount, {})
-
-    def dec(self, amount: float = 1) -> None:
-        """Lower the unlabelled value by ``amount``."""
-        self._add(-amount, {})
-
-    def set_function(self, f: Callable[[], float]) -> None:
-        """Read the unlabelled value from ``f`` at each collection."""
-        self._set(f, {})
+        return _BoundGauge(self, self._series(args, kwargs))
 
     def remove(self, *labelvalues: Any) -> None:
-        """Stop reporting the labelset with these values, in the declared order."""
-        key = self._key(self._attributes(labelvalues, {}))
+        """Stop reporting the labelset with these values, in the declared order.
+
+        Raises:
+            ValueError: The gauge has no labels, or the number of values isn't the number it declares.
+        """
+        if not labelvalues or not self._label_names:
+            raise ValueError(f"{self._name}: {len(labelvalues)} values for the labels {list(self._label_names)}")
+        key = self._key(self._series(labelvalues, {}))
         with self._lock:
             self._current.pop(key, None)
 
     def remove_by_labels(self, labels: dict[str, Any]) -> None:
-        """Stop reporting every labelset that has all of ``labels``."""
+        """Stop reporting every labelset that has all of ``labels``, or none when ``labels`` is empty.
+
+        Raises:
+            ValueError: A name the gauge doesn't declare.
+        """
+        unknown = [name for name in labels if name not in self._label_names]
+        if unknown:
+            raise ValueError(f"{self._name}: {unknown} not in the labels {list(self._label_names)}")
+        if not labels:
+            return
         wanted = set(self._label_converter(labels).items())
         with self._lock:
             self._current = {key: value for key, value in self._current.items() if not wanted <= set(key)}
 
     def clear(self) -> None:
-        """Stop reporting every labelset."""
+        """Stop reporting every labelset. A gauge with no labels keeps its value."""
+        if not self._label_names:
+            return
         with self._lock:
             self._current.clear()
 
 
-class OtelHistogramAdapter(_Adapter, _HistogramMethods):
+class OtelHistogramAdapter(_Adapter, _BoundHistogram):
     """Wraps an OTel Histogram with prometheus-client-compatible API.
 
     Translates ``.labels(k=v).observe(v)`` into ``histogram.record(v, attributes={...})``.
@@ -272,16 +260,12 @@ class OtelHistogramAdapter(_Adapter, _HistogramMethods):
     def __init__(
         self, histogram: Any, label_converter: _LabelConverter, name: str = "", labels: Sequence[str] = ()
     ) -> None:
-        super().__init__(label_converter, name, labels)
-        self._histogram = histogram
+        _Adapter.__init__(self, label_converter, name, labels)
+        _BoundHistogram.__init__(self, histogram)
 
     def labels(self, *args: Any, **kwargs: Any) -> _BoundHistogram:
         """Return the histogram bound to label values, by position in the declared order or by name."""
-        return _BoundHistogram(self._histogram, self._attributes(args, kwargs))
-
-    def observe(self, value: float) -> None:
-        """Record ``value`` with no attributes."""
-        self._histogram.record(value)
+        return _BoundHistogram(self._histogram, self._series(args, kwargs))
 
     def record(self, value: float, attributes: dict[str, Any] | None = None) -> None:
         """Native OTel API passthrough (for tests/advanced use)."""
