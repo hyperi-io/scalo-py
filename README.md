@@ -7,8 +7,8 @@ scalo pre-integrates what an enterprise app or service at scale needs into a sin
 <!-- BADGES:START -->
 [![Build Status](https://github.com/hyperi-io/scalo-py/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/scalo-py/actions)
 [![PyPI](https://img.shields.io/pypi/v/scalo?logo=pypi)](https://pypi.org/project/scalo/)
+[![Licence](https://img.shields.io/github/license/hyperi-io/scalo-py)](https://github.com/hyperi-io/scalo-py/blob/main/LICENSE)
 [![Python Version](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hyperi-io/scalo-py/main/pyproject.toml)](pyproject.toml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0)
 <!-- BADGES:END -->
 
 ![scalo for Python showing structured logs, a config cascade, Prometheus metrics, a deployment contract and redacted secrets](https://hyperi.io/wp-content/uploads/capture/scalo-py.4cec81aa.gif)
