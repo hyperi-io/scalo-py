@@ -725,6 +725,8 @@ def test_uvicorn_serves_tls_from_server_ssl_context(certs, profile, cert):
         app,
         host="127.0.0.1",
         port=0,
+        # uvicorn picks uvloop when it is installed, which test_server_tls.py covers.
+        loop="asyncio",
         # No log config or level, so uvicorn leaves the process's logging as the other tests expect it.
         log_config=None,
         lifespan="off",

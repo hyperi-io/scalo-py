@@ -81,7 +81,7 @@ quality:
   ignore:
     - tool: semgrep
       id: python.lang.compatibility.python37.python37-compatibility-importlib2
-      reason: "Flags importlib.resources as Python 3.7+ only; requires-python is >=3.14, so no supported interpreter lacks it."
+      reason: "Flags importlib.resources as Python 3.7+ only, and every interpreter requires-python allows has it."
     # The security pass runs `ruff check --select S`, which drops pyproject's
     # ruff ignore list, so the S relaxations accepted there are repeated here.
     - tool: ruff
