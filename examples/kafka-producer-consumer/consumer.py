@@ -18,9 +18,8 @@ Requires Kafka running (use docker compose up -d).
 import json
 import os
 import signal
-import sys
 
-from scalo.kafka import KafkaConsumer
+from scalo.kafka import KafkaConsumer, KafkaConsumerError
 from scalo.logger import error, info, success, warning
 
 BOOTSTRAP_SERVERS = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
@@ -53,11 +52,11 @@ def consume_messages(max_messages: int = 20, timeout: float = 30.0) -> int:
     consumer = KafkaConsumer(
         {
             "bootstrap.servers": BOOTSTRAP_SERVERS,
-            "group.id": GROUP_ID,
             # Corporate defaults are applied automatically:
             # - auto.offset.reset=earliest
             # - enable.auto.commit=false (manual commit for reliability)
-        }
+        },
+        group_id=GROUP_ID,
     )
 
     try:
@@ -75,25 +74,26 @@ def consume_messages(max_messages: int = 20, timeout: float = 30.0) -> int:
                 break
 
             # Poll for messages
-            msg = consumer.poll(timeout=1.0)
+            try:
+                msg = consumer.poll(timeout=1.0)
+            except KafkaConsumerError as e:
+                # The topic doesn't exist until the producer has run once.
+                warning("Poll failed", error=str(e))
+                continue
 
             if msg is None:
                 continue
 
-            if msg.error():
-                error("Consumer error", error=str(msg.error()))
-                continue
-
             # Process message
             try:
-                key = msg.key().decode("utf-8") if msg.key() else None
-                value = json.loads(msg.value().decode("utf-8"))
+                key = msg.key.decode("utf-8") if msg.key else None
+                value = json.loads(msg.value or b"{}")
 
                 info(
                     "Received message",
-                    topic=msg.topic(),
-                    partition=msg.partition(),
-                    offset=msg.offset(),
+                    topic=msg.topic,
+                    partition=msg.partition,
+                    offset=msg.offset,
                     key=key,
                 )
 
@@ -101,7 +101,7 @@ def consume_messages(max_messages: int = 20, timeout: float = 30.0) -> int:
                 process_event(value)
 
                 # Commit offset (manual commit for reliability)
-                consumer.commit(msg)
+                consumer.commit()
 
                 messages_consumed += 1
 
