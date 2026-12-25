@@ -18,6 +18,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -410,6 +411,23 @@ def test_flush_in_a_handler_that_interrupted_a_thread_start(add_writer, monkeypa
     assert flushed == [True]
 
 
+def test_a_flush_that_takes_its_event_back_leaves_the_next_one_working(monkeypatch):
+    """The queue can shrink between the thread reading its length and emptying it."""
+
+    class Shrinking(deque):
+        shrunk = False
+
+        def __len__(self) -> int:
+            missing, self.shrunk = int(not self.shrunk), True
+            return super().__len__() + missing
+
+    monkeypatch.setattr(buffer, "_loguru_queued", True)
+    monkeypatch.setattr(buffer, "_awaiting", Shrinking())
+
+    assert flush(5)
+    assert flush(5)
+
+
 def test_flushes_on_a_stalled_queue_share_one_thread(add_writer, monkeypatch):
     monkeypatch.setattr(buffer, "_loguru_queued", True)
     add_writer(_Stream())
@@ -417,9 +435,12 @@ def test_flushes_on_a_stalled_queue_share_one_thread(add_writer, monkeypatch):
     logger.add(stalled, format="{message}", enqueue=True)
     logger.info("held")
     assert stalled.writing.wait(5)
-    before = _thread._count()
+    started = []
+    start = _thread.start_new_thread
+    monkeypatch.setattr(_thread, "start_new_thread", lambda *args: started.append(start(*args)))
     assert [flush(0.01) for _ in range(5)] == [False] * 5
-    assert _thread._count() == before + 1
+    assert len(started) == 1
+    assert not buffer._awaiting
     stalled.release.set()
     assert flush(5)
 
