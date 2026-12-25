@@ -3,6 +3,7 @@
 import os
 import platform
 import re
+import tempfile
 from pathlib import Path
 from unittest import mock
 
@@ -74,7 +75,7 @@ class TestRuntimeEnvironment:
         # Non-root user: ~/.my-app/* structure
         assert paths.config_dir == home / ".my-app/config"
         assert paths.data_dir == home / ".my-app/data"
-        assert paths.temp_dir == Path(f"/tmp/my-app-{os.getuid()}")
+        assert paths.temp_dir == Path(tempfile.gettempdir()) / f"my-app-{os.getuid()}"
         assert paths.log_dir == home / ".my-app/logs"
 
     @pytest.mark.skipif(platform.system() != "Darwin", reason="macOS-specific test")
