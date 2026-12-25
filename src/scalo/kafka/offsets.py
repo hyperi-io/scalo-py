@@ -73,6 +73,8 @@ def watermarks(
         KafkaException: The broker or librdkafka refused the query.
     """
     wanted = list(partitions)
+    if not wanted:
+        return {}
     ends = (OffsetSpec.earliest(), OffsetSpec.latest())
     low, high = _query(admin, config, topic, [dict.fromkeys(wanted, end) for end in ends], timeout)
     return {partition: (low[partition], high[partition]) for partition in wanted}

@@ -144,6 +144,15 @@ class TestKafkaClientIntegration:
             assert client.get_watermark_offsets(topic) == {0: (2, 3), 1: (0, 2), 2: (0, 1)}
             assert client.get_topic_message_count(topic) == 4
 
+            async def read_async():
+                async with scalo.kafka.AsyncKafkaClient(kafka_config) as same:
+                    described = await same.describe_topic(topic)
+                    marks = {p.partition: (p.low_watermark, p.high_watermark) for p in described.partitions}
+                    return marks, await same.get_watermark_offsets(topic), await same.get_topic_message_count(topic)
+
+            wanted = {0: (2, 3), 1: (0, 2), 2: (0, 1)}
+            assert asyncio.run(read_async()) == (wanted, wanted, 4)
+
             metadata = client.describe_topic(topic)
             assert (metadata.name, metadata.partition_count, metadata.total_messages) == (topic, 3, 4)
             partitions = sorted(metadata.partitions, key=lambda p: p.partition)

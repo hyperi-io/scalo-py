@@ -54,12 +54,14 @@ def test_no_group_id_in_the_kafka_package_is_a_literal():
 def test_only_the_lag_read_builds_a_consumer_in_the_admin_clients():
     package_dir = Path(scalo.kafka.__file__).parent
     builders = set()
-    for name in ("admin.py", "async_client.py", "client.py", "readonly.py"):
-        tree = ast.parse((package_dir / name).read_text(encoding="utf-8"))
+    for source in sorted(package_dir.glob("*.py")):
+        if source.name in ("consumer.py", "async_consumer.py"):
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
         for function in ast.walk(tree):
             if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             loads = (node for node in ast.walk(function) if isinstance(node, ast.Name))
             if any(node.id == "Consumer" for node in loads):
-                builders.add((name, function.name))
+                builders.add((source.name, function.name))
     assert builders == {("client.py", "get_consumer_lag"), ("readonly.py", "get_consumer_lag")}
