@@ -102,9 +102,16 @@ def mount(tmp_path, old, ca) -> Mount:
     return mounted
 
 
+def _scalo_client(ca_file: str) -> ssl.SSLContext:
+    context = ssl_context(cafile=ca_file)
+    # The profile's floor again, where CodeQL can see it.
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    return context
+
+
 @pytest.fixture
 def client(pki) -> ssl.SSLContext:
-    return ssl_context(cafile=pki.ca)
+    return _scalo_client(pki.ca)
 
 
 def _serial(tls: ssl.SSLSocket) -> int:
@@ -275,7 +282,7 @@ def test_a_slow_reload_does_not_hold_other_connections(mount, client, old, new, 
 
     server._load = slow_load
     mount.write(new.cert, new.key, ca)
-    first = threading.Thread(target=_shake, args=(ssl_context(cafile=mount.ca), server))
+    first = threading.Thread(target=_shake, args=(_scalo_client(mount.ca), server))
     first.start()
     try:
         assert loading.wait(10)
@@ -358,7 +365,7 @@ def test_what_the_app_loads_or_sets_survives_a_reload(mount, client, pki, old, n
     assert isinstance(server, ReloadingServerContext)
     assert server._current is not server
     assert {name: getattr(server._current, name) for name in kept} == kept
-    refused = ssl_context(cafile=mount.ca)
+    refused = _scalo_client(mount.ca)
     refused.load_cert_chain(*revoked.paths)
     with pytest.raises(OSError):
         _shake(refused, server)
