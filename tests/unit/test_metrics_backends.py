@@ -328,9 +328,9 @@ class TestOpenTelemetryBackend:
         assert isinstance(gauge, OtelGaugeAdapter)
         gauge.set(100)
         key = ()  # no attributes
-        assert gauge._current[key] == 100.0
+        assert gauge._current[key]._value == 100.0
         gauge.set(50)
-        assert gauge._current[key] == 50.0
+        assert gauge._current[key]._value == 50.0
 
     @otel_required
     def test_gauge_exports_as_otlp_gauge(self):
@@ -420,12 +420,17 @@ class TestOpenTelemetryBackend:
 class TestBackendAbstraction:
     """Test backend abstraction and switching."""
 
-    def test_default_backend_is_opentelemetry(self):
-        """Test that default backend is OpenTelemetry (falls back to Prometheus if not installed)."""
-        metrics = create_metrics("test-app")
+    @otel_required
+    def test_default_backend_is_opentelemetry(self, monkeypatch):
+        monkeypatch.delenv("METRICS_BACKEND", raising=False)
 
-        # OTel is the default; falls back to Prometheus if OTel packages missing
-        assert metrics.backend_name in ["opentelemetry", "prometheus"]
+        assert create_metrics("test-app").backend_name == "opentelemetry"
+
+    @otel_required
+    def test_a_blank_backend_variable_is_no_choice(self, monkeypatch):
+        monkeypatch.setenv("METRICS_BACKEND", "")
+
+        assert create_metrics("test-app").backend_name == "opentelemetry"
 
     def test_backend_switching(self):
         """Test switching backends via parameter."""
@@ -648,15 +653,46 @@ def test_an_opentelemetry_counter_or_histogram_keeps_its_series_and_warns_once(c
     assert sum("can't remove" in line for line in caplog_loguru) == 2
 
 
+@pytest.mark.parametrize("backend", ["prometheus", pytest.param("opentelemetry", marks=otel_required)])
+def test_a_held_gauge_series_stays_gone_once_removed(backend):
+    metrics = create_metrics(f"held-{backend}", backend=backend)
+    gauge = metrics.gauge(f"held_level_{backend}", "Level", labels=["area"])
+    drops = {
+        "removed": lambda: gauge.remove("removed"),
+        "by_labels": lambda: gauge.remove_by_labels({"area": "by_labels"}),
+        "cleared": gauge.clear,
+    }
+    for area, drop in drops.items():
+        held = gauge.labels(area)
+        with held.track_inprogress():
+            drop()
+        held.set(7)
+        assert not _samples(metrics, f"held_level_{backend}"), area
+
+    gauge.labels("removed").set(3)
+    assert list(_samples(metrics, f"held_level_{backend}").values()) == [3]
+
+
 @otel_required
-def test_a_gauge_function_that_fails_leaves_the_other_series(caplog_loguru):
+def test_a_gauge_function_that_fails_leaves_the_other_series_and_warns_once(caplog_loguru):
     metrics = create_metrics("otel-gauge-function", backend="opentelemetry")
     gauge = metrics.gauge("otel_function_level", "Level", labels=["area"])
-    gauge.labels("bad").set_function(lambda: 1 / 0)
+    divisor = [0]
+    gauge.labels("bad").set_function(lambda: 1 / divisor[0])
     gauge.labels("good").set(4)
 
-    assert _samples(metrics, "otel_function_level") == {("otel_function_level", (("area", "good"),)): 4}
-    assert any("function failed" in line for line in caplog_loguru)
+    def warnings() -> int:
+        return sum("function failed" in line for line in caplog_loguru)
+
+    for _ in range(3):
+        assert _samples(metrics, "otel_function_level") == {("otel_function_level", (("area", "good"),)): 4}
+    assert warnings() == 1
+
+    divisor[0] = 1
+    assert len(_samples(metrics, "otel_function_level")) == 2
+    divisor[0] = 0
+    _samples(metrics, "otel_function_level")
+    assert warnings() == 2
 
 
 def test_metrics_that_are_off_take_every_call():

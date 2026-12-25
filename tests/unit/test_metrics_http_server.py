@@ -110,32 +110,39 @@ async def _run(metrics: MetricsManager, app, messages: list[dict]) -> list[dict]
 
 
 @pytest.mark.parametrize(
-    ("messages", "raises", "status_code"),
+    ("message", "outcome", "status_code"),
     [
-        ([{"type": "http.disconnect"}], True, "499"),
-        ([{"type": "http.disconnect"}], False, "499"),
-        ([{"type": "http.request"}], True, "500"),
+        ("http.disconnect", "raise", "499"),
+        ("http.disconnect", "return", "499"),
+        ("http.disconnect", "answer", "499"),
+        ("http.request", "raise", "500"),
+        ("http.request", "answer", "400"),
     ],
-    ids=["disconnect-then-raise", "disconnect-then-return", "raise"],
 )
-async def test_a_client_that_leaves_before_the_answer_is_not_a_500(messages, raises, status_code):
+async def test_a_client_that_leaves_before_the_answer_is_a_499(message, outcome, status_code):
     metrics = create_metrics("http-server-abort", backend="prometheus")
 
     async def app(scope, receive, send):
         await receive()
-        if raises:
+        if outcome == "raise":
             raise RuntimeError("no answer")
+        if outcome == "answer":
+            await send({"type": "http.response.start", "status": 400, "headers": []})
 
-    with contextlib.suppress(RuntimeError):
-        await _run(metrics, app, messages)
+    with pytest.raises(RuntimeError, match="no answer") if outcome == "raise" else contextlib.nullcontext():
+        await _run(metrics, app, [{"type": message}])
 
     assert _count(metrics=metrics, endpoint=UNMATCHED_ROUTE, method="GET", status_code=status_code) == 1.0
 
 
 @pytest.mark.parametrize(
     ("content_type", "whole"),
-    [(b"text/event-stream; charset=utf-8", False), (b"application/json", True)],
-    ids=["event-stream", "other"],
+    [
+        (b"text/event-stream; charset=utf-8", False),
+        (b" Text/Event-Stream", False),
+        (b"text/event-stream-log", True),
+        (b"application/json", True),
+    ],
 )
 async def test_an_event_stream_is_timed_to_its_headers(monkeypatch, content_type, whole):
     metrics = create_metrics("http-server-stream", backend="prometheus")
@@ -143,7 +150,9 @@ async def test_an_event_stream_is_timed_to_its_headers(monkeypatch, content_type
     monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
 
     async def app(scope, receive, send):
-        await send({"type": "http.response.start", "status": 200, "headers": [(b"Content-Type", content_type)]})
+        headers = iter([(b"x-id", b"1"), (b"Content-Type", content_type)])
+        clock[0] += 2
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
         clock[0] += 5
         await send({"type": "http.response.body", "body": b"data: x"})
 
@@ -155,7 +164,8 @@ async def test_an_event_stream_is_timed_to_its_headers(monkeypatch, content_type
         if line.startswith("http_server_request_duration_seconds_sum{")
     ]
     assert [message["type"] for message in sent] == ["http.response.start", "http.response.body"]
-    assert total == (5 if whole else 0)
+    assert sent[0]["headers"] == [(b"x-id", b"1"), (b"Content-Type", content_type)]
+    assert total == (7 if whole else 2)
 
 
 async def test_an_unrouted_path_folds_into_one_series():

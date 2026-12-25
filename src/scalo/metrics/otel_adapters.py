@@ -49,27 +49,35 @@ class _BoundCounter:
 
 
 class _BoundGauge:
-    """OTel gauge with pre-bound attribute set."""
+    """One series of a gauge. Once the gauge drops it, what is written here is never exported."""
 
-    def __init__(self, adapter: OtelGaugeAdapter, attributes: dict[str, Any]) -> None:
-        self._adapter = adapter
-        self._attributes = attributes
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # None until the first write, and not exported until then.
+        self._value: float | Callable[[], float] | None = None
+        # Its function failed last time, which is warned about once until it works again.
+        self._failing = False
 
     def set(self, value: float) -> None:
         """Set the gauge to ``value``."""
-        self._adapter._set(value, self._attributes)
+        with self._lock:
+            self._value = float(value)
 
     def inc(self, amount: float = 1) -> None:
         """Raise the gauge by ``amount``."""
-        self._adapter._add(amount, self._attributes)
+        with self._lock:
+            # A gauge read through a function ignores inc and dec, as prometheus-client's does.
+            if not callable(self._value):
+                self._value = (self._value or 0.0) + amount
 
     def dec(self, amount: float = 1) -> None:
         """Lower the gauge by ``amount``."""
-        self._adapter._add(-amount, self._attributes)
+        self.inc(-amount)
 
     def set_function(self, f: Callable[[], float]) -> None:
         """Read the gauge from ``f`` at each collection."""
-        self._adapter._set(f, self._attributes)
+        with self._lock:
+            self._value = f
 
     def set_to_current_time(self) -> None:
         """Set the gauge to the current Unix time in seconds."""
@@ -176,45 +184,42 @@ class OtelGaugeAdapter(_Adapter, _BoundGauge):
 
     def __init__(self, label_converter: _LabelConverter, name: str = "", labels: Sequence[str] = ()) -> None:
         _Adapter.__init__(self, label_converter, name, labels)
-        _BoundGauge.__init__(self, self, {})
-        self._current: dict[_SeriesKey, float | Callable[[], float]] = {}
-        self._lock = threading.Lock()
+        _BoundGauge.__init__(self)
+        # The gauge itself is the series with no labels.
+        self._current: dict[_SeriesKey, _BoundGauge] = {(): self}
+        self._series_lock = threading.Lock()
 
     def _key(self, attributes: dict[str, Any]) -> _SeriesKey:
         return tuple(sorted(attributes.items()))
 
-    def _set(self, value: float | Callable[[], float], attributes: dict[str, Any]) -> None:
-        with self._lock:
-            self._current[self._key(attributes)] = value if callable(value) else float(value)
-
-    def _add(self, delta: float, attributes: dict[str, Any]) -> None:
-        key = self._key(attributes)
-        with self._lock:
-            current = self._current.get(key, 0.0)
-            # A gauge read through a function ignores inc and dec, as prometheus-client's does.
-            if not callable(current):
-                self._current[key] = current + delta
-
     def observe(self, options: Any) -> list[Any]:
         """Report every labelset's current value. The SDK calls this on each collection."""
-        with self._lock:
+        with self._series_lock:
             current = list(self._current.items())
         readings = []
-        for key, value in current:
+        for key, series in current:
+            value = series._value
+            if value is None:
+                continue
             try:
                 reading: Any = value() if callable(value) else value
                 reading = float(reading)
             except Exception as exc:  # Raising would lose every other labelset of the gauge.
-                logger.warning(
-                    "A gauge's function failed, so its series is left out", metric=self._name, error=str(exc)
-                )
+                if not series._failing:
+                    series._failing = True
+                    logger.warning(
+                        "A gauge's function failed, so its series is left out", metric=self._name, error=str(exc)
+                    )
                 continue
+            series._failing = False
             readings.append(Observation(attributes=dict(key) or None, value=reading))
         return readings
 
     def labels(self, *args: Any, **kwargs: Any) -> _BoundGauge:
         """Return the gauge bound to label values, by position in the declared order or by name."""
-        return _BoundGauge(self, self._series(args, kwargs))
+        key = self._key(self._series(args, kwargs))
+        with self._series_lock:
+            return self._current.setdefault(key, _BoundGauge())
 
     def remove(self, *labelvalues: Any) -> None:
         """Stop reporting the labelset with these values, in the declared order.
@@ -225,7 +230,7 @@ class OtelGaugeAdapter(_Adapter, _BoundGauge):
         if not labelvalues or not self._label_names:
             raise ValueError(f"{self._name}: {len(labelvalues)} values for the labels {list(self._label_names)}")
         key = self._key(self._series(labelvalues, {}))
-        with self._lock:
+        with self._series_lock:
             self._current.pop(key, None)
 
     def remove_by_labels(self, labels: dict[str, Any]) -> None:
@@ -240,15 +245,17 @@ class OtelGaugeAdapter(_Adapter, _BoundGauge):
         if not labels:
             return
         wanted = set(self._label_converter(labels).items())
-        with self._lock:
+        with self._series_lock:
             self._current = {key: value for key, value in self._current.items() if not wanted <= set(key)}
 
     def clear(self) -> None:
         """Stop reporting every labelset. A gauge with no labels keeps its value."""
         if not self._label_names:
             return
+        with self._series_lock:
+            self._current = {(): self}
         with self._lock:
-            self._current.clear()
+            self._value = None
 
 
 class OtelHistogramAdapter(_Adapter, _BoundHistogram):
