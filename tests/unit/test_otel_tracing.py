@@ -132,6 +132,10 @@ def _stop_after_tracing(receiver: _Collector) -> None:
     receiver._release.set()
     if otel_tracing._PROVIDER is not None:
         otel_tracing.shutdown()
+    # A flush shutdown() gave up on retries a stopped collector, and logs that into a later test.
+    for thread in threading.enumerate():
+        if thread.name == FLUSH_THREAD:
+            thread.join(10)
     receiver.stop()
 
 

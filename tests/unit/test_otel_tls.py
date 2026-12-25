@@ -447,6 +447,7 @@ def test_the_cascade_section_reaches_the_metric_exporter(collector, pki):
 
     # Bounded by the export timeout, where a stop waits 2 seconds.
     metrics.update()
+    metrics.stop_auto_update()
 
     assert {path for path, *_ in collector.requests} == {"/v1/metrics"}
 
