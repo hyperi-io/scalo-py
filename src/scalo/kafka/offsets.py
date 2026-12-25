@@ -80,6 +80,15 @@ def watermarks(
     return {partition: (low[partition], high[partition]) for partition in wanted}
 
 
+def lag_by_partition(marks: Mapping[int, tuple[int, int]], committed: Mapping[int, int]) -> dict[int, int]:
+    """Return how far each partition's committed offset is behind its high watermark.
+
+    A partition with no committed offset lags by the whole high watermark. A commit from inside
+    an open transaction is past the watermark ``read_committed`` sees, and its lag is 0.
+    """
+    return {partition: max(high - max(committed.get(partition, -1), 0), 0) for partition, (_, high) in marks.items()}
+
+
 def offsets_for_times(
     admin: AdminClient, config: Mapping[str, Any], topic: str, timestamps: Mapping[int, int], timeout: float
 ) -> dict[int, int]:
@@ -99,5 +108,8 @@ def offsets_for_times(
         KafkaTimeoutError: No broker answered in time.
         KafkaException: The broker or librdkafka refused the query, as for an unknown partition.
     """
+    if not timestamps:
+        # librdkafka never finishes an empty query, and the process then hangs at exit.
+        return {}
     query = {partition: OffsetSpec.for_timestamp(timestamp) for partition, timestamp in timestamps.items()}
     return _query(admin, config, topic, [query], timeout)[0]

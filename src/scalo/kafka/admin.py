@@ -40,7 +40,7 @@ from confluent_kafka.admin import (
 from scalo.kafka.offsets import offsets_for_times, watermarks
 from scalo.kafka.openssl_floor import build_client
 
-from .config import ADMIN_DEFAULTS, _topic_missing, broker_call, merge_config
+from .config import ADMIN_DEFAULTS, KafkaTimeoutError, _topic_missing, broker_call, merge_config
 
 
 class KafkaAdminError(Exception):
@@ -427,13 +427,21 @@ class KafkaAdmin:
         target: Callable[[list[int]], dict[int, int]],
     ) -> dict[int, int]:
         """Commit the offsets ``target`` finds for the topic's partitions to the group, and return them."""
-        partitions = list(range(self._get_partition_count(topic, timeout)))
-        offsets = target(partitions)
-        request = ConsumerGroupTopicPartitions(group_id, [TopicPartition(topic, p, o) for p, o in offsets.items()])
         try:
-            self._admin.alter_consumer_group_offsets([request], request_timeout=timeout)[group_id].result()
+            offsets = target(list(range(self._get_partition_count(topic, timeout))))
+            request = ConsumerGroupTopicPartitions(group_id, [TopicPartition(topic, p, o) for p, o in offsets.items()])
+            answer = self._admin.alter_consumer_group_offsets([request], request_timeout=timeout)[group_id].result()
+        except KafkaAdminError, KafkaTimeoutError:
+            raise
         except Exception as e:
             raise KafkaAdminError.wrap(f"Failed to reset offsets for {group_id}", e) from e
+        # A broker can take some partitions and reject others, which the future doesn't raise for.
+        rejected = {tp.partition: tp.error for tp in answer.topic_partitions if tp.error is not None}
+        if rejected:
+            error = KafkaException(next(iter(rejected.values())))
+            raise KafkaAdminError.wrap(
+                f"Failed to reset offsets for {group_id} on {topic} partitions {sorted(rejected)}", error
+            )
         return offsets
 
     def reset_offsets_to_timestamp(
@@ -471,13 +479,13 @@ class KafkaAdmin:
         """
 
         def at_time(partitions: list[int]) -> dict[int, int]:
+            # Read first, so a message arriving between the two reads is found by its time, not skipped.
+            ends = watermarks(self._admin, self._config, topic, partitions, timeout)
             wanted = dict.fromkeys(partitions, timestamp_ms)
             found = offsets_for_times(self._admin, self._config, topic, wanted, timeout)
             if all(offset < 0 for offset in found.values()):
                 raise KafkaAdminError(f"No valid offsets found for timestamp {timestamp_ms} on {topic}")
-            past_end = [p for p, offset in found.items() if offset < 0]
-            ends = watermarks(self._admin, self._config, topic, past_end, timeout)
-            return found | {partition: high for partition, (_, high) in ends.items()}
+            return {partition: ends[partition][1] if offset < 0 else offset for partition, offset in found.items()}
 
         return self._reset_offsets(group_id, topic, timeout, at_time)
 

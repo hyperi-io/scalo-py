@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from scalo.crypto import CryptoProfile, TlsException
 from scalo.crypto.iana import data_text
-from scalo.kafka.config import ADMIN_DEFAULTS, librdkafka_tls_settings, merge_config
+from scalo.kafka.config import ADMIN_DEFAULTS, get_default_config, librdkafka_tls_settings, merge_config
 from scalo.kafka.openssl_floor import Floor
 
 # =============================================================================
@@ -542,6 +542,43 @@ def test_a_raw_tls_list_is_refused(clean_settings, key, axis, layer):
         f"kafka: `{key}` sets a TLS list scalo derives from tls.profile: widen the profile with tls.exception "
         f"`{axis}` instead"
     )
+
+
+@pytest.mark.parametrize(
+    "tls",
+    [{"profile": "cnsa2-strict"}, {"exception": {"name": "hosted", "reason": "RSA chain", "signatures": "public_pki"}}],
+    ids=["profile", "exception"],
+)
+def test_a_config_merged_from_its_own_tls_section_merges_again_unchanged(clean_settings, tls):
+    once = merge_config({"bootstrap.servers": "b:9093", "security.protocol": "SSL", "tls": tls}, ADMIN_DEFAULTS)
+    again = merge_config(once.copy(), ADMIN_DEFAULTS)
+    assert (again, again.tls_floor) == (once, once.tls_floor)
+
+
+def test_a_merged_config_merges_again_unchanged(clean_settings, monkeypatch):
+    """``KafkaClient(get_default_config())`` merges twice."""
+    monkeypatch.setenv("KAFKA_BOOTSTRAP_SERVERS", "b:9093")
+    monkeypatch.setenv("KAFKA_SECURITY_PROTOCOL", "SSL")
+    once = get_default_config()
+    assert once["ssl.cipher.suites"]
+    assert merge_config(once, ADMIN_DEFAULTS) == once
+
+
+def test_a_ca_directory_is_added_to_the_os_store(clean_settings, tmp_path):
+    # A ConfigMap volume: each name links through ..data to a directory named for its time.
+    version = tmp_path / "..2026_12_01.123"
+    version.mkdir()
+    (tmp_path / "..data").symlink_to(version.name)
+    (version / "0a1b2c3d.0").write_text(_CA_ONE, encoding="utf-8")
+    (tmp_path / "0a1b2c3d.0").symlink_to("..data/0a1b2c3d.0")
+    (tmp_path / "retired.pem.1").write_text("not a certificate", encoding="utf-8")
+    config = {"bootstrap.servers": "b:9093", "security.protocol": "SSL", "tls": {"ca_paths": str(tmp_path)}}
+    merged = merge_config(config, ADMIN_DEFAULTS)
+    assert merged["ssl.ca.pem"].endswith(_CA_ONE + "\n")
+    assert "not a certificate" not in merged["ssl.ca.pem"]
+
+    (tmp_path / "0a1b2c3d.0").unlink()
+    assert merge_config(config, ADMIN_DEFAULTS)["ssl.ca.location"] == str(tmp_path)
 
 
 @pytest.mark.parametrize("source", ["settings file", "prefixed env"])

@@ -271,6 +271,8 @@ def _tls_section(user_config: Mapping[str, Any]) -> KafkaTls:
         ValueError: The section is malformed (see :meth:`KafkaTls.from_mapping`).
     """
     raw = user_config.get("tls")
+    if raw is None and isinstance(user_config, MergedConfig):
+        return user_config.tls
     if raw is None:
         from scalo.config import settings
 
@@ -292,22 +294,24 @@ def _default_ca_location() -> str:
 
 
 class MergedConfig(dict[str, Any]):
-    """A merged librdkafka config, holding the TLS floor its client needs.
+    """A merged librdkafka config, holding the TLS section and floor its client needs.
 
     Attributes:
+        tls: The section the merge applied, which a second merge applies again.
         tls_floor: The floor :func:`scalo.kafka.openssl_floor.build_client` sets before a client is
             built from this config, or None when it runs no TLS.
     """
 
-    __slots__ = ("tls_floor",)
+    __slots__ = ("tls", "tls_floor")
 
-    def __init__(self, items: Mapping[str, Any], tls_floor: Floor | None) -> None:
+    def __init__(self, items: Mapping[str, Any], tls: KafkaTls, tls_floor: Floor | None) -> None:
         super().__init__(items)
+        self.tls = tls
         self.tls_floor = tls_floor
 
     def copy(self) -> MergedConfig:
         """Return a shallow copy that keeps the TLS floor."""
-        return MergedConfig(self, self.tls_floor)
+        return MergedConfig(self, self.tls, self.tls_floor)
 
 
 def merge_config(
@@ -332,20 +336,22 @@ def merge_config(
 
     Raises:
         ValueError: The ``tls`` section is malformed, or the config or defaults set
-            ``ssl.cipher.suites``, ``ssl.curves.list`` or ``ssl.sigalgs.list``.
+            ``ssl.cipher.suites``, ``ssl.curves.list`` or ``ssl.sigalgs.list`` to anything
+            but what the section derives, which a config merged before holds.
     """
-    for layer in (user_config, defaults):
-        for key in layer:
-            axis = next((axis for name, axis in _TLS_LIST_KEYS if str(key).lower() == name), None)
-            if axis is not None:
-                raise ValueError(
-                    f"kafka: `{key}` sets a TLS list scalo derives from tls.profile: widen the profile with "
-                    f"tls.exception `{axis}` instead"
-                )
     raw_config = {key: value for key, value in user_config.items() if key != "tls"}
     protocol = raw_config.get("security.protocol", defaults.get("security.protocol"))
     section = _tls_section(user_config)
     tls_properties = section.librdkafka_properties(protocol)
+    for layer in (user_config, defaults):
+        for key, value in layer.items():
+            name = str(key).lower()
+            axis = dict(_TLS_LIST_KEYS).get(name)
+            if axis is not None and value != tls_properties.get(name):
+                raise ValueError(
+                    f"kafka: `{key}` sets a TLS list scalo derives from tls.profile: widen the profile with "
+                    f"tls.exception `{axis}` instead"
+                )
 
     # Start with defaults, then the tls section, then overlay user config
     merged = {**defaults, **tls_properties, **raw_config}
@@ -375,7 +381,7 @@ def merge_config(
     floor = None
     if runs_tls:
         floor = Floor(section.profile, section.tls12_exception)
-    return MergedConfig(merged, floor)
+    return MergedConfig(merged, section, floor)
 
 
 def _topic_missing(metadata: Any, topic: str) -> bool:

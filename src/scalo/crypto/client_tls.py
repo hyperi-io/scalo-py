@@ -161,16 +161,22 @@ class ClientTls:
         """Return every CA these settings trust as one PEM string.
 
         Raises:
-            UnreadableCaError: A file in ``ca_paths`` can't be read.
+            UnreadableCaError: A file in ``ca_paths`` can't be read, or a directory has no hashed CA in it.
         """
         parts: list[str] = []
         if self.trust != "bundle":
             parts.extend(ssl.DER_cert_to_PEM_cert(der) for der in _os_ca_certs())
         for path in self.ca_paths:
+            source = Path(path)
+            files = [source]
             try:
-                parts.append(Path(path).read_text(encoding="utf-8") + "\n")
+                if source.is_dir():
+                    files = sorted(file for file in source.iterdir() if _HASHED_CA_NAME.fullmatch(file.name))
+                parts.extend(file.read_text(encoding="utf-8") + "\n" for file in files)
             except OSError, UnicodeDecodeError:
                 raise UnreadableCaError(path) from None
+            if not files:
+                raise UnreadableCaError(path)
         return "".join(parts)
 
 

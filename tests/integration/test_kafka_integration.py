@@ -175,7 +175,6 @@ class TestKafkaClientIntegration:
             assert client.get_offsets_for_times(topic, {0: base + 2000, 1: base + 3000}) == {0: 2, 1: 3}
             # No record that late.
             assert client.get_offsets_for_times(topic, {0: base + 3000}) == {0: -1}
-            assert client.get_offsets_for_times(topic, {}) == {}
             # Partition 2 doesn't exist, and its timestamp must not come back as an offset.
             with pytest.raises(KafkaException):
                 client.get_offsets_for_times(topic, {0: base, 2: base})
@@ -187,7 +186,7 @@ class TestKafkaClientIntegration:
     )
     @pytest.mark.parametrize("client_class", _READERS)
     def test_an_open_transaction_counts_only_when_uncommitted_reads_are_on(
-        self, client_class, isolation, high, kafka_config, kafka_topics
+        self, client_class, isolation, high, kafka_config, kafka_topics, kafka_group
     ):
         import scalo.kafka
 
@@ -196,11 +195,15 @@ class TestKafkaClientIntegration:
         producer = Producer({**kafka_config, "transactional.id": topic})
         producer.init_transactions(30)
         producer.begin_transaction()
-        producer.produce(topic, b"uncommitted", partition=0)
-        assert producer.flush(10) == 0
         try:
+            producer.produce(topic, b"uncommitted", partition=0)
+            assert producer.flush(10) == 0
+            # Committed by a consumer that reads inside the transaction.
+            group = kafka_group("open-transaction")
+            _commit(kafka_config, group, topic, {0: 2})
             with getattr(scalo.kafka, client_class)({**kafka_config, **isolation}) as client:
                 assert client.get_watermark_offsets(topic) == {0: (0, high)}
+                assert client.get_consumer_lag(group, topic) == {0: 0}
         finally:
             producer.abort_transaction(30)
 
@@ -1235,6 +1238,32 @@ class TestKafkaConsumerOffsetReset:
             assert admin.reset_offsets_to_latest(group_id, topic) == {0: 7, 1: 7, 2: 7}
             assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 7, 1: 7, 2: 7}
 
+    def test_a_message_that_arrives_during_a_reset_to_a_time_is_not_skipped(
+        self, kafka_config, populated_topic, kafka_group, monkeypatch
+    ):
+        from scalo.kafka import KafkaAdmin
+        from scalo.kafka import admin as module
+
+        topic, base = populated_topic
+        _produce_at(kafka_config, topic, [(1, base + 30_000)])
+        arrived = []
+
+        def then_one_arrives(read):
+            def reading(*args):
+                found = read(*args)
+                if not arrived:
+                    arrived.append(True)
+                    _produce_at(kafka_config, topic, [(0, base + 30_000)])
+                return found
+
+            return reading
+
+        for name in ("watermarks", "offsets_for_times"):
+            monkeypatch.setattr(module, name, then_one_arrives(getattr(module, name)))
+        with KafkaAdmin(kafka_config) as admin:
+            reset = admin.reset_offsets_to_timestamp(kafka_group("reset-race"), topic, base + 20_000)
+        assert reset == {0: 7, 1: 7, 2: 7}
+
     def test_reset_offsets_to_a_time(self, kafka_config, populated_topic, kafka_group, shared_kafka):
         from scalo.kafka import KafkaAdmin, KafkaAdminError
 
@@ -1253,6 +1282,9 @@ class TestKafkaConsumerOffsetReset:
             assert admin.reset_offsets_to_timestamp(group_id, topic, base + 20_000) == {0: 7, 1: 7, 2: 7}
             assert admin.group_offsets(group_id, topic, [0, 1, 2]) == {0: 7, 1: 7, 2: 7}
 
+            with pytest.raises(KafkaAdminError, match=r"partitions \[99\]") as rejected:
+                admin._reset_offsets(group_id, topic, 30, lambda _: {0: 7, 99: 0})
+            assert rejected.value.code == "UNKNOWN_TOPIC_OR_PART"
             with pytest.raises(KafkaAdminError, match="No valid offsets"):
                 admin.reset_offsets_to_timestamp(group_id, topic, base + 120_000)
             with pytest.raises(KafkaAdminError, match="not found"):

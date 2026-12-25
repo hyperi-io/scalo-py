@@ -29,6 +29,7 @@ from scalo.kafka import (
     ReadOnlyKafkaClient,
 )
 from scalo.kafka.config import call_timeout
+from scalo.kafka.offsets import offsets_for_times
 
 _BOUND_MS = 500
 
@@ -64,6 +65,12 @@ def _ends(call: Callable[[], object]) -> BaseException | None:
     worker.join(_GIVE_UP_SECONDS)
     assert outcome, f"still blocked after {_GIVE_UP_SECONDS}s against a silent broker"
     return outcome[0]
+
+
+def test_no_timestamps_ask_the_broker_nothing():
+    """librdkafka never finishes an empty query, and the process then hangs at exit."""
+    no_client: Any = None
+    assert offsets_for_times(no_client, {}, "t", {}, 1) == {}
 
 
 CALLS: list[Any] = [
