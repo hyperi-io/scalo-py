@@ -679,9 +679,9 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
             # -- so defaulting to it costs a Prometheus-estate deployer nothing
             # and stops a service silently exporting nothing when the platform
             # has handed it a collector endpoint.
-            backend = _metrics_backend(metrics_section)
-            _warn_on_unreachable_otlp_endpoint(backend)
-            metrics_manager = create_metrics(service_app.name, backend=backend, backend_config=metrics_section)
+            chosen = _metrics_backend(metrics_section)
+            _warn_on_unreachable_otlp_endpoint(chosen or "opentelemetry")
+            metrics_manager = create_metrics(service_app.name, backend=chosen, backend_config=metrics_section)
             # A second setup() gives the scrub layers their log_scrub_* metrics, because
             # create_metrics() logs and its lines must already go through the scrubber.
             # setup() swaps the sinks, so a failure part-way leaves none: it is reported on
@@ -802,24 +802,30 @@ def _check_scalo_settings(service_app: ServiceApp, args: CommonArgs, config: Any
         ValueError: A setting holds a value ``run`` rejects.
     """
     from scalo.health import parse_addr
+    from scalo.otel_tls import check_section
     from scalo.otel_tracing import config_from_cascade, resolve
     from scalo.version_check import VersionCheckConfig
 
-    resolve(config_from_cascade(config))
+    tracing = resolve(config_from_cascade(config))
+    if tracing.enabled and tracing.endpoint:
+        check_section(tracing.endpoint, tracing.protocol, tracing.tls, "TRACES", "otel_tracing")
     VersionCheckConfig()
     if service_app.serve_observability:
         parse_addr(args.effective_metrics_addr(config))
 
     metrics_section = _metrics_section(config)
     backend = _metrics_backend(metrics_section)
-    if backend not in ("prometheus", "opentelemetry"):
+    if backend not in (None, "prometheus", "opentelemetry"):
         warn_ignored("metrics.backend", backend, "prometheus or opentelemetry", "prometheus")
-    try:
-        from scalo.metrics.opentelemetry_backend import otel_section, resolve_otel_config
-    except ImportError:
-        pass  # Without the metrics extra, run reads none of these.
-    else:
-        resolve_otel_config(otel_section(metrics_section))
+    if backend in (None, "opentelemetry"):
+        try:
+            from scalo.metrics.opentelemetry_backend import otel_section, resolve_otel_config
+        except ImportError:
+            pass  # Without the metrics extra, run reads none of these.
+        else:
+            push = resolve_otel_config(otel_section(metrics_section))
+            if push.push_active:
+                check_section(push.endpoint, push.protocol, push.tls, "METRICS", "metrics.otel")
 
     ignored = ignored_settings()
     if ignored:
@@ -1107,11 +1113,11 @@ def _metrics_section(config: Any | None) -> dict[str, Any]:
     return {str(key).lower(): value for key, value in _config_section(config, "metrics").items()}
 
 
-def _metrics_backend(metrics_section: dict[str, Any]) -> str:
-    """Return the metrics backend: ``METRICS_BACKEND``, then ``metrics.backend``, then ``opentelemetry``."""
+def _metrics_backend(metrics_section: dict[str, Any]) -> str | None:
+    """Return the backend ``METRICS_BACKEND`` names, else ``metrics.backend``, or None when neither is set."""
     from scalo._env_compat import control_var
 
-    return control_var("METRICS_BACKEND") or metrics_section.get("backend") or "opentelemetry"
+    return control_var("METRICS_BACKEND") or metrics_section.get("backend") or None
 
 
 def _print_kv(key: str, value: str) -> None:
