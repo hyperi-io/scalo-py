@@ -18,8 +18,8 @@ uv sync
 # Run the example
 uv run python main.py
 
-# Run with JSON output (simulates container environment)
-HS_LOG_FORMAT=json uv run python main.py
+# Run with JSON output, as in a container
+LOG_FORMAT=json uv run python main.py
 
 # Run tests
 uv run pytest
@@ -34,18 +34,15 @@ uv run pytest
 
 ## Output Formats
 
-**Console (development):**
+A terminal gets text and a container JSON:
 
+```text
+2026-12-25T04:06:57.281Z | INFO     | __main__:main:81 - Application starting version=1.0.0
+2026-12-25T04:06:57.349Z | INFO     | __main__:demonstrate_structured_logging:47 - Database query executed table=users rows=42 duration_ms=15.3
 ```
-2026-01-19T10:30:00.123+11:00 | INFO     | main:main:15 - Application starting
-2026-01-19T10:30:00.124+11:00 | INFO     | main:main:16 - Processing user user_id=123 action=login
-```
-
-**JSON (container/CI):**
 
 ```json
-{"timestamp": "2026-01-19T10:30:00.123+11:00", "level": "INFO", "message": "Application starting"}
-{"timestamp": "2026-01-19T10:30:00.124+11:00", "level": "INFO", "message": "Processing user", "user_id": 123, "action": "login"}
+{"timestamp":"2026-12-25T04:06:57.601958Z","level":"INFO","fields":{"message":"Application starting","version":"1.0.0"},"target":"__main__","filename":"main.py","line_number":81}
 ```
 
 ## Environment Variables
@@ -53,7 +50,7 @@ uv run pytest
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `LOG_LEVEL` | Logging level (DEBUG, INFO, WARNING, ERROR) | INFO |
-| `HS_LOG_FORMAT` | Output format (console, json) | auto-detected |
+| `LOG_FORMAT` | Output format (text, json) | auto-detected |
 | `NO_COLOR` | Disable coloured output | unset |
 
 ## See Also

@@ -15,9 +15,7 @@ Run with: uv run python producer.py
 Requires Kafka running (use docker compose up -d).
 """
 
-import json
 import os
-import time
 from datetime import datetime
 
 from scalo.kafka import KafkaProducer
@@ -68,14 +66,8 @@ def produce_messages(count: int = 10) -> None:
 
             # Produce message
             key = event["user_id"]
-            value = json.dumps(event).encode("utf-8")
 
-            producer.produce(
-                topic=TOPIC,
-                key=key.encode("utf-8"),
-                value=value,
-                callback=delivery_callback,
-            )
+            producer.send(TOPIC, event, key=key, on_delivery=delivery_callback)
 
             info("Produced message", sequence=i, user_id=event["user_id"])
 

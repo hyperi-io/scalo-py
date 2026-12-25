@@ -13,7 +13,7 @@ Demonstrates scalo's structured logging with automatic environment detection.
 Run with: uv run python main.py
 """
 
-from scalo.logger import debug, error, info, logger, success, warning
+from scalo.logger import debug, error, info, logger, setup, success, warning
 
 
 def process_user(user_id: int, action: str) -> bool:
@@ -52,14 +52,14 @@ def demonstrate_structured_logging() -> None:
         endpoint="/api/users",
         method="GET",
         status=200,
-        headers={"content-type": "application/json"},
+        filters={"active": True, "page": 2},
     )
 
     # Exception logging with traceback
     try:
         _ = 1 / 0
     except ZeroDivisionError:
-        error("Calculation failed", operation="division", exc_info=True)
+        logger.exception("Calculation failed", operation="division")
 
 
 def demonstrate_logger_object() -> None:
@@ -76,6 +76,8 @@ def demonstrate_logger_object() -> None:
 
 def main() -> None:
     """Run the logging demonstration."""
+    # Reads LOG_LEVEL and LOG_FORMAT. This example has no collector to send spans to.
+    setup(otel_tracing=False)
     info("Application starting", version="1.0.0")
 
     print("\n=== Log Levels ===")

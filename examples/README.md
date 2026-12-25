@@ -10,13 +10,12 @@ Each example is a complete, runnable project with its own `pyproject.toml`, test
 |---------|-------------|--------------|
 | [basic-logging](basic-logging/) | Structured logging | RFC 3339 timestamps, log levels, structured context |
 | [config-cascade](config-cascade/) | Configuration system | 7-layer cascade, YAML/ENV, environment detection |
-| [postgres-cache](postgres-cache/) | PostgreSQL cache | Multi-pod cache, TTL expiration, bulk invalidation |
-| [kafka-producer-consumer](kafka-producer-consumer/) | Kafka client | Producer/consumer, corporate defaults, health monitoring |
+| [kafka-producer-consumer](kafka-producer-consumer/) | Kafka client | Producer and consumer, delivery callback, manual commit |
 | [fastapi-metrics](fastapi-metrics/) | Prometheus metrics | Counters, gauges, histograms, `/metrics` endpoint |
 
 ## Quick Start
 
-Each example follows the same pattern:
+Each example runs like this. The [Kafka example](kafka-producer-consumer/) has `producer.py` and `consumer.py` in place of `main.py`:
 
 ```bash
 cd examples/<example-name>
@@ -33,7 +32,7 @@ uv run pytest
 
 ## Example Structure
 
-All examples follow this structure:
+Most examples have this structure:
 
 ```
 <example-name>/
@@ -50,7 +49,7 @@ All examples follow this structure:
 
 - Python at the `requires-python` floor in `pyproject.toml`
 - [uv](https://github.com/astral-sh/uv) package manager (recommended)
-- Docker (for postgres-cache and kafka examples)
+- Docker (for the Kafka example)
 
 ## Installing scalo
 
@@ -81,12 +80,7 @@ done
 
 ## Docker Dependencies
 
-Some examples require external services:
-
-| Example | Service | Start Command |
-|---------|---------|---------------|
-| postgres-cache | PostgreSQL | `docker compose up -d` |
-| kafka-producer-consumer | Kafka | `docker compose up -d` |
+The Kafka example needs a broker. Run `docker compose up -d` in its directory.
 
 ## Contributing
 
@@ -102,4 +96,4 @@ When adding new examples:
 ## See Also
 
 - [scalo Documentation](../docs/)
-- [scalo API Reference](../src/scalo/)
+- [scalo source](../src/scalo/)

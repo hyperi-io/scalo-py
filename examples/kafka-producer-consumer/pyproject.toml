@@ -12,16 +12,14 @@ version = "0.1.0"
 description = "Example demonstrating scalo Kafka producer and consumer"
 requires-python = ">=3.15"
 dependencies = [
-    "scalo>=2.31.0",
-    "confluent-kafka>=2.15.1",
+    "scalo[kafka]>=2.31.0",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
 ]
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+[tool.uv]
+package = false

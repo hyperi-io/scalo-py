@@ -12,7 +12,6 @@ These tests verify the example code structure and imports.
 Integration tests require Kafka (skipped if not available).
 """
 
-import pytest
 
 
 class TestImports:
@@ -87,15 +86,8 @@ class TestDeliveryCallback:
         assert callable(producer.delivery_callback)
 
 
-@pytest.mark.skipif(
-    True,  # Skip by default - requires Kafka
-    reason="Integration tests require Kafka (run with docker compose up -d)",
-)
-class TestIntegration:
-    """Integration tests requiring Kafka.
-
-    Run with: docker compose up -d && uv run pytest -k Integration
-    """
+class TestConstruction:
+    """The clients connect in the background, so building one needs no broker."""
 
     def test_producer_creates_successfully(self) -> None:
         """Should be able to create a producer."""
@@ -115,8 +107,8 @@ class TestIntegration:
         consumer = KafkaConsumer(
             {
                 "bootstrap.servers": "localhost:9092",
-                "group.id": "test-group",
-            }
+            },
+            group_id="test-group",
         )
         assert consumer is not None
         consumer.close()
