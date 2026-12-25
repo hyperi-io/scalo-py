@@ -276,6 +276,6 @@ class KafkaClient:
         lag = {}
         for partition_id, (_, high_watermark) in marks.items():
             committed_offset = committed_map.get(partition_id, -1)
-            # With no committed offset the lag is the whole partition.
+            # With no committed offset the lag is the high watermark.
             lag[partition_id] = high_watermark - max(committed_offset, 0)
         return lag

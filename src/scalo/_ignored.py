@@ -9,8 +9,9 @@
 """A setting whose value can't be read warns and falls back under ``run``, and fails ``config-check``."""
 
 import logging
+from typing import Any
 
-__all__ = ["forget_ignored", "ignored_settings", "note_ignored", "warn_ignored"]
+__all__ = ["forget_ignored", "ignored_settings", "note_ignored", "number_or_default", "warn_ignored"]
 
 _log = logging.getLogger(__name__)
 _ignored: dict[str, None] = {}
@@ -43,3 +44,14 @@ def ignored_settings() -> list[str]:
 def forget_ignored() -> None:
     """Drop the noted names. A value already warned about stays quiet."""
     _ignored.clear()
+
+
+def number_or_default[N: (int, float)](setting: str, value: Any, default: N, kind: type[N]) -> N:
+    """Return ``value`` as a ``kind``, or ``default`` when it is None or, with a warning, not a number."""
+    if value is None:
+        return default
+    try:
+        return kind(value)
+    except TypeError, ValueError, OverflowError:
+        warn_ignored(setting, value, "a whole number" if kind is int else "a number", default)
+        return default

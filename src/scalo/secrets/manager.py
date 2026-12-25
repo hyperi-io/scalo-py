@@ -91,7 +91,7 @@ def _vault_token_from_file() -> str | None:
 
 
 def _vault_timeout() -> int:
-    """Return ``VAULT_CLIENT_TIMEOUT`` in whole seconds, a trailing ``s`` allowed, else 60, with a warning if it is set."""
+    """Return ``VAULT_CLIENT_TIMEOUT`` in whole seconds, a trailing ``s`` allowed, else 60."""
     raw = (os.environ.get("VAULT_CLIENT_TIMEOUT") or "").strip().rstrip("s")
     if re.fullmatch(r"\+?[0-9]+", raw) and int(raw) < 2**64:
         return int(raw)

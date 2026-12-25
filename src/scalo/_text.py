@@ -20,7 +20,7 @@ def control_escapes(*, keep: str = "") -> dict[int, str]:
 
     Tab, LF and CR become ``\t``, ``\n`` and ``\r``, and the rest ``\uXXXX``,
     so text can't start a new line or send a terminal escape sequence. A
-    character that reorders the text around it is written as ``\uXXXX`` too.
+    bidirectional embedding, override or isolate is written as ``\uXXXX`` too.
 
     Args:
         keep: Characters left as they are, such as a tab.

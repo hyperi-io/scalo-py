@@ -18,6 +18,7 @@ from datetime import UTC
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from scalo._bools import FALSE_WORDS, TRUE_WORDS
 from scalo._ignored import warn_ignored
 
 if TYPE_CHECKING:
@@ -79,10 +80,6 @@ def _setting(key: str, default):
         return default
 
 
-_TRUE = frozenset({"true", "1", "yes", "on"})
-_FALSE = frozenset({"false", "0", "no", "off"})
-
-
 def _bool_setting(key: str, default: bool) -> bool:
     """Read ``version_check.<key>`` as a bool, spelt as YAML, the env and the flat env spell one.
 
@@ -95,9 +92,9 @@ def _bool_setting(key: str, default: bool) -> bool:
         return bool(value)
     if isinstance(value, str):
         word = value.strip().lower()
-        if word in _TRUE:
+        if word in TRUE_WORDS:
             return True
-        if word in _FALSE:
+        if word in FALSE_WORDS:
             return False
     if value is not None:
         warn_ignored(f"version_check.{key}", value, "a boolean", default)
