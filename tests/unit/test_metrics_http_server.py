@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import time
 
 import httpx
 import pytest
@@ -136,12 +137,14 @@ async def test_a_client_that_leaves_before_the_answer_is_not_a_500(messages, rai
     [(b"text/event-stream; charset=utf-8", False), (b"application/json", True)],
     ids=["event-stream", "other"],
 )
-async def test_an_event_stream_is_timed_to_its_headers(content_type, whole):
+async def test_an_event_stream_is_timed_to_its_headers(monkeypatch, content_type, whole):
     metrics = create_metrics("http-server-stream", backend="prometheus")
+    clock = [100.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
 
     async def app(scope, receive, send):
         await send({"type": "http.response.start", "status": 200, "headers": [(b"Content-Type", content_type)]})
-        await asyncio.sleep(0.2)
+        clock[0] += 5
         await send({"type": "http.response.body", "body": b"data: x"})
 
     sent = await _run(metrics, app, [])
@@ -152,7 +155,7 @@ async def test_an_event_stream_is_timed_to_its_headers(content_type, whole):
         if line.startswith("http_server_request_duration_seconds_sum{")
     ]
     assert [message["type"] for message in sent] == ["http.response.start", "http.response.body"]
-    assert (total >= 0.2) is whole
+    assert total == (5 if whole else 0)
 
 
 async def test_an_unrouted_path_folds_into_one_series():

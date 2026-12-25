@@ -255,14 +255,18 @@ def test_an_exception_reaches_the_collector_alone(collector, rsa_collector, pki)
         session.post(f"{rsa_collector.endpoint}/v1/traces", data=b"x")
 
 
-@pytest.mark.parametrize("source", ["section", "variables"])
-def test_a_client_certificate_reaches_the_collector(monkeypatch, pki, source):
+@pytest.mark.parametrize("source", ["section", "variables", "one file"])
+def test_a_client_certificate_reaches_the_collector(monkeypatch, tmp_path, pki, source):
     cert, key = pki.issue("mtls-collector")
     client_cert, client_key = pki.issue("client")
     collector = _Collector(server_ssl_context(cert_file=cert, key_file=key, ca_files=pki.ca, client_auth="required"))
     tls: dict[str, Any] = {"ca_paths": pki.ca}
     if source == "section":
         tls |= {"client_cert_path": client_cert, "client_key_path": client_key}
+    elif source == "one file":
+        both = tmp_path / "both.pem"
+        both.write_bytes(Path(client_cert).read_bytes() + Path(client_key).read_bytes())
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", str(both))
     else:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", client_cert)
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_CLIENT_KEY", client_key)

@@ -28,6 +28,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from scalo.crypto import server_ssl_context, ssl_context
+from scalo.crypto.server_tls import ReloadingServerContext
 from scalo.metrics import create_metrics
 
 # Short enough that every connection looks at the files.
@@ -252,6 +253,40 @@ def test_files_are_not_read_again_inside_the_interval_or_with_reload_off(mount, 
     server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=interval)
     mount.write(new.cert, new.key, ca)
     assert _shake(client, server).serial == old.serial
+
+
+def test_the_interval_holds_after_each_look(mount, client, old, new, ca):
+    server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=3600)
+    assert isinstance(server, ReloadingServerContext)
+    server._due = 0.0
+    mount.write(new.cert, new.key, ca)
+    assert _shake(client, server).serial == new.serial
+    mount.write(old.cert, old.key, ca)
+    assert _shake(client, server).serial == new.serial
+
+
+def test_a_slow_reload_does_not_hold_other_connections(mount, client, old, new, ca):
+    server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
+    assert isinstance(server, ReloadingServerContext)
+    load, loading, finish = server._load, threading.Event(), threading.Event()
+
+    def slow_load(*args, **kwargs) -> None:
+        loading.set()
+        finish.wait(10)
+        load(*args, **kwargs)
+
+    server._load = slow_load
+    mount.write(new.cert, new.key, ca)
+    first = threading.Thread(target=_shake, args=(ssl_context(cafile=mount.ca), server))
+    first.start()
+    try:
+        assert loading.wait(10)
+        assert _shake(client, server).serial == old.serial
+        assert not finish.is_set()
+    finally:
+        finish.set()
+        first.join(10)
+    assert _shake(client, server).serial == new.serial
 
 
 @pytest.mark.parametrize("interval", [-1, float("nan")])

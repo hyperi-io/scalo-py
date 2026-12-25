@@ -258,6 +258,14 @@ def test_a_message_cannot_forge_a_line_or_an_escape(monkeypatch, env, tty, log_f
     assert _only_text(stream).endswith(f"{_FORGE_TEXT} user=" + '"a\\nb"')
 
 
+def test_every_character_that_reorders_text_is_escaped(monkeypatch):
+    codes = [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+    stream = _setup(monkeypatch, tty=False, log_format="text")
+    logger.info("".join(map(chr, codes)))
+
+    assert _only_text(stream).endswith("".join(f"\\u{code:04x}" for code in codes))
+
+
 def test_the_json_line_keeps_the_message_as_logged(monkeypatch):
     stream = _setup(monkeypatch, tty=False, log_format="json")
     logger.info(_FORGE)

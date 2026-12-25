@@ -120,6 +120,15 @@ def test_config_check_rejects_what_run_rejects(monkeypatch, capsys, name, value,
     assert reason in err
 
 
+@pytest.mark.parametrize("serves", [True, False])
+def test_config_check_reads_the_metrics_address_only_when_run_binds_it(monkeypatch, capsys, serves):
+    monkeypatch.setattr(_App, "serve_observability", serves)
+
+    code, _err = _config_check(capsys, "--metrics-addr", "0.0.0.0:http")
+
+    assert code == int(serves)
+
+
 @pytest.mark.parametrize("section", ["otel_tracing", "metrics.otel"])
 @pytest.mark.parametrize(
     ("protocol", "tls", "reason"),
