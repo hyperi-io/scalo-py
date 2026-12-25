@@ -543,6 +543,10 @@ def test_the_json_line_keeps_the_traceback_as_python_prints_it(monkeypatch):
     assert text.endswith("\nValueError: bad\nline")
 
 
+def test_a_level_name_loses_the_spaces_around_it():
+    assert parse_level("\u00a0info \t") == "INFO"
+
+
 @pytest.mark.parametrize("name", ["cr\u0131t\u0131cal", "\uff49nfo"], ids=["dotless-i", "fullwidth-i"])
 def test_a_level_name_with_letters_outside_ascii_is_refused(name):
     with pytest.raises(ValueError, match="unknown log level"):

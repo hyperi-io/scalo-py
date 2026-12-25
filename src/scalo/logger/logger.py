@@ -207,7 +207,7 @@ def _is_interactive_console() -> bool:
     """Detect if console is interactive (NOT Docker/K8s/daemon).
 
     Interactive consoles (developer terminals) may use emojis.
-    Non-interactive consoles (Docker/K8s/daemons) must use ASCII-only.
+    Non-interactive consoles (Docker/K8s/daemons) get none.
 
     Checks:
     1. Output is a TTY (not a pipe/file/container stdout)
@@ -276,7 +276,9 @@ def parse_level(name: str | None) -> str | None:
     if name is None or not name.strip():
         return None
     # upper() turns some letters outside ASCII into ASCII ones, a dotless i into I for one.
-    key = name.strip().upper() if name.isascii() else name
+    key = name.strip()
+    if key.isascii():
+        key = key.upper()
     level = _LEVEL_ALIASES.get(key, key)
     if level not in _LEVEL_NAMES:
         raise ValueError(f"unknown log level {name!r}: use trace, debug, info, warn, error, critical or 1-5")
@@ -1099,7 +1101,7 @@ def setup(
         use_emojis: Emoji policy:
             - None (default): Auto-detect terminal Unicode support, use CHARS-POLICY approved emojis
             - True: Force permitted emojis on (CHARS-POLICY.md approved only)
-            - False: No emojis (ASCII-only)
+            - False: Add no emojis
         allow_all_emojis: Allow all emojis without filtering (off by default, requires use_emojis=True)
             When True, user-provided emojis in log messages pass through unchanged.
             When False, only CHARS-POLICY.md approved emojis are added by logger.
@@ -1252,8 +1254,6 @@ def setup(
 
     # Auto-detect terminal type if not specified
     # Default: permitted emojis ONLY for interactive terminals
-    # Non-interactive (Docker/K8s/daemon) = ASCII-only (CRITICAL for log aggregators)
-    # CI mode = ASCII-only (no emojis)
     if use_emojis is None:
         use_emojis = not ci_mode and _is_interactive_console()
 

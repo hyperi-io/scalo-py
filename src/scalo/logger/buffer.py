@@ -362,7 +362,12 @@ def flush(timeout: float = _EXIT_WAIT_SECONDS) -> bool:
     else:
         completed.set()
     drained = all(writer.drain(max(deadline - time.monotonic(), 0)) for writer in list(_writers))
-    return completed.wait(max(deadline - time.monotonic(), 0)) and drained
+    if completed.wait(max(deadline - time.monotonic(), 0)):
+        return drained
+    # Taken already, or another flush() is changing the queue: it goes when that queue is next emptied.
+    with contextlib.suppress(ValueError, IndexError):
+        _awaiting.remove(completed)
+    return False
 
 
 def _complete_on_a_thread(completed: threading.Event) -> None:
@@ -374,7 +379,11 @@ def _complete_on_a_thread(completed: threading.Event) -> None:
     def complete() -> None:
         more = True
         while more:
-            events = [_awaiting.popleft() for _ in range(len(_awaiting))]
+            events: list[threading.Event] = []
+            # A flush() that times out takes its event back, so the queue can end early.
+            with contextlib.suppress(IndexError):
+                for _ in range(len(_awaiting)):
+                    events.append(_awaiting.popleft())
             try:
                 logger.complete()
             finally:
