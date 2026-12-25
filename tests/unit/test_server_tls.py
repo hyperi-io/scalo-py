@@ -20,14 +20,14 @@ import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 import pytest
-from common.pki import Pki
+from common.pki import Pki, encrypted_key
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
-from scalo.crypto import server_ssl_context, ssl_context
+from scalo.crypto import TlsException, server_ssl_context, ssl_context
 from scalo.crypto.server_tls import ReloadingServerContext
 from scalo.metrics import create_metrics
 
@@ -142,8 +142,8 @@ def _shake(client: ssl.SSLContext, server: ssl.SSLContext, session: ssl.SSLSessi
         thread.join(10)
 
 
-def _agreed(client: ssl.SSLContext, server: ssl.SSLContext) -> str | None:
-    """Shake hands in memory, as asyncio does, and return the ALPN protocol."""
+def _agreed(client: ssl.SSLContext, server: ssl.SSLContext) -> tuple[str | None, int]:
+    """Shake hands in memory, as asyncio does, and return the ALPN protocol and the serial number served."""
     to_client, to_server = ssl.MemoryBIO(), ssl.MemoryBIO()
     near = client.wrap_bio(to_client, to_server, server_hostname="localhost")
     far = server.wrap_bio(to_server, to_client, server_side=True)
@@ -152,20 +152,15 @@ def _agreed(client: ssl.SSLContext, server: ssl.SSLContext) -> str | None:
             end.do_handshake()
         except ssl.SSLWantReadError:
             pass
-    return near.selected_alpn_protocol()
+    der = near.getpeercert(binary_form=True)
+    assert der is not None
+    return near.selected_alpn_protocol(), x509.load_der_x509_certificate(der).serial_number
 
 
 def _reloads(metrics) -> dict[str, float]:
     lines = metrics.get_metrics_text().splitlines()
     counts = [line for line in lines if "tls_certificate_reloads_total{" in line]
     return {line.split('"')[1]: float(line.rsplit(" ", 1)[1]) for line in counts}
-
-
-def _encrypted(pem: bytes) -> bytes:
-    key = serialization.load_pem_private_key(pem, None)
-    return key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"pw")
-    )
 
 
 def test_a_renewed_pair_is_served_to_the_next_connection(mount, client, old, new, ca):
@@ -189,7 +184,7 @@ def test_a_renewed_pair_is_served_to_the_next_connection(mount, client, old, new
         lambda old, new: (new.cert, old.key),
         lambda _old, new: (new.cert[: len(new.cert) // 2], new.key),
         lambda _old, new: (new.cert, b""),
-        lambda _old, new: (new.cert, _encrypted(new.key)),
+        lambda _old, new: (new.cert, encrypted_key(new.key)),
         None,
     ],
     ids=["mismatched", "half-written", "empty-key", "encrypted-key", "missing"],
@@ -229,10 +224,13 @@ def test_a_fault_that_comes_back_is_logged_again(mount, client, old, new, ca, ca
 
 def test_a_removed_client_ca_stops_a_client_that_resumes_its_session(mount, client, old, tmp_path_factory):
     other = Pki(tmp_path_factory.mktemp("other"), "next client CA")
+    # Its own file, so nothing but the client CA changes.
+    client_ca = tmp_path_factory.mktemp("clients") / "ca.crt"
+    client_ca.write_bytes(Path(mount.ca).read_bytes())
     server = server_ssl_context(
         cert_file=mount.cert,
         key_file=mount.key,
-        ca_files=mount.ca,
+        ca_files=client_ca,
         client_auth="required",
         reload_interval_secs=EACH_TIME,
     )
@@ -240,7 +238,7 @@ def test_a_removed_client_ca_stops_a_client_that_resumes_its_session(mount, clie
     session = _shake(client, server).session
     assert _shake(client, server, session).resumed
 
-    mount.write(old.cert, old.key, Path(other.ca).read_bytes())
+    os.replace(other.ca, client_ca)
 
     with pytest.raises(OSError):
         _shake(client, server, session)
@@ -300,9 +298,9 @@ def test_alpn_protocols_survive_a_reload(mount, client, old, new, ca):
     client.set_alpn_protocols(["h2", "http/1.1"])
     for protocol, leaf in (("http/1.1", new), ("h2", old)):
         server.set_alpn_protocols(iter([protocol]))
-        assert _agreed(client, server) == protocol
+        assert _agreed(client, server)[0] == protocol
         mount.write(leaf.cert, leaf.key, ca)
-        assert _agreed(client, server) == protocol
+        assert _agreed(client, server) == (protocol, leaf.serial)
 
 
 def test_relative_paths_reload_after_a_change_of_directory(monkeypatch, tmp_path_factory, mount, client, old, new, ca):
@@ -314,18 +312,118 @@ def test_relative_paths_reload_after_a_change_of_directory(monkeypatch, tmp_path
     assert _shake(client, server).serial == new.serial
 
 
-def test_a_client_check_set_on_the_context_survives_a_reload(mount, client, old, new, ca):
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_client_check_set_on_the_context_survives_a_reload(mount, client, old, new, ca, when):
     """A renewal must not open a listener whose app asked for a client certificate itself."""
     server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
-    server.load_verify_locations(cafile=mount.ca)
+    if when == "before":
+        server.load_verify_locations(cafile=mount.ca)
+        server.verify_mode = ssl.CERT_REQUIRED
+    mount.write(new.cert, new.key, ca)
+    if when == "after":
+        assert _shake(client, server).serial == new.serial
+        server.load_verify_locations(cafile=mount.ca)
+        server.verify_mode = ssl.CERT_REQUIRED
+
+    with pytest.raises(OSError):
+        _shake(client, server)
+    client.load_cert_chain(*old.paths)
+    assert _shake(client, server).serial == new.serial
+
+
+def test_what_the_app_loads_or_sets_survives_a_reload(mount, client, pki, old, new, ca):
+    """A pair of its own, a CRL and a server name callback."""
+    server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
+    own, revoked = Leaf(pki, "own"), Leaf(pki, "revoked")
+    names: list[str] = []
+    # The last loaded is the one served.
+    for pair in (own, Leaf(pki, "other"), own):
+        server.load_cert_chain(*pair.paths)
+    crl = Path(mount.cert).with_name("clients.pem")
+    crl.write_bytes(ca + pki.crl(revoked.serial))
+    server.load_verify_locations(cafile=crl)
+    server.verify_flags |= ssl.VerifyFlags.VERIFY_CRL_CHECK_LEAF
     server.verify_mode = ssl.CERT_REQUIRED
+    server.sni_callback = lambda _connection, name, _context: names.append(name)
+    # post_handshake_auth is left out, because it moves the client check past the handshake.
+    pinned = ssl.TLSVersion.TLSv1_3
+    kept: dict[str, Any] = {"minimum_version": pinned, "maximum_version": pinned, "num_tickets": 1}
+    for name, value in kept.items():
+        setattr(server, name, value)
     mount.write(new.cert, new.key, ca)
 
+    client.load_cert_chain(*old.paths)
+    assert _shake(client, server).serial == own.serial
+    assert names == ["localhost"]
+    assert isinstance(server, ReloadingServerContext)
+    assert server._current is not server
+    assert {name: getattr(server._current, name) for name in kept} == kept
+    refused = ssl_context(cafile=mount.ca)
+    refused.load_cert_chain(*revoked.paths)
+    with pytest.raises(OSError):
+        _shake(refused, server)
+
+    # A new CRL is picked up although the server's own files stay as they are.
+    crl.write_bytes(ca + pki.crl(revoked.serial, old.serial))
     with pytest.raises(OSError):
         _shake(client, server)
 
 
-def test_a_listening_socket_wrapped_after_a_reload_reloads_again(mount, client, old, new, ca):
+def test_the_os_store_an_app_trusts_is_trusted_after_a_reload(mount, client, old, new, ca, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", mount.ca)
+    server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
+    server.set_default_verify_paths()
+    server.verify_mode = ssl.CERT_REQUIRED
+    mount.write(new.cert, new.key, ca)
+
+    client.load_cert_chain(*old.paths)
+    assert _shake(client, server).serial == new.serial
+
+
+def test_a_file_the_app_loaded_that_goes_missing_is_named_and_keeps_the_old_context(
+    mount, client, pki, new, ca, caplog
+):
+    server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
+    own = Leaf(pki, "deleted")
+    server.load_cert_chain(*own.paths)
+    os.unlink(own.paths[0])
+    mount.write(new.cert, new.key, ca)
+
+    assert _shake(client, server).serial == own.serial
+    (error,) = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert own.paths[0] in error
+
+
+def _standard_client(ca_file: str) -> ssl.SSLContext:
+    """Return the standard library's own client, so scalo isn't at both ends."""
+    context = ssl.create_default_context(cafile=ca_file)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+@pytest.mark.parametrize("excepted", [False, True], ids=["profile", "tls12-exception"])
+def test_a_reload_keeps_the_profile_and_its_exception(mount, old, new, ca, excepted):
+    exception = TlsException(name="old-agent", reason="it has no TLS 1.3", versions="tls12") if excepted else None
+    server = server_ssl_context(
+        cert_file=mount.cert, key_file=mount.key, exception=exception, reload_interval_secs=EACH_TIME
+    )
+    tls12, tls13, x25519 = (_standard_client(mount.ca) for _ in range(3))
+    tls12.maximum_version = ssl.TLSVersion.TLSv1_2
+    x25519.set_groups("X25519")
+
+    for leaf in (old, new):
+        mount.write(leaf.cert, leaf.key, ca)
+        assert _shake(tls13, server).serial == leaf.serial
+        with pytest.raises(OSError):
+            _shake(x25519, server)
+        if excepted:
+            assert _shake(tls12, server).serial == leaf.serial
+        else:
+            with pytest.raises(OSError):
+                _shake(tls12, server)
+
+
+def test_a_listening_socket_wrapped_after_a_reload_reloads_again(mount, client, pki, new, ca):
     """``http.server`` wraps its listening socket, which then wraps each connection it accepts."""
     server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
     mount.write(new.cert, new.key, ca)
@@ -334,7 +432,8 @@ def test_a_listening_socket_wrapped_after_a_reload_reloads_again(mount, client, 
     server.minimum_version = ssl.TLSVersion.TLSv1_3
     with server.wrap_socket(socket.create_server(("127.0.0.1", 0)), server_side=True) as listener:
         listener.settimeout(10)
-        mount.write(old.cert, old.key, ca)
+        latest = Leaf(pki, "latest")
+        mount.write(latest.cert, latest.key, ca)
         accepted: list[ssl.SSLSocket] = []
         thread = threading.Thread(target=lambda: accepted.append(listener.accept()[0]))
         thread.start()
@@ -342,7 +441,7 @@ def test_a_listening_socket_wrapped_after_a_reload_reloads_again(mount, client, 
             socket.create_connection(listener.getsockname(), 10) as sock,
             client.wrap_socket(sock, server_hostname="localhost") as tls,
         ):
-            assert _serial(tls) == old.serial
+            assert _serial(tls) == latest.serial
         thread.join(10)
         for connection in accepted:
             connection.close()

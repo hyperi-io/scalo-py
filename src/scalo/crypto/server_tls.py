@@ -9,6 +9,7 @@
 """A server ``ssl.SSLContext`` that serves a renewed certificate without a restart."""
 
 import logging
+import os
 import socket
 import ssl
 import threading
@@ -22,9 +23,21 @@ from scalo._file_stamps import read_stamps
 logger = logging.getLogger(__name__)
 
 
-def _reject_encrypted_key() -> str:
-    """Fail a reload whose key needs a passphrase, where OpenSSL would stop the server to prompt for one."""
+def reject_encrypted_key() -> str:
+    """Fail a load whose key needs a passphrase, where OpenSSL would stop the process to prompt for one."""
     raise ValueError("the private key is encrypted")
+
+
+_KEPT_SETTINGS = (
+    "maximum_version",
+    "minimum_version",
+    "num_tickets",
+    "options",
+    "post_handshake_auth",
+    "sni_callback",
+    "verify_flags",
+    "verify_mode",
+)
 
 
 class ReloadingServerContext(ssl.SSLContext):
@@ -47,11 +60,15 @@ class ReloadingServerContext(ssl.SSLContext):
         self._load, self._paths, self._interval = load, paths, interval
         self._lock = threading.Lock()
         self._alpn: list[str] | None = None
+        # What the app loads into this context itself: the method's name and arguments.
+        self._loaded: list[tuple[str, tuple[Any, ...]]] = []
         self._failure: str | None = None
         # Stamped before the load, so a file that changes during it is loaded again.
         self._stamps = read_stamps(paths)
-        load(self)
         self._current: ssl.SSLContext = self
+        load(self)
+        # Only what the app adds after this has to be added to a fresh context.
+        self._loaded.clear()
         self._due = time.monotonic() + interval
         self._counts: dict[str, Any] = {}
         if metrics is not None:
@@ -65,6 +82,43 @@ class ReloadingServerContext(ssl.SSLContext):
         self._alpn = list(alpn_protocols)
         for context in {self, self._current}:
             ssl.SSLContext.set_alpn_protocols(context, self._alpn)
+
+    def load_verify_locations(self, cafile: Any = None, capath: Any = None, cadata: Any = None) -> None:
+        """Trust these client CAs now and after every reload. A changed file is loaded again."""
+        cafile, capath = self._watched(cafile), self._watched(capath)
+        super().load_verify_locations(cafile, capath, cadata)
+        self._keep("load_verify_locations", cafile, capath, cadata)
+
+    def load_cert_chain(self, certfile: Any, keyfile: Any = None, password: Any = None) -> None:
+        """Serve this certificate as well, now and after every reload. A changed file is loaded again."""
+        certfile, keyfile = self._watched(certfile), self._watched(keyfile)
+        super().load_cert_chain(certfile, keyfile, password)
+        self._keep("load_cert_chain", certfile, keyfile, password or reject_encrypted_key)
+
+    def set_default_verify_paths(self) -> None:
+        """Trust the OS store for client certificates now and after every reload."""
+        super().set_default_verify_paths()
+        self._keep("set_default_verify_paths")
+
+    def _watched(self, file: Any) -> Any:
+        """Return ``file`` as an absolute path, looked at from now on, or None when there is none."""
+        if file is None:
+            return None
+        path = Path(os.path.abspath(os.fsdecode(file)))
+        if path not in self._stamps:
+            # Stamped before the load, so a change during it is loaded again.
+            self._stamps |= read_stamps([path])
+            self._paths = [*self._paths, path]
+        return path
+
+    def _keep(self, method: str, *args: Any) -> None:
+        """Load the same into the context in service, and note it for each fresh one."""
+        if (method, args) in self._loaded:
+            self._loaded.remove((method, args))
+        # Of two certificates with one key type the last loaded is served.
+        self._loaded.append((method, args))
+        if self._current is not self:
+            getattr(self._current, method)(*args)
 
     def wrap_bio(self, *args: Any, **kwargs: Any) -> ssl.SSLObject:
         """Wrap a connection's buffers with the newest context, as asyncio does for each connection."""
@@ -89,7 +143,17 @@ class ReloadingServerContext(ssl.SSLContext):
             finally:
                 self._due = time.monotonic() + self._interval
                 self._lock.release()
-        return self._current
+        current = self._current
+        if current is not self:
+            self._copy_settings(current)
+        return current
+
+    def _copy_settings(self, context: ssl.SSLContext) -> None:
+        """Give ``context`` each setting an app has changed on this one."""
+        for name in _KEPT_SETTINGS:
+            wanted = getattr(self, name)
+            if getattr(context, name) != wanted:
+                setattr(context, name, wanted)
 
     def _reload(self) -> None:
         """Swap in a fresh context when the files changed, or log once why the old one stays."""
@@ -100,7 +164,9 @@ class ReloadingServerContext(ssl.SSLContext):
         names = ", ".join(str(path) for path in self._paths)
         fresh = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         try:
-            self._load(fresh, password=_reject_encrypted_key)
+            self._load(fresh, password=reject_encrypted_key)
+            for method, args in self._loaded:
+                getattr(fresh, method)(*args)
         except (OSError, ValueError) as e:
             reason = str(e)
             if reason != self._failure:
@@ -110,10 +176,7 @@ class ReloadingServerContext(ssl.SSLContext):
             return
         if self._alpn is not None:
             fresh.set_alpn_protocols(self._alpn)
-        # An app may have asked for a client certificate or a CRL check on the context it was given.
-        fresh.options = self.options
-        fresh.verify_flags = self.verify_flags
-        fresh.verify_mode = self.verify_mode
+        self._copy_settings(fresh)
         self._current, self._stamps, self._failure = fresh, stamps, None
         logger.info("TLS certificate reloaded: %s", names)
         self._count("success")
