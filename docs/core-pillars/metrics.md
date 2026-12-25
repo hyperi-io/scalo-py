@@ -80,7 +80,7 @@ per the OTel spec.
 
 Disable the scrape endpoint separately with `prometheus_scrape: false`.
 
-An `https://` endpoint runs on scalo's TLS profiles, from `metrics.otel.tls`. The keys, the OTel certificate variables and what gRPC can't do are in [tracing.md](tracing.md#over-tls).
+An `https://` endpoint on `protocol: http` runs on scalo's TLS profiles, from `metrics.otel.tls`. Over gRPC, the default protocol, it runs on grpcio's TLS. The keys and the OTel certificate variables are in [tracing.md](tracing.md#over-tls).
 
 Laptops and CI runners have no collector, and neither does a service during a collector outage. `scalo.otel_backoff` wraps both exporters in a backoff gate. The first failure logs one warning and starts a wait that doubles up to 15 minutes. A 20% jitter spreads retries, so a fleet that lost its collector together does not come back in lockstep. One success resets it and logs what the outage cost. Suppressed exports report success to the SDK -- OTLP metrics are cumulative, so the next export that lands has the full value.
 
@@ -257,7 +257,7 @@ In OTLP-only mode (`prometheus_scrape: false`, no Prometheus reader),
 the endpoint returns an informational message -- scraping is
 unnecessary because metrics push to the collector.
 
-`HttpServerMetricsMiddleware` records one histogram, `http_server_request_duration_seconds` (`http.server.request.duration` over OTLP), labelled `method`, `endpoint` (the route template) and `status_code`. It skips `/healthz`, `/livez`, `/metrics` and `/readyz`. A `text/event-stream` response is timed to its headers, not to the end of the stream. A request that ends with no response because the client disconnected is recorded as 499. If the framework answers the abort itself, its status is recorded: a FastAPI endpoint waiting for a pydantic body gives 400.
+`HttpServerMetricsMiddleware` records one histogram, `http_server_request_duration_seconds` (`http.server.request.duration` over OTLP), labelled `method`, `endpoint` (the route template) and `status_code`. The OTel backend names those `http.method`, `http.route` and `http.response.status_code`. It skips `/healthz`, `/livez`, `/metrics` and `/readyz`. A `text/event-stream` response is timed up to its headers. A client that disconnects before the response starts is recorded as 499, even when the framework then answers it, as FastAPI does with a 400 for a cut-off upload.
 
 The route label is the full template from the app root, with every router prefix and mount path above the route: `/api/v1/accounts/{username}`, never `/api/v1/accounts/alice`. A mount keeps its template, so `/orgs/{org}` is one label for every org. A request that leaves no route on the scope is labelled `__unmatched__`. Under a FastAPI app that includes a 404 or 307 inside a mount, `/docs`, `/openapi.json` and `add_route` routes, because FastAPI's router records its API routes and no others.
 

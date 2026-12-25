@@ -99,7 +99,7 @@ Config, logger and health need no extra. Metrics and tracing need the `metrics` 
 
 - [runtime/runtime-context.md](runtime/runtime-context.md) -- K8s/Docker/BareMetal detection, container-aware paths
 - [transport/kafka.md](transport/kafka.md) -- producer, consumer, admin, async wrappers, schema sampling, lag health
-- [transport/kafka-security.md](transport/kafka-security.md) -- the `tls` section, the TLS floor, internal consumer group ids and broker ACLs
+- [transport/kafka-security.md](transport/kafka-security.md) -- the `tls` section, the TLS floor and the broker grants clients need
 
 ## Where to read the rest
 

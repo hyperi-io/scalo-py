@@ -31,7 +31,7 @@ must not start an exporter thread.
 ```yaml
 otel_tracing:
   enabled: true
-  endpoint: http://localhost:4317      # OTEL_EXPORTER_OTLP_ENDPOINT
+  endpoint: http://localhost:4317       # OTEL_EXPORTER_OTLP_ENDPOINT
   protocol: grpc                        # grpc | http, OTEL_EXPORTER_OTLP_PROTOCOL
   service_name: ""                      # OTEL_SERVICE_NAME
   sample_ratio: 0.05                    # OTEL_TRACES_SAMPLER_ARG
@@ -39,8 +39,8 @@ otel_tracing:
   batch_max_queue_size: 2048
   batch_max_export_batch_size: 512
   export_timeout_ms: 10000
-  tls:                                  # for an https:// endpoint, below
-    ca_paths: /etc/tls/ca.pem
+  # tls:                                # for an https:// endpoint, below
+  #   ca_paths: /etc/tls/ca.pem
 ```
 
 `setup()` reads `otel_tracing` from the module-level `settings`. A `ServiceApp` adopts its loaded config as that object, so its `--config` file and `env_prefix` reach it, and the bare OTel env vars always do. Env vars outrank config, per the OTel spec. The per-signal
@@ -55,6 +55,14 @@ report every service in the fleet as "scalo". The name `setup()` is given wins o
 On the `http` protocol the signal path (`/v1/traces`) is appended to a
 generic or configured endpoint for you, for the same reason as metrics.
 
+The sampler is parent-based over a ratio well under 1.0. A request sampled upstream is always kept, so distributed traces stay whole, and the ratio governs the traces that START here and no others. A busy service creates spans at request rate and exporting all of them costs more than the traces are worth.
+
+Turn it up for one service without a config change:
+
+```bash
+OTEL_TRACES_SAMPLER_ARG=1.0
+```
+
 ## Over TLS
 
 An `https://` endpoint on `protocol: http` runs on scalo's [TLS profiles](../api/crypto.md), `cnsa2` unless `tls` names another. `metrics.otel.tls` takes the same keys for metric push:
@@ -62,12 +70,14 @@ An `https://` endpoint on `protocol: http` runs on scalo's [TLS profiles](../api
 | Key | Takes | Default |
 | --- | --- | --- |
 | `profile` | `cnsa2`, `cnsa2-strict` or `public-web` | `cnsa2` |
-| `trust` | `native` (the OS store and `ca_paths`) or `bundle` (`ca_paths` alone) | `native` |
-| `ca_paths` | CA PEM files, one path or a list | none |
-| `client_cert_path`, `client_key_path` | the client certificate and key, for mutual TLS | none |
-| `exception` | a [TLS exception](../api/crypto.md#exceptions), held to the endpoint's host and port | none |
+| `trust` | `native`, `bundle`, or `platform` on Windows | `native` |
+| `ca_paths` | CA PEM files, one path or a list | - |
+| `client_cert_path`, `client_key_path` | the client certificate and key, for mutual TLS | - |
+| `exception` | a [TLS exception](../api/crypto.md#exceptions) | - |
 
-The OTel certificate variables win over the section, the per-signal form first. `OTEL_EXPORTER_OTLP_CERTIFICATE` is a CA file trusted in place of the OS store. `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` are the client certificate and key. `REQUESTS_CA_BUNDLE` isn't read.
+`native` trusts the OS store and `ca_paths`, `bundle` only `ca_paths`. An exception is held to the endpoint's host and port.
+
+The OTel certificate variables win over the section, the per-signal form first. The section is checked before them, so `trust: bundle` still needs `ca_paths`. `OTEL_EXPORTER_OTLP_CERTIFICATE` names the only CA file trusted, in place of the OS store and `ca_paths`. `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE` and `OTEL_EXPORTER_OTLP_CLIENT_KEY` are the client certificate and key. `REQUESTS_CA_BUNDLE` isn't read.
 
 An http exporter reads a renewed CA or client certificate at its next export. Files that don't load leave the ones in use, with a warning. A gRPC exporter needs a restart.
 
@@ -81,17 +91,9 @@ otel_tracing:
     exception: public-rest
 ```
 
-On `protocol: grpc` an `https://` endpoint runs on grpcio's own TLS. It takes `trust`, `ca_paths` and the client certificate. It can't be held to a profile and never agrees an ML-KEM-1024 group, so scalo logs a warning, and a `profile` other than `cnsa2` or an `exception` turns the export off. It reaches a `cnsa2` collector on P-384.
+On `protocol: grpc` an `https://` endpoint runs on grpcio's own TLS. It takes `trust`, `ca_paths` and the client certificate. It can't be held to a profile, so scalo logs a warning. A `profile` other than `cnsa2`, or an `exception`, turns the export off.
 
-A section with an unknown key, a file that can't be read, or a `tls` section beside an `http://` endpoint turns the export off with a warning naming it. The service still starts. `config-check` fails on such a section, and doesn't look for the files.
-
-The sampler is parent-based over a ratio well under 1.0. A request sampled upstream is always kept, so distributed traces stay whole, and the ratio governs the traces that START here and no others. A busy service creates spans at request rate and exporting all of them costs more than the traces are worth.
-
-Turn it up for one service without a config change:
-
-```bash
-OTEL_TRACES_SAMPLER_ARG=1.0
-```
+A section with an unknown key, a file that can't be read, or a `tls` section beside an `http://` endpoint turns the export off with a warning naming it. The service still starts. `config-check` fails on an unknown key or a `tls` section beside `http://`. It reads no file, so it passes one that can't be read.
 
 ## Bounded, so a missing collector costs telemetry and nothing else
 

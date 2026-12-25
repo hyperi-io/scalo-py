@@ -1,6 +1,6 @@
 # TLS profiles
 
-Every TLS client and listener scalo builds runs on a profile, `cnsa2` unless the config names `cnsa2-strict`, or `public-web` on a client. A peer that can't do `cnsa2` gets a TLS exception on that one connection, with a reason that is logged. The profiles are scalo-rs's, by name and by content. The HTTP client, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport, Kafka, the OTLP http exporters and the version check all mint their context here.
+Every TLS client and listener scalo builds runs on a profile, `cnsa2` unless the config names `cnsa2-strict`, or `public-web` on a client. The exception is an OTLP exporter over gRPC, which runs on grpcio's TLS. A peer that can't do `cnsa2` gets a TLS exception on that one connection, with a reason that is logged. The profiles are scalo-rs's, by name and by content. The HTTP client, the OpenBao and Kubernetes secrets providers, the OpenAPI CLI transport, Kafka, the OTLP http exporters and the version check all mint their context here.
 
 ```python
 from scalo.crypto import CryptoProfile, TlsException, ssl_context
@@ -117,23 +117,23 @@ uvicorn.run(app, ssl_certfile="/etc/tls/server.crt", ssl_context_factory=lambda 
 
 `client_auth` is `none` by default. `optional` checks a client certificate when one is presented, `required` refuses a client without one, and both raise `ValueError` with no `ca_files`. A `cnsa2` end and a `cnsa2-strict` end agree ML-KEM-1024 in either direction.
 
+`tls_parts(profile)` returns the settings as paths and strings (`min_version`, `curves`, `cipher_string`, `ca_paths`) for a consumer that sets them itself. The emitters `emit_envoy_client_traffic_policy`, `emit_terraform_tfvars` and `emit_aws_lb_ssl_policy` write them as infra config.
+
 ### Certificate reload
 
-A renewed certificate, key or client CA is served without a restart, a Kubernetes Secret volume's included. The context looks at the files as a connection arrives, at most once every `reload_interval_secs` (30 by default, 0 loads them once). New connections get the new files and open ones carry on.
+A renewed certificate, key or client CA is served without a restart, including one in a Kubernetes Secret volume. The context `server_ssl_context` returns looks at the files as a connection arrives, at most once every `reload_interval_secs` (30 by default, 0 loads them once). New connections get the new files and open ones carry on.
 
-Files that don't load, such as a key that doesn't match or needs a passphrase, leave the old ones in service and are tried again. The error is logged once, and again when it changes.
+Files that don't load, such as a key that doesn't match or needs a passphrase, leave the old ones in service and are tried again. The error is logged once and again when it changes.
 
-Pass a `MetricsManager` as `metrics=` to count reloads in `tls_certificate_reloads_total`, labelled `result`: `success` or `failure`. Alert on `failure`, which climbs well before the old certificate expires.
+Pass a `MetricsManager` as `metrics=` to count reloads in `tls_certificate_reloads_total`, labelled `result`: `success` or `failure`. Alert on `failure`, because the old certificate stays in service until it expires.
 
 These survive a reload:
 
-- The client CAs, CRLs and certificates you load, the OS store included. Their files are watched like the server's, so a new CRL is picked up.
+- The client CAs, CRLs and certificates you load, the OS store included. A file you name is watched like the server's. The OS store isn't.
 - ALPN protocols, `options`, `verify_mode`, `verify_flags`, the version limits, `num_tickets`, `post_handshake_auth` and `sni_callback`.
 
 Anything else you set goes back to scalo's value, a cipher, group or signature list included. Keep the files you load in place: a reload that can't read one keeps the old context and counts a `failure`.
 
 A scalo-rs `ServerTls` polls on a timer, so it reloads with no traffic. scalo-py reloads and counts only when a client connects.
-
-`tls_parts(profile)` returns the settings as paths and strings (`min_version`, `curves`, `cipher_string`, `ca_paths`) for a consumer that sets them itself. The emitters `emit_envoy_client_traffic_policy`, `emit_terraform_tfvars` and `emit_aws_lb_ssl_policy` write them as infra config.
 
 Up: [README.md](../README.md).

@@ -52,6 +52,8 @@ Layer 3 cannot detect an opaque provider user id such as Okta's `00u1sentinel2ab
 
 ## Authorization headers
 
+Every value in a `headers` or `response_headers` mapping or pair list is masked, `content-type` included. Log one you need as a field of its own.
+
 Layer 2 masks the scheme and credentials after a key holding `authorization`, such as `Proxy-Authorization` or `HTTP_AUTHORIZATION`, so `Authorization: SSWS abc` becomes `Authorization: [CREDENTIAL_FIELD_REDACTED]`. The credentials are comma-separated items, so a `Digest username="u", response="r"` list goes whole. An item runs to white space, `,`, `}` or `"`, takes a quoted string after `=` whole, and never crosses a line, so `Authorization: Basic abc status=401` keeps `status=401`.
 
 After `=` an item ends at `&` as well, which separates form fields there, so `Authorization: SharedAccessSignature sr=x&sig=y` masks whole, but `authorization=Basic abc&page=2` keeps `&page=2`. Prose with no `:` or `=` after the word is left alone, and a non-credential key such as `authorization_url=https://idp/authorize next=1` stays in clear. After `authorization=`, `authorization=https://idp/authorize next=1` loses `next=1` as well.

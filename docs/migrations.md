@@ -6,11 +6,15 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 ## 2.32.56 -- `config-check` fails on a value scalo can't read (BEHAVIOUR CHANGE)
 
-`config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` still starts on the same values as before, and logs a warning for each one. The exception is an unreadable `metrics.otel.export_interval_millis` or `export_timeout_millis`, which now uses its default and used 0 before.
+`config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` logs a warning for each one it reads and starts on the values it did before, with these exceptions:
 
-It also fails on an `otel_tracing.tls` or `metrics.otel.tls` section the exporter would reject.
+- An unreadable `metrics.otel.export_interval_millis` or `export_timeout_millis` uses its default. It used 0. The same key in `_secs` form turned all metrics off.
+- A tracing number out of range uses its default: a `sample_ratio` outside 0 to 1, or a queue or batch size below 1. A batch larger than its queue uses 512 or the queue size, whichever is smaller. Each turned span export off.
+- A `LOG_THROTTLE_BURST` below 1 uses 50, and a `LOG_THROTTLE_RATE` of 0 or less uses 1. The other keeps its value, where one bad value reset both. A burst between 0 and 1 dropped every line.
 
-A warning from loading the config, such as a variable that isn't UTF-8, is logged through the scalo logger. It went to stderr as plain text, so a JSON log had a line that wasn't JSON.
+It also fails on an `otel_tracing.tls` or `metrics.otel.tls` section the exporter would reject, and on a metrics or health address with a port over 65535.
+
+A warning from loading the config, such as a variable that isn't UTF-8, is logged through the scalo logger, unless the app had put a handler on the root logger. It went to stderr as plain text, so a JSON log had a line that wasn't JSON.
 
 **Consumer adjustment** -- a CI step that runs `config-check` can fail on a value that was ignored before. Correct the setting it names.
 
@@ -18,21 +22,21 @@ A warning from loading the config, such as a variable that isn't UTF-8, is logge
 
 A server context reads its certificate, key and client CA files again when they change, at most once every 30 seconds. It read them once, so a server that outlived its certificate served an expired one. See [api/crypto.md](api/crypto.md#certificate-reload).
 
-**Consumer adjustment** -- pass `metrics=` to count reloads. Pass `reload_interval_secs=0` if you delete the files after startup, or load anything more into the returned context, such as a CRL. ALPN protocols, `options`, `verify_mode` and `verify_flags` you set on it are kept.
+**Consumer adjustment** -- pass `metrics=` to count reloads. Pass `reload_interval_secs=0` if you delete the files after startup, or set anything on the returned context that [api/crypto.md](api/crypto.md#certificate-reload) doesn't list as kept.
 
-## 2.32.56 -- OTLP export over https runs on scalo's TLS profile (BEHAVIOUR CHANGE)
+## 2.32.56 -- OTLP over `protocol: http` runs https on scalo's TLS profile (BEHAVIOUR CHANGE)
 
 Span and metric export to an `https://` endpoint over `protocol: http` runs on `cnsa2`. It ran on the OTel SDK's TLS, which took any public certificate. `otel_tracing.tls` and `metrics.otel.tls` set the CA, the client certificate and an exception. See [core-pillars/tracing.md](core-pillars/tracing.md#over-tls).
 
 Export over gRPC keeps grpcio's TLS and logs a warning for an `https://` endpoint. A CA or client certificate file named by an `OTEL_EXPORTER_OTLP_*` variable that can't be read turns the export off. A plaintext endpoint, the default included, is unchanged.
 
-**Consumer adjustment** -- for a collector on a public CA, set `exception: public-rest` in both `tls` sections. Name a private CA in `ca_paths` or `OTEL_EXPORTER_OTLP_CERTIFICATE`, not `REQUESTS_CA_BUNDLE`.
+**Consumer adjustment** -- for a collector on a public CA over `protocol: http`, set `exception: public-rest` in both `tls` sections. Export over gRPC takes no exception and needs no change. Name a private CA in `ca_paths` or `OTEL_EXPORTER_OTLP_CERTIFICATE`, not `REQUESTS_CA_BUNDLE`. One that signs with RSA or P-256 needs the exception as well.
 
 ## 2.32.56 -- A text log indents its tracebacks (BEHAVIOUR CHANGE)
 
-Each line of a traceback in a text log starts with 4 spaces, on the console and in a log file. A line break in an exception message started a line that could pass for a log record. JSON lines are unchanged.
+Each non-blank line of a traceback in a text log starts with 4 spaces, on the console and in a log file. A line break in an exception message started a line that could pass for a log record. JSON lines are unchanged.
 
-A control character in a traceback, and a bidirectional override or isolate anywhere in a text line, is written as its `\uXXXX` escape. The same goes for text a generated CLI prints.
+A control character in a traceback, tab and line feed apart, is written as an escape. So is a bidirectional override or isolate anywhere in a text line. The same goes for text a generated CLI prints.
 
 **Consumer adjustment** -- change a parser that looks for `Traceback` at the start of a line.
 
@@ -40,9 +44,13 @@ A control character in a traceback, and a bidirectional override or isolate anyw
 
 `container-manifest.json` writes a label such as `Kafé loader` as it is, as scalo-rs does. It was written with a `\u00e9` escape.
 
-An OpenAPI spec that isn't UTF-8 raises `SpecError`. A log level name with a letter outside ASCII is rejected.
-
 **Consumer adjustment** -- regenerate the artefacts if a label has text outside ASCII.
+
+## 2.32.56 -- An OpenAPI spec that isn't UTF-8 is rejected (BEHAVIOUR CHANGE)
+
+The spec CLI raises `SpecError` for one. A log level name with a letter outside ASCII is rejected as well.
+
+**Consumer adjustment** -- save the spec as UTF-8.
 
 ## 2.32.56 -- A service without the metrics extra logs one warning (BEHAVIOUR CHANGE)
 
@@ -52,13 +60,13 @@ Startup logs `Metrics are off: prometheus_client is not installed` once. It logg
 
 ## 2.32.56 -- HTTP metrics time an event stream to its headers, and count a client abort as 499 (BEHAVIOUR CHANGE)
 
-`HttpServerMetricsMiddleware` recorded a `text/event-stream` response for as long as the client listened, which skewed the latency percentiles. A request left with no response by a client that disconnected was recorded as a 500.
+`HttpServerMetricsMiddleware` recorded a `text/event-stream` response for as long as the client listened, which skewed the latency percentiles. A request whose client disconnected before the response was recorded as a 500, or as the 400 FastAPI answers a cut-off upload with.
 
 **Consumer adjustment** -- check an alert that counts every 4xx, or one that watched stream length through this histogram.
 
 ## 2.32.56 -- `ReconnectingResilience` logs an outage once (BEHAVIOUR CHANGE)
 
-An outage logs one warning when it starts, one error when a budget first runs out and one info line when it ends. Every call that gave up wrote a warning and an error before. Repeats are at debug, and a new cause is an error again. The error line has the last error in `error`. The `<name> connection healthy` line is gone, and `<name> recovered` is written for every outage that ends.
+An outage logs one warning when it starts (or one info line when `on_connect_failure` returns True), one error when a budget first runs out and one info line when it ends. Every call that gave up wrote a warning and an error before. Repeats are at debug, and a new cause is an error again. The error line has the last error in `error`. The `<name> connection healthy` line is gone, and `<name> recovered` is written for every outage that ends.
 
 **Consumer adjustment** -- an alert that counts these lines sees one an outage. Alert on `healthy` for an outage that goes on.
 
@@ -66,17 +74,27 @@ An outage logs one warning when it starts, one error when a budget first runs ou
 
 `describe_topic`, `get_watermark_offsets`, `get_topic_message_count` and `get_offsets_for_times` built a consumer in the group `<group.id>-admin` and closed it. On a TLS or SASL broker that could log `FAIL [thrd:GroupCoordinator]` on a healthy connection. They ask through the admin client. `KafkaAdmin`'s offset resets read the offsets the same way.
 
-`get_offsets_for_times` raises `KafkaException` for a partition the topic doesn't have. It returned the timestamp you passed as that partition's offset. A timeout in any of these reads `list_offsets` in `KafkaTimeoutError.operation`.
+`get_offsets_for_times` raises `KafkaException` for a partition the topic doesn't have. It returned the timestamp you passed as that partition's offset. A timeout in any of these raises `KafkaTimeoutError` with `list_topics` or `list_offsets` as its `operation`.
+
+An offset reset the broker takes for only some partitions raises `KafkaAdminError` naming the rest. It returned as if every partition had moved. A Kafka error while a reset reads offsets is a `KafkaAdminError` too, a timeout apart, and `get_consumer_lag` is never below 0.
 
 `Message.value_as_json` reads a value that starts with a UTF-8 byte-order mark. It returned `None`.
 
 **Consumer adjustment** -- drop a broker grant for the `-admin` group, and any alert or log filter that hides these lines.
 
-## 2.32.56 -- A generated CLI command never starts with a hyphen (BEHAVIOUR CHANGE)
+## 2.32.56 -- A generated CLI command loses a leading hyphen (BEHAVIOUR CHANGE)
 
-A path segment that is a plural acronym, such as `CIDRs`, gives the command `cidrs`. It gave `-cidrs`, which ran only after `--`.
+A path segment that is a plural acronym, such as `CIDRs`, gives the command `cidrs`. It gave `-cidrs`, which ran only after `--`. `_cancel` gives `cancel`, unless the spec has a `cancel` in the same group, which keeps the name. A segment that is only a hyphen, as in `/-/healthy`, stays `-`.
+
+An alias no longer takes a name another command in its group has.
 
 **Consumer adjustment** -- drop the hyphen from a script that calls one.
+
+## 2.32.56 -- The test services run a newer ClickHouse (BEHAVIOUR CHANGE)
+
+`scalo.deployment.test_support` starts ClickHouse 26.8.66.20 and Kafka 4.3.2 by default. They were 26.3.77.6 and 4.3.1.
+
+**Consumer adjustment** -- none, unless a test depends on the older server.
 
 ## 2.32.55 -- The default base image is pinned by digest (BEHAVIOUR CHANGE)
 
@@ -1072,7 +1090,7 @@ scalo-rs's rows for `KafkaSource` consumer groups, the DLQ paths and topic, and 
 
 ## 2.30.2 -- Internal Kafka group ids derive from the client's config (BEHAVIOUR CHANGE)
 
-The consumer that `KafkaClient`, `AsyncKafkaClient` and `ReadOnlyKafkaClient` build for watermark and offset-for-time queries used fixed scalo group ids: `scalo-offset-lookup-<n>`, `scalo-watermark-<n>`, `scalo-async-<n>`, `scalo-async-wm-<n>` and `scalo-readonly-<n>`, where `<n>` was the Python object id of the client. A broker granting groups by prefix refused all five, logging `GroupAuthorizationFailed`. They are one id, `<group.id>-admin`, falling back to `<client.id>-admin` and then `scalo-admin`. See [Consumer groups and broker ACLs](transport/kafka-security.md#consumer-groups-and-broker-acls).
+The consumer that `KafkaClient`, `AsyncKafkaClient` and `ReadOnlyKafkaClient` build for watermark and offset-for-time queries used fixed scalo group ids: `scalo-offset-lookup-<n>`, `scalo-watermark-<n>`, `scalo-async-<n>`, `scalo-async-wm-<n>` and `scalo-readonly-<n>`, where `<n>` was the Python object id of the client. A broker granting groups by prefix rejected all five, logging `GroupAuthorizationFailed`. They are one id, `<group.id>-admin`, falling back to `<client.id>-admin` and then `scalo-admin`. From 2.32.56 these reads use no group. See [Consumer groups and broker ACLs](transport/kafka-security.md#consumer-groups-and-broker-acls).
 
 None of those consumers ever joined its group or committed an offset, and `<n>` changed with every process, so no offsets are stranded under the old names.
 
