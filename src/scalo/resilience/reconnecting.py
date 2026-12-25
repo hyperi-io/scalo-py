@@ -161,6 +161,7 @@ class ReconnectingResilience:
         self._rebuilder: int | None = None  # the thread running reconnect
         self._logged: set[object] = set()  # what this outage has logged above debug
         self._logged_since = 0
+        self._logged_apart: set[object] = set()  # errors of calls that gave up while others succeed
 
     @property
     def state(self) -> OutageState:
@@ -402,11 +403,14 @@ class ReconnectingResilience:
     def _log_once(self, level: str, key: object, message: str, call: tuple[int, int], **fields: Any) -> None:
         """Log ``message`` at ``level`` the first time this outage has ``key``, and at debug after that.
 
-        A ``call`` a peer has succeeded since tells of an outage that may be over, so it logs at debug too.
+        A ``call`` a peer has succeeded since tells of an outage that may be over, so it opens none. Its
+        error is still logged, once until the next success, and all else it says is at debug.
         """
         with self._lock:
-            quiet = call[1] < self._healthy_at or key in self._logged
-            if not quiet:
+            if call[1] < self._healthy_at:
+                quiet = level != "ERROR" or key in self._logged_apart
+                self._logged_apart.add(key)
+            elif not (quiet := key in self._logged):
                 if not self._logged:
                     self._logged_since = next(self._sequence)
                 self._logged.add(key)
@@ -415,6 +419,7 @@ class ReconnectingResilience:
     def _mark_healthy(self, call: tuple[int, int], *, attempts: int, was_waking: bool) -> None:
         with self._lock:
             self._healthy_at = next(self._sequence)
+            self._logged_apart.clear()
             # Only a call that started during the outage shows it has ended.
             if self._outage is not None and call[1] > self._outage.since:
                 self._outage = None
