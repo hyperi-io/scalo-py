@@ -818,11 +818,10 @@ def _check_scalo_settings(service_app: ServiceApp, args: CommonArgs, config: Any
     if backend not in (None, "prometheus", "opentelemetry"):
         warn_ignored("metrics.backend", backend, "prometheus or opentelemetry", "prometheus")
     if backend in (None, "opentelemetry"):
-        try:
-            from scalo.metrics.opentelemetry_backend import otel_section, resolve_otel_config
-        except ImportError:
-            pass  # Without the metrics extra, run reads none of these.
-        else:
+        from scalo.metrics.opentelemetry_backend import OTEL_AVAILABLE, otel_section, resolve_otel_config
+
+        # Without the metrics extra, run reads none of these.
+        if OTEL_AVAILABLE:
             push = resolve_otel_config(otel_section(metrics_section))
             if push.push_active:
                 check_section(push.endpoint, push.protocol, push.tls, "METRICS", "metrics.otel")
@@ -840,7 +839,6 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
         # Same order as `run`, and for a second reason: this subcommand PRINTS
         # the resolved log level, so building the logger first would report the
         # hard-coded default rather than what the cascade yields.
-        forget_ignored()
         with hold_log():
             config = args.load_config(service_app.env_prefix, service_app.managed_source)
             args.init_logger(config=config, otel_tracing=False)
@@ -867,6 +865,9 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
     except Exception as exc:
         print_error(_scrubbed(f"configuration invalid: {exc}"))
         raise Exit(1) from exc
+    finally:
+        # Not before the check, which would lose what was noted while scalo was imported.
+        forget_ignored()
 
 
 def _with_memory_profile(contract: Any, profile_path: str | None) -> Any:

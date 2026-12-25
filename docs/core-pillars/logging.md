@@ -94,7 +94,7 @@ LOG_FORMAT=json              # json, text, auto (console, pretty, human mean tex
 LOG_COLOR=false              # true/false; NO_COLOR=1 also turns colour off
 LOG_ENQUEUE=0                # Console lines written in the caller (default: queued, buffered)
 LOG_THROTTLE_ENABLED=1       # 1 or true (any case) turns the throttle on, default off
-LOG_THROTTLE_BURST=50        # Lines a signature logs at once (default 50)
+LOG_THROTTLE_BURST=50        # Lines a signature logs at once (default 50, at least 1)
 LOG_THROTTLE_RATE=1.0        # Tokens a signature gets back a second (default 1.0)
 ```
 

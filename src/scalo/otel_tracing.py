@@ -173,34 +173,43 @@ def config_from_cascade(settings: Any | None = None) -> OtelTracingConfig:
     # so export would come up pointed at a hostname that does not exist.
     endpoint = section.get("endpoint")
     service_name = section.get("service_name")
+    queue = number_or_default(
+        "otel_tracing.batch_max_queue_size",
+        section.get("batch_max_queue_size"),
+        defaults.batch_max_queue_size,
+        int,
+        low=1,
+    )
     return OtelTracingConfig(
         enabled=_as_bool(section.get("enabled"), defaults.enabled, "otel_tracing.enabled"),
         endpoint=str(endpoint) if endpoint is not None else DEFAULT_ENDPOINTS[protocol],
         protocol=protocol,
         service_name=str(service_name) if service_name is not None else defaults.service_name,
         sample_ratio=number_or_default(
-            "otel_tracing.sample_ratio", section.get("sample_ratio"), defaults.sample_ratio, float
+            "otel_tracing.sample_ratio", section.get("sample_ratio"), defaults.sample_ratio, float, low=0, high=1
         ),
         batch_scheduled_delay_millis=number_or_default(
             "otel_tracing.batch_scheduled_delay_ms",
             renamed_key(section, "batch_scheduled_delay_ms", "batch_scheduled_delay_millis", "otel_tracing"),
             defaults.batch_scheduled_delay_millis,
             int,
+            low=0,
         ),
-        batch_max_queue_size=number_or_default(
-            "otel_tracing.batch_max_queue_size", section.get("batch_max_queue_size"), defaults.batch_max_queue_size, int
-        ),
+        batch_max_queue_size=queue,
         batch_max_export_batch_size=number_or_default(
             "otel_tracing.batch_max_export_batch_size",
             section.get("batch_max_export_batch_size"),
-            defaults.batch_max_export_batch_size,
+            min(defaults.batch_max_export_batch_size, queue),
             int,
+            low=1,
+            high=queue,
         ),
         export_timeout_millis=number_or_default(
             "otel_tracing.export_timeout_ms",
             renamed_key(section, "export_timeout_ms", "export_timeout_millis", "otel_tracing"),
             defaults.export_timeout_millis,
             int,
+            low=1,
         ),
         tls=section.get("tls"),
     )
@@ -227,7 +236,12 @@ def resolve(config: OtelTracingConfig) -> OtelTracingConfig:
     # The spec's sampler knob, so an operator can turn sampling up on one
     # service without a config change.
     sample_ratio = number_or_default(
-        "OTEL_TRACES_SAMPLER_ARG", os.environ.get("OTEL_TRACES_SAMPLER_ARG"), config.sample_ratio, float
+        "OTEL_TRACES_SAMPLER_ARG",
+        os.environ.get("OTEL_TRACES_SAMPLER_ARG") or None,
+        config.sample_ratio,
+        float,
+        low=0,
+        high=1,
     )
 
     return OtelTracingConfig(
@@ -333,6 +347,9 @@ def _build_provider(resolved: OtelTracingConfig) -> Any:
 
     from .otel_backoff import GatedSpanExporter
 
+    # Parent-based so an upstream sampling decision is honoured, and the ratio only governs traces that
+    # start here. Built first, because a ratio it rejects would leave the processor's thread running.
+    sampler = ParentBased(TraceIdRatioBased(resolved.sample_ratio))
     exporter = _build_span_exporter(resolved)
     # Backoff starts at one scheduled delay so the first retry is the next
     # batch, then doubles while the collector stays unreachable.
@@ -356,9 +373,7 @@ def _build_provider(resolved: OtelTracingConfig) -> Any:
 
     provider = TracerProvider(
         resource=Resource.create(resource_attrs),
-        # Parent-based so an upstream sampling decision is honoured; the ratio
-        # only governs traces that start here.
-        sampler=ParentBased(TraceIdRatioBased(resolved.sample_ratio)),
+        sampler=sampler,
         # The SDK's own atexit handler shuts processors down with a 30s
         # timeout, which an unreachable collector would spend in full. This
         # module registers a bounded one instead.

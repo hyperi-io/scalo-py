@@ -143,10 +143,10 @@ def parse_addr(addr: str, *, default_port: int = 9090) -> tuple[str, int]:
 
 
 def _port(text: str, addr: str) -> int:
-    try:
-        return int(text)
-    except ValueError:
-        raise ValueError(f"invalid port in bind address: {addr!r}") from None
+    with suppress(ValueError):
+        if 0 <= (port := int(text)) <= 65535:
+            return port
+    raise ValueError(f"invalid port in bind address: {addr!r}")
 
 
 class _IPv6HTTPServer(ThreadingHTTPServer):

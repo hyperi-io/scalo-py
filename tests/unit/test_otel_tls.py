@@ -34,6 +34,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from scalo import otel_tls
 from scalo._loguru import logger
 from scalo.crypto import server_ssl_context
+from scalo.metrics import create_metrics
 from scalo.metrics.opentelemetry_backend import _create_otlp_exporter
 from scalo.otel_backoff import GatedMetricExporter, GatedSpanExporter
 from scalo.otel_tls import grpc_credentials, http_session
@@ -48,6 +49,11 @@ def _clear_otlp_env(monkeypatch):
     for signal in ("", "TRACES_", "METRICS_"):
         for name in ("ENDPOINT", "PROTOCOL", "CERTIFICATE", "CLIENT_CERTIFICATE", "CLIENT_KEY"):
             monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{signal}{name}", raising=False)
+        for transport in ("HTTP", "GRPC"):
+            monkeypatch.delenv(f"OTEL_PYTHON_EXPORTER_OTLP_{transport}_{signal}CREDENTIAL_PROVIDER", raising=False)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
 
 
 @pytest.fixture
@@ -127,12 +133,14 @@ def rsa_collector(pki):
     collector.stop()
 
 
-def _exporter(signal: str, endpoint: str, tls: Any = None, protocol: str = "http") -> Any:
+def _exporter(signal: str, endpoint: str, tls: Any = None, protocol: str = "http", timeout: int = 30_000) -> Any:
     """Build one signal's exporter as setup does, inside its backoff gate."""
     if signal == "TRACES":
-        config = resolve(OtelTracingConfig(endpoint=endpoint, protocol=protocol, export_timeout_millis=2_000, tls=tls))
+        config = resolve(
+            OtelTracingConfig(endpoint=endpoint, protocol=protocol, export_timeout_millis=timeout, tls=tls)
+        )
         return GatedSpanExporter(_build_span_exporter(config), 60, endpoint)
-    return GatedMetricExporter(_create_otlp_exporter(protocol, endpoint, 2_000, {}, tls=tls), 60, endpoint)
+    return GatedMetricExporter(_create_otlp_exporter(protocol, endpoint, timeout, {}, tls=tls), 60, endpoint)
 
 
 def _export(signal: str, exporter: Any) -> bool:
@@ -201,7 +209,7 @@ def test_a_bundle_leaves_the_os_store_out(monkeypatch, collector, pki, other_ca,
     if source == "variable":
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", other_ca)
     tls = {"trust": "bundle", "ca_paths": other_ca} if source == "section" else None
-    assert not _export("TRACES", _exporter("TRACES", collector.endpoint, tls))
+    assert not _export("TRACES", _exporter("TRACES", collector.endpoint, tls, timeout=2_000))
 
 
 @pytest.mark.parametrize("signal", SIGNALS)
@@ -227,7 +235,7 @@ def test_a_collector_on_an_untrusted_ca_fails_naming_the_endpoint(
         monkeypatch.setenv("REQUESTS_CA_BUNDLE", pki.ca)
     tls = {"trust": "bundle", "ca_paths": [other_ca]} if trusted == "another CA" else None
 
-    assert not _export(signal, _exporter(signal, collector.endpoint, tls))
+    assert not _export(signal, _exporter(signal, collector.endpoint, tls, timeout=2_000))
 
     assert collector.requests == []
     assert f"exporter reported failure to {collector.endpoint}" in "".join(logged)
@@ -237,7 +245,7 @@ def test_a_collector_on_an_untrusted_ca_fails_naming_the_endpoint(
 def test_a_collector_cnsa2_refuses_needs_an_exception(rsa_collector, pki, signal):
     trust = {"ca_paths": pki.ca}
 
-    assert not _export(signal, _exporter(signal, rsa_collector.endpoint, trust))
+    assert not _export(signal, _exporter(signal, rsa_collector.endpoint, trust, timeout=2_000))
     assert _export(signal, _exporter(signal, rsa_collector.endpoint, {**trust, "exception": PUBLIC_CA}))
 
     assert [path for path, *_ in rsa_collector.requests] == [f"/v1/{signal.lower()}"]
@@ -414,7 +422,27 @@ def test_a_credential_providers_session_is_kept(monkeypatch, collector, pki):
         http_session(collector.endpoint, None, "TRACES", "otel_tracing")
 
 
-def test_the_cascade_section_reaches_the_exporter():
-    config = config_from_cascade({"otel_tracing": {"endpoint": "https://c:4318", "tls": {"ca_paths": "/ca.pem"}}})
+def test_the_cascade_section_reaches_the_span_exporter(collector, pki):
+    section = {"endpoint": collector.endpoint, "protocol": "http", "tls": {"ca_paths": pki.ca}}
+    config = resolve(config_from_cascade({"otel_tracing": section}))
 
-    assert resolve(config).tls == {"ca_paths": "/ca.pem"}
+    assert _export("TRACES", GatedSpanExporter(_build_span_exporter(config), 60, collector.endpoint))
+    assert [path for path, *_ in collector.requests] == ["/v1/traces"]
+
+
+def test_the_cascade_section_reaches_the_metric_exporter(collector, pki):
+    section = {"endpoint": collector.endpoint, "protocol": "http", "tls": {"ca_paths": pki.ca}}
+    metrics = create_metrics("otlp-tls", backend="opentelemetry", backend_config={"otel": section})
+    metrics.counter("sent", "Sent").inc()
+
+    # Bounded by the export timeout, where a stop waits 2 seconds.
+    metrics.update()
+
+    assert {path for path, *_ in collector.requests} == {"/v1/metrics"}
+
+
+def test_a_blank_signal_certificate_falls_to_the_generic_one(monkeypatch, collector, pki):
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", "")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", pki.ca)
+
+    assert _export("TRACES", _exporter("TRACES", collector.endpoint))

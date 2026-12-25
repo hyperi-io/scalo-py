@@ -200,8 +200,11 @@ class TestImportWithoutMetricsExtra:
                     env_prefix = "REGRESSION"
                     serve_observability = False
                     def version_info(self): return VersionInfo(self.name, "0.1.0")
-                    def run_service(self, config): print("OK")
+                    def run_service(self, config):
+                        assert self._metrics.enabled is False
+                        print("OK")
 
+                # Exits the process.
                 App().cli(["run"])
 
             # The metrics manager must degrade to disabled, never crash.
@@ -216,6 +219,8 @@ class TestImportWithoutMetricsExtra:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
+            timeout=60,
             env={k: v for k, v in os.environ.items() if k != "METRICS_BACKEND"}
             | ({"REGRESSION_METRICS_BACKEND" if service else "METRICS_BACKEND": backend} if backend else {}),
         )
@@ -234,6 +239,7 @@ class TestImportWithoutMetricsExtra:
         )
         logged = result.stdout + result.stderr
         assert result.returncode == 0, logged
+        assert "OK" in result.stdout, logged
         assert logged.count("OpenTelemetry backend not available") == errors, logged
         assert logged.count("Metrics are off") == 1, logged
         assert "Metrics initialized" not in logged

@@ -11,6 +11,7 @@ import json
 import logging
 import logging.handlers
 import os
+import re
 import subprocess
 import sys
 
@@ -18,10 +19,11 @@ import pytest
 from common.log_capture import preserved_stdlib_logging
 
 from scalo._env_compat import control_flag
-from scalo._ignored import ignored_settings
+from scalo._ignored import ignored_settings, note_ignored
 from scalo.cli import ServiceApp, VersionInfo
 from scalo.cli._held_log import hold_log
 from scalo.kafka.health import _get_health_config
+from scalo.logger.filters import ThrottleConfig, ThrottleFilter
 from scalo.secrets.manager import _vault_timeout
 
 
@@ -43,7 +45,14 @@ def _plain_env(monkeypatch, tmp_path):
         # Set first, because the CLI exports both and only a recorded name is put back.
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
+    for signal in ("", "TRACES_", "METRICS_"):
+        for name in ("PROTOCOL", "ENDPOINT"):
+            monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{signal}{name}", raising=False)
+    monkeypatch.delenv("METRICS_BACKEND", raising=False)
     monkeypatch.chdir(tmp_path)
+    # A quiet check leaves the root logger at ERROR, which hides the next test's warnings.
+    with preserved_stdlib_logging():
+        yield
 
 
 def _config_check(capsys, *flags: str) -> tuple[int, str]:
@@ -67,6 +76,10 @@ UNREADABLE = [
     ("LOG_THROTTLE_RATE", "nonsense", "LOG_THROTTLE_RATE"),
     ("IGNORED_OTEL_TRACING__ENABLED", "nonsense", "otel_tracing.enabled"),
     ("IGNORED_OTEL_TRACING__SAMPLE_RATIO", "nonsense", "otel_tracing.sample_ratio"),
+    ("IGNORED_OTEL_TRACING__SAMPLE_RATIO", "2.5", "otel_tracing.sample_ratio"),
+    ("IGNORED_OTEL_TRACING__SAMPLE_RATIO", ".nan", "otel_tracing.sample_ratio"),
+    ("IGNORED_OTEL_TRACING__BATCH_MAX_QUEUE_SIZE", "-7", "otel_tracing.batch_max_queue_size"),
+    ("IGNORED_OTEL_TRACING__BATCH_MAX_EXPORT_BATCH_SIZE", "4096", "otel_tracing.batch_max_export_batch_size"),
     ("IGNORED_OTEL_TRACING__PROTOCOL", "nonsense", "otel_tracing.protocol"),
     ("IGNORED_OTEL_TRACING__EXPORT_TIMEOUT_MS", "nonsense", "otel_tracing.export_timeout_ms"),
     ("OTEL_TRACES_SAMPLER_ARG", "nonsense", "OTEL_TRACES_SAMPLER_ARG"),
@@ -76,7 +89,9 @@ UNREADABLE = [
     ("IGNORED_METRICS_BACKEND", "nonsense", "metrics.backend"),
     ("IGNORED_METRICS__OTEL__PROTOCOL", "nonsense", "metrics.otel.protocol"),
     ("IGNORED_METRICS__OTEL__EXPORT_INTERVAL_MILLIS", "nonsense", "metrics.otel.export_interval_millis"),
+    ("IGNORED_METRICS__OTEL__EXPORT_INTERVAL_SECS", "nonsense", "metrics.otel.export_interval_secs"),
     ("OTEL_METRIC_EXPORT_TIMEOUT", "nonsense", "OTEL_METRIC_EXPORT_TIMEOUT"),
+    ("OTEL_METRIC_EXPORT_TIMEOUT", "-3", "OTEL_METRIC_EXPORT_TIMEOUT"),
     ("IGNORED_VERSION_CHECK__ENABLED", "nonsense", "version_check.enabled"),
     ("IGNORED_VERSION_CHECK__TIMEOUT", "nonsense", "version_check.timeout"),
 ]
@@ -101,13 +116,16 @@ def test_config_check_names_every_unreadable_value(monkeypatch, capsys):
     code, err = _config_check(capsys)
 
     assert code == 1
-    assert "the value of logger.max_line_bytes, otel_tracing.sample_ratio can't be read" in err
+    named = re.search(r"the value of (.+?) can't be read", err)
+    assert named is not None
+    assert set(named[1].split(", ")) == {"logger.max_line_bytes", "otel_tracing.sample_ratio"}
 
 
 @pytest.mark.parametrize(
     ("name", "value", "reason"),
     [
         ("METRICS_ADDR", "host:nonsense", "invalid port in bind address"),
+        ("METRICS_ADDR", "host:65536", "invalid port in bind address"),
         ("IGNORED_METRICS__OTEL__ENABLED", "nonsense", "metrics.otel.enabled: 'nonsense' is not a boolean"),
     ],
 )
@@ -136,17 +154,14 @@ def test_config_check_reads_the_metrics_address_only_when_run_binds_it(monkeypat
         ("http", "{ca_path: /x}", "tls: `ca_path` is removed"),
         ("http", "{trust: bundle}", "tls.trust bundle needs a CA file"),
         ("grpc", "{profile: cnsa2-strict}", "need protocol: http"),
+        ("http", "{profile: cnsa2-strict, exception: public-rest}", "tls: TLS exception `public-rest`"),
         ("http", "{ca_paths: /missing.pem}", ""),
     ],
-    ids=["removed-key", "no-ca", "grpc-profile", "file-not-looked-for"],
+    ids=["removed-key", "no-ca", "grpc-profile", "exception-not-taken", "file-not-looked-for"],
 )
 def test_config_check_rejects_a_tls_section_run_turns_export_off_for(
     monkeypatch, capsys, tmp_path, section, protocol, tls, reason
 ):
-    # A `*_FILE` or an exported endpoint would outrank the file.
-    for name in ("", "TRACES_", "METRICS_"):
-        monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{name}ENDPOINT", raising=False)
-        monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{name}PROTOCOL", raising=False)
     body = f"{{endpoint: 'https://c:4318', protocol: {protocol}, tls: {tls}}}"
     text = f"otel_tracing: {body}" if section == "otel_tracing" else f"metrics: {{otel: {body}}}"
     config = tmp_path / "app.yaml"
@@ -165,6 +180,10 @@ def test_config_check_rejects_a_tls_section_run_turns_export_off_for(
         ("IGNORED_LOGGER__BUFFER__ENABLED", "Off"),
         ("LOG_THROTTLE_ENABLED", "false"),
         ("LOG_THROTTLE_RATE", ""),
+        ("OTEL_TRACES_SAMPLER_ARG", ""),
+        ("IGNORED_METRICS_BACKEND", ""),
+        ("IGNORED_OTEL_TRACING__BATCH_MAX_QUEUE_SIZE", "64"),
+        ("METRICS_ADDR", "host:65535"),
         ("IGNORED_OTEL_TRACING__ENABLED", "no"),
         ("IGNORED_METRICS_BACKEND", "prometheus"),
         ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
@@ -176,6 +195,22 @@ def test_config_check_passes_a_readable_config(monkeypatch, capsys, name, value)
     code, err = _config_check(capsys)
 
     assert code == 0, err
+
+
+def test_config_check_names_a_value_noted_while_scalo_was_imported(capsys):
+    note_ignored("AUTO_DETECT")
+
+    code, err = _config_check(capsys)
+
+    assert code == 1
+    assert "the value of AUTO_DETECT can't be read" in err
+
+
+def test_config_check_reads_no_metrics_setting_without_the_extra(monkeypatch, capsys):
+    monkeypatch.setattr("scalo.metrics.opentelemetry_backend.OTEL_AVAILABLE", False)
+    monkeypatch.setenv("OTEL_METRIC_EXPORT_TIMEOUT", "nonsense")
+
+    assert _config_check(capsys)[0] == 0
 
 
 def test_a_later_check_in_the_process_starts_clean(monkeypatch, capsys):
@@ -194,6 +229,7 @@ def test_a_later_check_in_the_process_starts_clean(monkeypatch, capsys):
         ("VAULT_CLIENT_TIMEOUT", _vault_timeout, 60),
         ("KAFKA_HEALTH_LAG_THRESHOLD", lambda: _get_health_config()["lag_threshold"], 10000),
         ("KAFKA_HEALTH_IMBALANCE_RATIO", lambda: _get_health_config()["imbalance_ratio"], 3.0),
+        ("LOG_THROTTLE_RATE", lambda: ThrottleConfig.from_env().rate, 1.0),
     ],
 )
 def test_a_value_read_outside_the_check_warns_once(monkeypatch, caplog, name, read, used):
@@ -206,6 +242,28 @@ def test_a_value_read_outside_the_check_warns_once(monkeypatch, caplog, name, re
     assert [r.getMessage() for r in caplog.records if name in r.getMessage()] == [
         next(m for m in caplog.messages if m.startswith(f"{name}: 'nonsense' is not ") and m.endswith(f"using {used}"))
     ]
+
+
+def test_an_unreadable_kafka_health_key_keeps_its_default(monkeypatch):
+    monkeypatch.setattr(
+        "scalo.config.settings",
+        {"kafka.health": {"lag_threshold": "lots", "rebalance_threshold": 7, "imbalance_ratio": 0}},
+    )
+
+    health = _get_health_config()
+
+    assert (health["lag_threshold"], health["rebalance_threshold"], health["imbalance_ratio"]) == (10000, 7, 3)
+    assert ignored_settings() == ["kafka.health.lag_threshold", "kafka.health.imbalance_ratio"]
+
+
+@pytest.mark.parametrize("burst", ["0.5", "0", "-1", "nan"])
+def test_a_throttle_burst_that_would_drop_every_line_is_not_used(monkeypatch, burst):
+    monkeypatch.setenv("LOG_THROTTLE_BURST", burst)
+
+    assert ThrottleConfig.from_env().burst == 50
+    assert ignored_settings() == ["LOG_THROTTLE_BURST"]
+    record = {"message": "m", "level": "INFO", "name": "n"}
+    assert ThrottleFilter(ThrottleConfig(burst=float(burst)))(record)
 
 
 SCRIPT = """
@@ -263,7 +321,7 @@ def test_run_logs_what_it_warned_about_before_the_logger(tmp_path):
 
 
 def test_a_held_warning_is_written_once_by_an_app_handler():
-    seen = logging.handlers.BufferingHandler(sys.maxsize)
+    seen, replayed = (logging.handlers.BufferingHandler(sys.maxsize) for _ in range(2))
     app_logger = logging.getLogger("held.app")
     app_logger.addHandler(seen)
     with preserved_stdlib_logging():
@@ -272,9 +330,10 @@ def test_a_held_warning_is_written_once_by_an_app_handler():
             root.removeHandler(existing)
         with hold_log():
             app_logger.warning("early")
-            root.addHandler(logging.NullHandler())
+            root.addHandler(replayed)
     app_logger.removeHandler(seen)
-    assert [record.getMessage() for record in seen.buffer] == ["early"]
+    for handler in (seen, replayed):
+        assert [record.getMessage() for record in handler.buffer] == ["early"]
 
 
 def test_a_startup_that_fails_still_shows_the_warnings_held_for_the_logger(tmp_path):

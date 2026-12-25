@@ -9,6 +9,7 @@
 """A setting whose value can't be read warns and falls back under ``run``, and fails ``config-check``."""
 
 import logging
+import math
 from typing import Any
 
 __all__ = ["forget_ignored", "ignored_settings", "note_ignored", "number_or_default", "warn_ignored"]
@@ -46,12 +47,25 @@ def forget_ignored() -> None:
     _ignored.clear()
 
 
-def number_or_default[N: (int, float)](setting: str, value: Any, default: N, kind: type[N]) -> N:
-    """Return ``value`` as a ``kind``, or ``default`` when it is None or, with a warning, not a number."""
+def number_or_default[N: (int, float)](
+    setting: str, value: Any, default: N, kind: type[N], *, low: float = -math.inf, high: float = math.inf
+) -> N:
+    """Return ``value`` as a ``kind``, or ``default`` when it is None.
+
+    One that isn't a finite number from ``low`` to ``high`` also gives ``default``, with a warning.
+    """
     if value is None:
         return default
     try:
-        return kind(value)
+        number = kind(value)
+        if math.isfinite(number) and low <= number <= high:
+            return number
     except TypeError, ValueError, OverflowError:
-        warn_ignored(setting, value, "a whole number" if kind is int else "a number", default)
-        return default
+        pass
+    wanted = "a whole number" if kind is int else "a number"
+    if high < math.inf:
+        wanted += f" from {low:g} to {high:g}"
+    elif low > -math.inf:
+        wanted += f" of {low:g} or more"
+    warn_ignored(setting, value, wanted, default)
+    return default

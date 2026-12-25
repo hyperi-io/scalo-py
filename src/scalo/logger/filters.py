@@ -28,7 +28,7 @@ from typing import Any, ClassVar, Literal
 import grippo
 
 from scalo._bools import FALSE_WORDS
-from scalo._ignored import warn_ignored
+from scalo._ignored import number_or_default, warn_ignored
 
 # A name whose last words spell one of these is a credential.
 SENSITIVE_FIELDS: frozenset[str] = grippo.SENSITIVE_FIELDS
@@ -228,18 +228,6 @@ def _normalise_message(message: str) -> str:
     return message
 
 
-def _env_float(name: str, default: float) -> float:
-    """Return environment variable ``name`` as a float, or ``default`` when it is unset or, with a warning, not a number."""
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        warn_ignored(name, raw, "a number", default)
-        return default
-
-
 _DEFAULT_BURST = 50.0
 _DEFAULT_RATE = 1.0
 
@@ -256,8 +244,8 @@ class ThrottleConfig:
     Attributes:
         enabled: Throttle the console and file sinks. Off by default.
         burst: Lines one signature logs at once before throttling starts.
-        rate: Tokens a signature gets back each second. A burst or rate of 0
-            or less, or NaN, makes the filter use 50 and 1.
+        rate: Tokens a signature gets back each second. A burst below 1
+            or a rate of 0 or less makes the filter use 50 and 1.
         max_signatures: Signatures tracked at once. Past it, the least recently
             seen is dropped and starts again with a full bucket.
         excluded_fields: Fields left out of the signature, so lines that differ
@@ -284,8 +272,8 @@ class ThrottleConfig:
         """Return the settings ``LOG_THROTTLE_ENABLED``, ``LOG_THROTTLE_BURST`` and ``LOG_THROTTLE_RATE`` give.
 
         ``LOG_THROTTLE_ENABLED`` is on for ``1`` or ``true`` in any case. An
-        unset or unparsable burst or rate takes its default. A value that
-        can't be read logs a warning.
+        unset burst or rate takes its default. A burst below 1, a rate of 0 or less
+        or a value that can't be read does too, with a warning.
 
         Returns:
             The settings, the other fields at their defaults.
@@ -295,9 +283,13 @@ class ThrottleConfig:
             warn_ignored("LOG_THROTTLE_ENABLED", enabled, "1 or true", False)
         return cls(
             enabled=enabled in ("1", "true"),
-            burst=_env_float("LOG_THROTTLE_BURST", _DEFAULT_BURST),
-            rate=_env_float("LOG_THROTTLE_RATE", _DEFAULT_RATE),
+            burst=number_or_default("LOG_THROTTLE_BURST", _env("LOG_THROTTLE_BURST"), _DEFAULT_BURST, float, low=1),
+            rate=number_or_default("LOG_THROTTLE_RATE", _env("LOG_THROTTLE_RATE"), _DEFAULT_RATE, float, low=1e-6),
         )
+
+
+def _env(name: str) -> str | None:
+    return os.environ.get(name, "").strip() or None
 
 
 class ThrottleFilter:
@@ -325,7 +317,7 @@ class ThrottleFilter:
             clock: Seconds from a monotonic clock.
         """
         burst, rate = config.burst, config.rate
-        if not (burst > 0 and rate > 0):
+        if not (burst >= 1 and rate > 0):
             burst, rate = _DEFAULT_BURST, _DEFAULT_RATE
         self._burst = burst
         self._rate = rate
