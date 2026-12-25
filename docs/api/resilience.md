@@ -335,11 +335,12 @@ The message counts the calls `run()` made, the first one included, so a `budget_
 
 Each instance logs these lines once an outage, and any repeat at debug:
 
-- A warning when the first call fails.
+- A warning when the first call fails, or `<name> warming up` at info when `on_connect_failure` returns True.
 - An error when a budget first runs out, with the last error in its `error` field. A later one is an error too if its exception types, `__cause__` included, are new to this outage.
+- A warning, `<name> warm-up hook failed`, when `on_connect_failure` raises.
 - One info line, `<name> recovered`, for the first success that started after the outage was logged.
 
-A caller that retries every 15 seconds for an hour adds nothing above debug after the first error. Watch `state` or `healthy` to see that an outage goes on.
+A caller that retries every 15 seconds for an hour adds nothing above debug after the first error while the error type stays the same. A call that gives up while others succeed logs its error, once until the next success, and opens no outage. Watch `state` or `healthy` to see that an outage goes on.
 
 ### When to reach for which
 

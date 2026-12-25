@@ -4,7 +4,7 @@ Covers CI and emoji output, token-bucket throttling and buffered console writes.
 
 ## CI and emoji output
 
-`setup()` writes no emojis and no colours when any of these are set: `CI=true`, `GITHUB_ACTIONS=true`, `GITLAB_CI=true`, `JENKINS_URL`, `CIRCLECI=true`, `TRAVIS=true`. GitHub Actions gets a custom sink that emits workflow commands -- `::error::`, `::warning::`, `::debug::` -- so log messages annotate the run UI. A command's text is percent-encoded, so a traceback stays one annotation, and plain output holding a `::` line goes between `::stop-commands::` markers.
+`setup()` adds no emojis and no colours when any of these are set: `CI=true`, `GITHUB_ACTIONS=true`, `GITLAB_CI=true`, `JENKINS_URL`, `CIRCLECI=true`, `TRAVIS=true`. GitHub Actions gets a custom sink that emits workflow commands -- `::error::`, `::warning::`, `::debug::` -- so log messages annotate the run UI. A command's text is percent-encoded, so a traceback stays one annotation, and plain output holding a `::` line goes between `::stop-commands::` markers.
 
 CI mode implies `use_emojis=False`. Override via `setup(ci_mode=False)` if you really need colours in CI. CI turns `auto` into text, and an explicit `json` still writes JSON.
 
@@ -38,7 +38,7 @@ for n in range(1000):
 # The first 50 go out. The bucket then refills at one token a second, and calls past it are dropped.
 ```
 
-A signature is the level, the call site, the logger name, the message and every field but `request_id`, `trace_id` and `span_id`. Lines that differ only in those three share a bucket, and a line with any other field different gets its own. Each signature starts with `burst` tokens and gets `rate` back a second. A line with no token is dropped and nothing reports it, so count what matters in a metric. A burst or rate of 0 or less falls back to 50 and 1. Up to `max_signatures` (10,000) signatures are tracked, and the signature unseen longest goes first.
+A signature is the level, the call site, the logger name, the message and every field but `request_id`, `trace_id` and `span_id`. Lines that differ only in those three share a bucket, and a line with any other field different gets its own. Each signature starts with `burst` tokens and gets `rate` back a second. A line with no token is dropped and nothing reports it, so count what matters in a metric. `LOG_THROTTLE_BURST` below 1 falls back to 50 and `LOG_THROTTLE_RATE` of 0 or less to 1. In a `ThrottleConfig` built in code, either one resets both. Up to `max_signatures` (10,000) signatures are tracked, and the signature unseen longest goes first.
 
 `rate_limit_similar=True` matches the message with UUIDs, ISO timestamps, hex strings of 8 or more characters, IPv4 addresses, numbers of 4 or more digits, and a number straight after `=` or `#` replaced by placeholders. `order 42` and `order 43` stay distinct, but `order_id=42` and `order_id=43` share a bucket. scalo-rs has no equivalent.
 

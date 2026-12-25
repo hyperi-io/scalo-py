@@ -54,7 +54,7 @@ The filter never fails the record. A value whose `str()` raises renders as `<unp
 
 After the filter has run, `record["extra"]` holds the scrubbed fields as plain JSON data, which is what a sink you add yourself sees.
 
-A text line escapes its message too: LF and CR as `\n` and `\r`, every other control but tab, DEL, U+2028, U+2029 and the characters that reorder text (U+202A to U+202E, U+2066 to U+2069) as `\uXXXX`. A traceback keeps its line breaks, each line indented by 4 spaces so an exception message can't pass for a log line, and has the rest escaped. JSON writes both as logged.
+A text line escapes its message too: LF and CR as `\n` and `\r`, every other control but tab, DEL, U+2028, U+2029 and the characters that reorder text (U+202A to U+202E, U+2066 to U+2069) as `\uXXXX`. A traceback keeps its line breaks, each non-blank line indented by 4 spaces so an exception message can't pass for a log line, and has the rest escaped. JSON writes both as logged.
 
 ## JSON records
 
@@ -113,7 +113,7 @@ On the `ServiceApp` path the level comes from these, highest first:
 
 `--log-level` and `--log-format` have no default, deliberately: a default is indistinguishable from an explicit flag, so one would outrank the cascade permanently. scalo-rs's flags have none either.
 
-`run` and `config-check` load config before they build the logger, so its level and format can come from the loaded config, a `--config` file included. Span export reads the module-level `settings`, which `ServiceApp` has by then made that loaded config, see [tracing.md](tracing.md#on-by-default-and-the-settings). A warning logged through stdlib `logging` while the config loads is held, then logged once the sinks are up. If the config fails to load, it goes to stderr as plain text. The cascade's debug lines go to loguru's default sink, unscrubbed.
+`run` and `config-check` load config before they build the logger, so its level and format can come from the loaded config, a `--config` file included. Span export reads the module-level `settings`, which `ServiceApp` has by then made that loaded config, see [tracing.md](tracing.md#on-by-default-and-the-settings). A warning logged through stdlib `logging` while the config loads is held, then logged once the sinks are up, unless the app put a handler on the root logger. If the config fails to load, it goes to stderr as plain text. The cascade's debug lines go to loguru's default sink, unscrubbed.
 
 ## Library and stdlib loggers
 

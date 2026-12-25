@@ -6,7 +6,7 @@ scalo-py installs no `SIGTERM` or `SIGINT` handler, and neither does `ServiceApp
 import signal
 import asyncio
 from scalo.concurrency import gather_with_timeouts, run_blocking
-from scalo.logger import logger
+from scalo.logger import flush, logger
 
 shutdown_event = asyncio.Event()
 
@@ -121,11 +121,13 @@ scalo's console lines are queued and written on a background thread by default. 
 ```python
 async def drain():
     # ... other drain steps ...
-    flush(timeout=5.0)        # from scalo.logger: waits for every sink setup() added
-    logger.remove()           # stops the sinks
+    if await run_blocking(flush, 5.0):  # waits for every sink setup() added
+        logger.remove()                 # stops the sinks
 ```
 
-`flush()` returns False when lines are still held at the timeout, 2 seconds by default. In a signal handler that interrupted a log call it can use the whole timeout. A sink you added with `enqueue=True` needs `logger.complete()`, which has no timeout.
+`flush()` returns False when lines are still held at the timeout, 2 seconds by default. Called from a signal handler that interrupted a log call, it can use the whole timeout. A sink you added with `enqueue=True` needs `logger.complete()`, which has no timeout.
+
+Call `logger.remove()` only when `flush()` returned True. It gives a stalled console 2 seconds but waits without limit on a log file, GitHub Actions or `enqueue=True` sink. loguru calls it again at exit, so with one of those still stalled leave with `os._exit()`, or the process holds until SIGKILL.
 
 Set `LOG_ENQUEUE=0` (`<PREFIX>_LOG_ENQUEUE` under a prefix) to write console lines in the calling thread if you need guaranteed ordering with stdout (CI test capture, audit logs). See [logging-output.md](logging-output.md#buffered-log-writes).
 
@@ -155,7 +157,7 @@ flowchart TB
 
 *Figure 1. L4 Detail -- Shutdown sequence. Read each stage left to right, then down.* Up: [scalo docs](../README.md).
 
-`terminationGracePeriodSeconds` must cover (`preStop sleep`) + (in-flight request budget) + (drain per_task_timeout) + (the OTel flush bounds). For the example above: 5s preStop + up to 10s for the readiness probe to notice + 12s drain + up to 4s OTel (2s for the meter provider, 2s for spans) = 31s, inside the contract default of 45s.
+`terminationGracePeriodSeconds` must cover (`preStop sleep`) + (in-flight request budget) + (drain per_task_timeout) + (the log flush) + (the OTel flush bounds). For the example above: 5s preStop + up to 10s for the readiness probe to notice + 12s drain + up to 5s log flush + up to 4s OTel (2s for the meter provider, 2s for spans) = 36s, inside the contract default of 45s.
 
 ## What scalo-py does NOT do
 

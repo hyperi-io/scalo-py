@@ -175,6 +175,8 @@ sql_where = transpile_to_clickhouse('severity == "critical" && amount > 10000')
 
 Division pushes down only where the expression fixes its type, because CEL divides ints as integers and doubles as doubles. An int literal, `int()`, `size()` or `%` on either side makes it ClickHouse's `intDiv`, which truncates toward zero as CEL does, and a double literal or `double()` makes it `/`. `total / count`, with no typed operand, raises `TranspileError`: evaluate it in process, or write `total / double(count)`.
 
+## Filter JSON columns in ClickHouse
+
 ClickHouse infers a dynamic `JSON` path's type per row, so `doc.port` can hold an Int64 in one row and a String in the next. Compared as one type, the query fails with `NO_COMMON_TYPE` or `TYPE_MISMATCH` once a second type lands there, and `IN` fails on any JSON path. Pass `json_columns` and each path under those columns reads the typed sub-column the other operand picks:
 
 ```python
@@ -188,8 +190,8 @@ The answer is CEL's, row by row. `doc.port == 8080` never matches the string `"8
 Limits, all from ClickHouse:
 
 - A path declared with a type in the column (`JSON(port UInt16)`) has no typed sub-columns. List only columns whose filtered paths are dynamic.
-- JSON `null` is stored as an absent path, so `== null` and `has()` cannot tell the two apart.
-- A pushed-down filter matches CEL on date strings only if the writer inserted them with `input_format_try_infer_dates=0` and `input_format_try_infer_datetimes=0`. Without both, ClickHouse stores a date string as a date, drops its UTC offset, and a filter on the text misses it. Which forms it takes depends on `date_time_input_format`, which clickhouse-connect sets to `best_effort`.
+- JSON `null` is stored as an absent path, so `== null` and `has()` can't tell the two apart.
+- A pushed-down filter matches CEL on date strings only if the writer inserted them with `input_format_try_infer_dates=0` and `input_format_try_infer_datetimes=0`. Without both, ClickHouse stores a date string as a date, drops its UTC offset, and a filter on the text misses it. Which strings count as dates depends on `date_time_input_format`.
 
 A table that keeps its known fields as columns and the rest in one JSON column takes `columns` and `json_fallback`. A name whose root is not in `columns` reads as a path under the fallback column, typed as above, so a rule written against the record's field names runs on either layout:
 

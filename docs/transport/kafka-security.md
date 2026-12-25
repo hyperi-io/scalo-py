@@ -1,6 +1,6 @@
 # Kafka TLS and broker ACLs
 
-This page covers the TLS options `scalo.kafka` sets from the `tls` config section, the floor file for the settings librdkafka lacks, and the consumer group ids its read clients use under broker group ACLs. Clients, defaults and loading are in [kafka.md](kafka.md).
+This page covers the TLS options `scalo.kafka` sets from the `tls` config section, the floor file for the settings librdkafka lacks, and the broker grants its clients need. Clients, defaults and loading are in [kafka.md](kafka.md).
 
 ## TLS
 
@@ -63,4 +63,4 @@ OpenSSL takes one floor per process. Where scalo holds it, a later client raises
 
 Reading topics, watermarks and offsets for times needs no consumer group. `KafkaClient`, `AsyncKafkaClient`, `ReadOnlyKafkaClient` and `KafkaAdmin` ask through librdkafka's admin client, so the credentials need `Describe` on the topic and no group grant.
 
-The group you pass to `get_consumer_lag` or a `KafkaAdmin` offset reset is used as given, so the broker's grant has to cover it. The lag read fetches that group's committed offsets, and the resets commit to it. librdkafka keeps retrying a refused coordinator lookup, so a group outside the grant ends a lag read in `KafkaTimeoutError`. A topic the credentials may not describe raises `KafkaException` with `TOPIC_AUTHORIZATION_FAILED`.
+The group you pass to `get_consumer_lag`, `group_offsets`, `describe_group` or a `KafkaAdmin` offset reset is used as given, so the broker's grant has to cover it. `committed_offsets` reads every group the credentials can see. librdkafka keeps retrying a rejected coordinator lookup, so a group outside the grant ends a lag read in `KafkaTimeoutError`. A topic the credentials may not describe raises `KafkaException` with `TOPIC_AUTHORIZATION_FAILED`.
