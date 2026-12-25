@@ -38,6 +38,20 @@ class Pki:
         path.write_bytes(pem)
         return self._write(f"{name}.pem", cert), str(path)
 
+    def crl(self, *serials: int) -> bytes:
+        """Return the CA's PEM list of revoked serial numbers."""
+        now = datetime.datetime.now(datetime.UTC)
+        builder = (
+            x509.CertificateRevocationListBuilder()
+            .issuer_name(self._name)
+            .last_update(now - datetime.timedelta(days=1))
+            .next_update(now + datetime.timedelta(days=1))
+        )
+        for serial in serials:
+            entry = x509.RevokedCertificateBuilder().serial_number(serial).revocation_date(now)
+            builder = builder.add_revoked_certificate(entry.build())
+        return builder.sign(self._key, hashes.SHA384()).public_bytes(serialization.Encoding.PEM)
+
     def _sign(self, subject: x509.Name, public_key: Any, *, ca: bool) -> x509.Certificate:
         now = datetime.datetime.now(datetime.UTC)
         return (
@@ -73,3 +87,11 @@ class Pki:
         path = self._dir / name
         path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
         return str(path)
+
+
+def encrypted_key(pem: bytes) -> bytes:
+    """Return the PEM private key ``pem`` under a passphrase."""
+    key = serialization.load_pem_private_key(pem, None)
+    return key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.BestAvailableEncryption(b"pw")
+    )

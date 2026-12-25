@@ -208,9 +208,9 @@ def server_ssl_context(
     apply as :func:`ssl_context` applies them.
 
     A renewed certificate, key or client CA is served to new connections, and open ones carry on. Files
-    that don't load leave the ones in service, with an error logged. ALPN protocols, ``options``,
-    ``verify_mode`` and ``verify_flags`` set on the context survive a reload, and any other change to it
-    is lost at the first one.
+    that don't load leave the ones in service, with an error logged. The CAs, CRLs and certificates an
+    app loads into the context survive a reload, as do its ALPN protocols and the settings in
+    ``server_tls._KEPT_SETTINGS``. Any other change to it is lost at the first one.
 
     Args:
         profile: The profile.

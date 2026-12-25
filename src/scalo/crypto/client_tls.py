@@ -20,6 +20,7 @@ from typing import Any, Self
 
 from scalo.crypto import CryptoProfile, TlsException, exception_from_config, ssl_context
 from scalo.crypto.profile import check_cascade
+from scalo.crypto.server_tls import reject_encrypted_key
 
 _TRUST_CHOICES = ("native", "platform", "bundle")
 
@@ -131,7 +132,7 @@ class ClientTls:
         Raises:
             ValueError: The profile refuses the exception.
             UnreadableCaError: A CA file can't be read, or isn't PEM.
-            OSError: The client certificate or key can't be read, or they don't match.
+            OSError: The client certificate or key can't be read, they don't match, or the key is encrypted.
             ProfileUnavailableError: OpenSSL refused the profile's groups or signature algorithms.
         """
         paths = list(self.ca_paths)
@@ -144,11 +145,11 @@ class ClientTls:
                 context.load_verify_locations(**_ca_argument(path))
         if self.client_cert_path is not None:
             try:
-                context.load_cert_chain(self.client_cert_path, self.client_key_path)
-            except OSError as e:
+                context.load_cert_chain(self.client_cert_path, self.client_key_path, reject_encrypted_key)
+            except (OSError, ValueError) as e:
                 raise OSError(
                     f"client certificate {self.client_cert_path} with key {self.client_key_path} can't be loaded: "
-                    f"{e.strerror or e}"
+                    f"{getattr(e, 'strerror', None) or e}"
                 ) from e
         return context
 

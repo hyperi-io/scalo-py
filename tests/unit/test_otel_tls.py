@@ -21,7 +21,7 @@ import pytest
 
 pytest.importorskip("opentelemetry.exporter.otlp.proto.http")
 
-from common.pki import Pki
+from common.pki import Pki, encrypted_key
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import NameOID
@@ -395,6 +395,16 @@ def test_a_client_certificate_that_cant_be_loaded_fails_the_build_naming_it(tmp_
     tls = {"client_cert_path": str(pair), "client_key_path": str(pair)}
 
     with pytest.raises(OSError, match="client.pem"):
+        http_session("https://c:4318", tls, "TRACES", "otel_tracing")
+
+
+def test_an_encrypted_client_key_fails_the_build_without_a_prompt(tmp_path, pki):
+    cert, key = pki.issue("client")
+    locked = tmp_path / "locked.pem"
+    locked.write_bytes(encrypted_key(Path(key).read_bytes()))
+    tls = {"client_cert_path": cert, "client_key_path": str(locked)}
+
+    with pytest.raises(OSError, match=r"locked\.pem can't be loaded: the private key is encrypted"):
         http_session("https://c:4318", tls, "TRACES", "otel_tracing")
 
 
