@@ -191,7 +191,7 @@ def route_template(scope: Scope, *, unresolved: str | None = None) -> str:
 def _is_event_stream(message: Message) -> bool:
     """Whether a response's headers say it is a server-sent event stream."""
     return any(
-        name.lower() == b"content-type" and value.lower().startswith(b"text/event-stream")
+        name.lower() == b"content-type" and value.partition(b";")[0].strip().lower() == b"text/event-stream"
         for name, value in message.get("headers", ())
     )
 
@@ -259,7 +259,10 @@ class HttpServerMetricsMiddleware:
         async def recording_send(message: Message) -> None:
             nonlocal status, elapsed
             if message["type"] == "http.response.start":
-                status = message["status"]
+                # FastAPI answers a client that left during its upload with a 400 nobody reads.
+                status = CLIENT_CLOSED_REQUEST if disconnected else message["status"]
+                # ASGI allows any iterable, and reading one that runs once would lose the headers.
+                message = {**message, "headers": list(message.get("headers", ()))}
                 if _is_event_stream(message):
                     elapsed = time.perf_counter() - started
             await send(message)
