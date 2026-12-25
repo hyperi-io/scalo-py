@@ -82,7 +82,7 @@ def test_a_merged_config_carries_the_floor_its_client_needs(protocol, tls, floor
 # --- In a fresh process -------------------------------------------------------
 
 _PROBE = r"""
-import json, logging, os, socket, ssl, sys, tempfile, threading, time, datetime
+import contextlib, json, logging, os, socket, ssl, sys, tempfile, threading, time, datetime
 from pathlib import Path
 
 records = []
@@ -129,12 +129,24 @@ def python_reaches_an_rsa_tls13_server():
     server.minimum_version = ssl.TLSVersion.TLSv1_3
     server.load_cert_chain(work / "c", work / "k")
     a, b = socket.socketpair()
-    threading.Thread(target=lambda: server.wrap_socket(b, server_side=True).close(), daemon=True).start()
+    a.settimeout(10)
+    b.settimeout(10)
+
+    def serve():
+        # The client returns the failure. A traceback still printing at exit aborts the interpreter.
+        with contextlib.suppress(OSError):
+            server.wrap_socket(b, server_side=True).close()
+
+    thread = threading.Thread(target=serve)
+    thread.start()
     try:
         with ssl.create_default_context(cafile=work / "c").wrap_socket(a, server_hostname="localhost") as tls:
             return tls.version()
     except ssl.SSLError as e:
         return str(e)
+    finally:
+        a.close()
+        thread.join()
 
 
 result = {}
