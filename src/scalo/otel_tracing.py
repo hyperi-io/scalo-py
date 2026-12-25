@@ -44,7 +44,7 @@ from typing import Any, cast
 
 from scalo._aliases import renamed_key
 from scalo._bools import FALSE_WORDS, TRUE_WORDS
-from scalo._ignored import warn_ignored
+from scalo._ignored import number_or_default, warn_ignored
 
 # scalo._loguru rather than ``scalo.logger``: this module is imported from
 # inside ``logger.setup()``, so importing back through the package would run
@@ -147,26 +147,6 @@ def _as_bool(value: Any, default: bool, setting: str) -> bool:
     return bool(value)
 
 
-def _as_int(value: Any, default: int, setting: str) -> int:
-    if value is None:
-        return default
-    try:
-        return int(value)
-    except TypeError, ValueError, OverflowError:
-        warn_ignored(setting, value, "a whole number", default)
-        return default
-
-
-def _as_float(value: Any, default: float, setting: str) -> float:
-    if value is None:
-        return default
-    try:
-        return float(value)
-    except TypeError, ValueError:
-        warn_ignored(setting, value, "a number", default)
-        return default
-
-
 def config_from_cascade(settings: Any | None = None) -> OtelTracingConfig:
     """Load span-export settings from the config cascade's ``otel_tracing`` key.
 
@@ -198,24 +178,29 @@ def config_from_cascade(settings: Any | None = None) -> OtelTracingConfig:
         endpoint=str(endpoint) if endpoint is not None else DEFAULT_ENDPOINTS[protocol],
         protocol=protocol,
         service_name=str(service_name) if service_name is not None else defaults.service_name,
-        sample_ratio=_as_float(section.get("sample_ratio"), defaults.sample_ratio, "otel_tracing.sample_ratio"),
-        batch_scheduled_delay_millis=_as_int(
+        sample_ratio=number_or_default(
+            "otel_tracing.sample_ratio", section.get("sample_ratio"), defaults.sample_ratio, float
+        ),
+        batch_scheduled_delay_millis=number_or_default(
+            "otel_tracing.batch_scheduled_delay_ms",
             renamed_key(section, "batch_scheduled_delay_ms", "batch_scheduled_delay_millis", "otel_tracing"),
             defaults.batch_scheduled_delay_millis,
-            "otel_tracing.batch_scheduled_delay_ms",
+            int,
         ),
-        batch_max_queue_size=_as_int(
-            section.get("batch_max_queue_size"), defaults.batch_max_queue_size, "otel_tracing.batch_max_queue_size"
+        batch_max_queue_size=number_or_default(
+            "otel_tracing.batch_max_queue_size", section.get("batch_max_queue_size"), defaults.batch_max_queue_size, int
         ),
-        batch_max_export_batch_size=_as_int(
+        batch_max_export_batch_size=number_or_default(
+            "otel_tracing.batch_max_export_batch_size",
             section.get("batch_max_export_batch_size"),
             defaults.batch_max_export_batch_size,
-            "otel_tracing.batch_max_export_batch_size",
+            int,
         ),
-        export_timeout_millis=_as_int(
+        export_timeout_millis=number_or_default(
+            "otel_tracing.export_timeout_ms",
             renamed_key(section, "export_timeout_ms", "export_timeout_millis", "otel_tracing"),
             defaults.export_timeout_millis,
-            "otel_tracing.export_timeout_ms",
+            int,
         ),
         tls=section.get("tls"),
     )
@@ -241,7 +226,9 @@ def resolve(config: OtelTracingConfig) -> OtelTracingConfig:
     service_name = os.environ.get("OTEL_SERVICE_NAME") or config.service_name
     # The spec's sampler knob, so an operator can turn sampling up on one
     # service without a config change.
-    sample_ratio = _as_float(os.environ.get("OTEL_TRACES_SAMPLER_ARG"), config.sample_ratio, "OTEL_TRACES_SAMPLER_ARG")
+    sample_ratio = number_or_default(
+        "OTEL_TRACES_SAMPLER_ARG", os.environ.get("OTEL_TRACES_SAMPLER_ARG"), config.sample_ratio, float
+    )
 
     return OtelTracingConfig(
         enabled=config.enabled,

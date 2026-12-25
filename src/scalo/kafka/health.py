@@ -69,7 +69,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from scalo import logger
-from scalo._ignored import warn_ignored
+from scalo._ignored import number_or_default
 
 if TYPE_CHECKING:
     from .metrics import KafkaMetricsCollector
@@ -96,17 +96,8 @@ def _get_health_config() -> dict:
 
     # Support direct KAFKA_HEALTH_* environment variables
     def _get[N: (int, float)](key: str, default: N) -> N:
-        configured = health_config.get(key, default)
         name = f"KAFKA_HEALTH_{key.upper()}"
-        val = os.getenv(name)
-        if not val:
-            return configured
-        try:
-            return type(default)(val)
-        except ValueError:
-            wanted = "a whole number" if isinstance(default, int) else "a number"
-            warn_ignored(name, val, wanted, configured)
-            return configured
+        return number_or_default(name, os.getenv(name) or None, health_config.get(key, default), type(default))
 
     return {
         "warning_rate_limit_sec": _get("warning_rate_limit_sec", 60),

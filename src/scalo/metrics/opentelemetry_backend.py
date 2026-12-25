@@ -35,11 +35,11 @@ Configuration (settings.yaml):
 
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from scalo._ignored import warn_ignored
+from scalo._ignored import number_or_default
 
 from .._bools import read_bool
 from ..logger import logger
@@ -158,8 +158,18 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
     endpoint = endpoint_env if endpoint_env is not None else configured_endpoint
     endpoint = (endpoint or "").strip()
 
-    interval = _millis("OTEL_METRIC_EXPORT_INTERVAL", otel_config, "export_interval_millis", 60_000)
-    timeout = _millis("OTEL_METRIC_EXPORT_TIMEOUT", otel_config, "export_timeout_millis", 10_000)
+    interval = number_or_default(
+        "metrics.otel.export_interval_millis", otel_config.get("export_interval_millis"), 60_000, int
+    )
+    interval = number_or_default(
+        "OTEL_METRIC_EXPORT_INTERVAL", os.environ.get("OTEL_METRIC_EXPORT_INTERVAL") or None, interval, int
+    )
+    timeout = number_or_default(
+        "metrics.otel.export_timeout_millis", otel_config.get("export_timeout_millis"), 10_000, int
+    )
+    timeout = number_or_default(
+        "OTEL_METRIC_EXPORT_TIMEOUT", os.environ.get("OTEL_METRIC_EXPORT_TIMEOUT") or None, timeout, int
+    )
 
     from ..config import get_app_env
 
@@ -175,24 +185,6 @@ def resolve_otel_config(otel_config: dict[str, Any] | None) -> ResolvedOtelConfi
         deployment_environment=get_app_env(),
         tls=otel_config.get("tls"),
     )
-
-
-def _millis(env_name: str, otel_config: Mapping[str, Any], key: str, default: int) -> int:
-    """Read a millisecond env var, else ``key`` from the config, else ``default``."""
-    value = otel_config.get(key)
-    used = default
-    if value is not None:
-        try:
-            used = int(value)
-        except TypeError, ValueError, OverflowError:
-            warn_ignored(f"metrics.otel.{key}", value, "a whole number", default)
-    raw = os.environ.get(env_name)
-    if raw:
-        try:
-            return int(raw)
-        except ValueError:
-            warn_ignored(env_name, raw, "a whole number", used)
-    return used
 
 
 def _create_otlp_exporter(

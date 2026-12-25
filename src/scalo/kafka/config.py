@@ -18,12 +18,8 @@ Supports loading configuration from common file formats:
 - .ini - INI format with [kafka] section
 """
 
-import contextlib
 import json
 import os
-import re
-import ssl
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
