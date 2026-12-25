@@ -63,7 +63,7 @@ def _is_blocking_call(call: ast.Call) -> str | None:
     f = call.func
 
     # time.sleep / time.monotonic_ns blocks
-    if _attr_matches_dotted(call, "time.sleep"):
+    if _attr_matches_dotted(f, "time.sleep"):
         return "time.sleep(...)"
 
     # subprocess
@@ -93,7 +93,7 @@ def _is_blocking_call(call: ast.Call) -> str | None:
         return "urlopen(...)"
 
     # sync psycopg.connect
-    if _attr_matches_dotted(call, "psycopg.connect"):
+    if _attr_matches_dotted(f, "psycopg.connect"):
         return "psycopg.connect(...)  [use AsyncConnection.connect]"
 
     # Sync-sibling pattern: self.X_sync(...) inside async def is the
@@ -107,7 +107,7 @@ def _is_blocking_call(call: ast.Call) -> str | None:
         return f"self.{f.attr}(...)  [use make_async or run_blocking]"
 
     # pickle file ops
-    if _attr_matches_dotted(call, "pickle.load") or _attr_matches_dotted(call, "pickle.dump"):
+    if _attr_matches_dotted(f, "pickle.load") or _attr_matches_dotted(f, "pickle.dump"):
         return "pickle.load/dump(...)"
 
     return None
@@ -176,11 +176,7 @@ def _scan_async_function(fn: ast.AsyncFunctionDef) -> list[tuple[int, str]]:
 # extraction of make_async / run_blocking lands. Each entry must include
 # a tracking note. Add the file:line precisely; the test fails on any
 # UNRECOGNISED finding.
-KNOWN_UNFIXED: dict[str, set[tuple[int, str]]] = {
-    # tracked in TODO.md "Async correctness" -- converting to make_async
-    "src/scalo/secrets/providers/file.py": set(),
-    "src/scalo/secrets/providers/openbao.py": set(),
-}
+KNOWN_UNFIXED: dict[str, set[tuple[int, str]]] = {}
 
 
 def _all_findings() -> dict[Path, list[tuple[int, str]]]:
