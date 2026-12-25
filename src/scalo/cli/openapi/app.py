@@ -322,7 +322,9 @@ class SpecCli:
 
     def _build_tree(self, tags: Mapping[str, str]) -> _Group:
         root = _Group()
-        for operation in sorted(self.operations, key=lambda op: (op.hierarchy, op.verb, op.method)):
+        aliased: list[tuple[_Group, Operation]] = []
+        # Of two that give one name, such as /jobs/_cancel and /jobs/cancel, the one spelt like it has it.
+        for operation in sorted(self.operations, key=lambda op: (op.hierarchy, op.verb, op.respelt, op.method)):
             if operation.hidden:
                 continue
             group = self._ensure(root, operation.hierarchy)
@@ -337,6 +339,9 @@ class SpecCli:
                     name = f"{operation.verb}-{operation.method}-{index}"
                     index += 1
             group.commands[name] = _Command(operation=operation)
+            aliased.append((group, operation))
+        # Last, so an alias never takes another command's name.
+        for group, operation in aliased:
             for alias in operation.aliases:
                 if alias not in group.names():
                     group.commands[alias] = _Command(operation=operation, hidden=True)
@@ -444,7 +449,8 @@ class SpecCli:
                 continue
             if arg == "--":
                 break
-            if arg.startswith("-"):
+            # A lone hyphen is a word: the group a path such as /-/healthy makes.
+            if arg.startswith("-") and arg != "-":
                 skip = not names and _takes_next_word(arg)
                 continue
             names.append(arg)

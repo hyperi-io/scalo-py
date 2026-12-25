@@ -36,7 +36,7 @@ from scalo._openapi import (
 )
 
 from .documents import DocumentError, read_document
-from .naming import collection_key, derive_group_and_verb, kebab
+from .naming import collection_key, derive_group_and_verb, kebab, loses_hyphen
 from .transport import Transport, UrllibTransport
 
 _LOCATIONS = ("path", "query", "header")
@@ -96,6 +96,7 @@ class Operation:
         response_schema: The resolved first 2xx JSON response schema.
         paginated: A token-paged list: ``page_token`` in, ``items`` and
             ``next_page_token`` out.
+        respelt: The group or verb is the spec's name less a leading hyphen.
     """
 
     operation_id: str
@@ -115,6 +116,7 @@ class Operation:
     body_schema: dict[str, Any] | None = None
     response_schema: dict[str, Any] | None = None
     paginated: bool = False
+    respelt: bool = False
 
     @property
     def command_path(self) -> tuple[str, ...]:
@@ -278,21 +280,21 @@ def _strings(value: Any) -> tuple[str, ...]:
 
 def _place(
     op: Mapping[str, Any], path: str, method: str, collections: set[str], base_path: str | None
-) -> tuple[tuple[str, ...], str]:
-    """The group path and verb: ``x-scalo`` first, then a dotted operationId, then the path."""
+) -> tuple[tuple[str, ...], str, bool]:
+    """The group path, verb and ``respelt``: ``x-scalo`` first, then a dotted operationId, then the path."""
     extension = op.get(EXTENSION)
     if isinstance(extension, Mapping):
         hierarchy, verb = extension.get("hierarchy"), extension.get("verb")
         if isinstance(hierarchy, list) and isinstance(verb, str) and verb:
             names = _strings(hierarchy)
             if len(names) == len(hierarchy):
-                return tuple(kebab(name) for name in names), kebab(verb)
+                return tuple(kebab(name) for name in names), kebab(verb), any(map(loses_hyphen, (*names, verb)))
     operation_id = op.get("operationId")
     if isinstance(operation_id, str) and _DOTTED_ID.match(operation_id):
         *groups, verb = operation_id.split(".")
-        return tuple(kebab(name) for name in groups), kebab(verb)
+        return tuple(kebab(name) for name in groups), kebab(verb), any(map(loses_hyphen, (*groups, verb)))
     groups, verb = derive_group_and_verb(path, method, collections, base_path)
-    return tuple(groups), verb
+    return tuple(groups), verb, any(map(loses_hyphen, path.split("/")))
 
 
 def _paginated(parameters: tuple[Field, ...], response: dict[str, Any] | None, resolver: RefResolver) -> bool:
@@ -312,7 +314,7 @@ def _operation(
     collections: set[str],
     base_path: str | None,
 ) -> Operation:
-    hierarchy, verb = _place(op, path, method, collections, base_path)
+    hierarchy, verb, respelt = _place(op, path, method, collections, base_path)
     extension = mapping(op.get(EXTENSION))
     cli = mapping(extension.get("cli"))
     read_only = extension.get("read_only")
@@ -326,6 +328,7 @@ def _operation(
         path=path,
         hierarchy=hierarchy,
         verb=verb,
+        respelt=respelt,
         summary=str(op.get("summary") or ""),
         description=str(op.get("description") or ""),
         tags=_strings(op.get("tags")),
