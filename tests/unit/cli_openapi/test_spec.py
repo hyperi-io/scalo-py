@@ -11,6 +11,7 @@
 import json
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -115,12 +116,52 @@ class TestNaming:
             ("CIDRs", "cidrs"),
             ("blockedCIDRs", "blocked-cidrs"),
             ("_internal", "internal"),
+            ("cancel_", "cancel-"),
             ("-", "-"),
             ("", ""),
         ],
     )
-    def test_kebab_is_lower_case_with_no_outer_hyphen(self, name, expected):
+    def test_kebab_is_lower_case_with_no_leading_hyphen(self, name, expected):
         assert kebab(name) == expected
+
+    @pytest.mark.parametrize("names", [("cancel", "_cancel"), ("_cancel", "cancel")])
+    @pytest.mark.parametrize("source", ["path", "x-scalo"])
+    def test_a_name_that_only_strips_to_another_never_takes_it(self, names, source):
+        paths: dict[str, Any] = {"/jobs": {"get": {"responses": {}}}}
+        for name in names:
+            # DELETE sorts before POST, so the method alone would give _cancel the name.
+            method = "post" if name == "cancel" else "delete"
+            operation: dict[str, Any] = {"summary": name, "responses": {}}
+            path = f"/jobs/{name}"
+            if source == "x-scalo":
+                path, operation["x-scalo"] = f"/{method}", {"hierarchy": ["jobs"], "verb": name}
+            paths[path] = {method: operation}
+        cli = SpecCli({"openapi": "3.1.0", "paths": paths}, name="w")
+
+        placed = cli._tree.groups["jobs"].commands["cancel"].operation
+        assert placed is not None
+        assert placed.summary == "cancel"
+        assert len(cli.command_paths()) == 3
+
+    def test_an_alias_never_takes_a_commands_name(self):
+        def verb(name: str, **cli: Any) -> dict[str, Any]:
+            return {"post": {"responses": {}, "x-scalo": {"hierarchy": ["jobs"], "verb": name, "cli": cli}}}
+
+        spec = {"openapi": "3.1.0", "paths": {"/a": verb("abort", aliases=["_cancel", "stop"]), "/c": verb("cancel")}}
+        commands = SpecCli(spec, name="w")._tree.groups["jobs"].commands
+
+        paths = {name: command.operation.path for name, command in commands.items() if command.operation}
+        assert paths == {"abort": "/a", "stop": "/a", "cancel": "/c"}
+
+    def test_a_lone_hyphen_segment_is_a_group(self, capsys):
+        spec = {"openapi": "3.1.0", "paths": {"/-/healthy": {"get": {"summary": "Whether it is up", "responses": {}}}}}
+        cli = SpecCli(spec, name="w")
+        (path,) = cli.command_paths()
+
+        with pytest.raises(SystemExit) as done:
+            cli.main([*path, "--help"])
+        assert (path[0], done.value.code) == ("-", 0)
+        assert "Whether it is up" in capsys.readouterr().out
 
     def test_an_explicit_base_path(self):
         assert api_segments("/svc/v2/things", "/svc/v2") == ["things"]
@@ -268,9 +309,10 @@ class TestLoad:
 
     def test_a_byte_order_mark_is_skipped(self, tmp_path):
         path = tmp_path / "spec.json"
-        path.write_bytes(b'\xef\xbb\xbf{"openapi": "3.1.0", "paths": {}}')
+        # The YAML reader, which takes a mark, would read the number as text.
+        path.write_bytes(b'\xef\xbb\xbf{"openapi": "3.1.0", "paths": {}, "x-limit": 1e3}')
 
-        assert load_spec(path) == {"openapi": "3.1.0", "paths": {}}
+        assert load_spec(path) == {"openapi": "3.1.0", "paths": {}, "x-limit": 1000.0}
 
     def test_a_document_that_is_not_utf8_is_refused(self, tmp_path):
         path = tmp_path / "spec.json"

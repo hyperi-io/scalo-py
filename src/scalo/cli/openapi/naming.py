@@ -39,11 +39,20 @@ def kebab(name: str) -> str:
     """``name`` in lower kebab-case.
 
     ``backing_services``, ``BackingServices`` and ``Backing_Services`` all give ``backing-services``.
-    Outer hyphens go, because a command named ``-cidrs`` reads as an option. A name
+    Leading hyphens go, because a command named ``-cidrs`` reads as an option. A name
     that is only hyphens, such as the ``-`` in ``/-/healthy``, keeps them.
     """
-    kebabed = xform_name(name.replace("_", "-"), "-").replace("_", "-").lower()
-    return kebabed.strip("-") or kebabed
+    kebabed = _hyphenated(name)
+    return kebabed.lstrip("-") or kebabed
+
+
+def loses_hyphen(name: str) -> bool:
+    """Whether :func:`kebab` drops a leading hyphen of ``name``, so that another name may be spelt like it."""
+    return kebab(name) != _hyphenated(name)
+
+
+def _hyphenated(name: str) -> str:
+    return xform_name(name.replace("_", "-"), "-").replace("_", "-").lower()
 
 
 def api_segments(path: str, base_path: str | None = None) -> list[str]:
