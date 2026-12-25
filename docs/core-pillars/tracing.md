@@ -55,7 +55,7 @@ report every service in the fleet as "scalo". The name `setup()` is given wins o
 On the `http` protocol the signal path (`/v1/traces`) is appended to a
 generic or configured endpoint for you, for the same reason as metrics.
 
-### Over TLS
+## Over TLS
 
 An `https://` endpoint on `protocol: http` runs on scalo's [TLS profiles](../api/crypto.md), `cnsa2` unless `tls` names another. `metrics.otel.tls` takes the same keys for metric push:
 
