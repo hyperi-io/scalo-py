@@ -9,21 +9,12 @@
 """The logger reads its settings from the config, so whatever loading the config logs has no sink yet."""
 
 import logging
+import logging.handlers
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 
 __all__ = ["hold_log"]
-
-
-class _Holder(logging.Handler):
-    """Keeps each record it is given."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.records: list[logging.LogRecord] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.records.append(record)
 
 
 @contextmanager
@@ -37,11 +28,12 @@ def hold_log() -> Generator[None]:
     if root.handlers:
         yield
         return
-    holder = _Holder()
+    holder = logging.handlers.BufferingHandler(sys.maxsize)
     root.addHandler(holder)
     try:
         yield
     finally:
         root.removeHandler(holder)
-        for record in holder.records:
-            logging.getLogger(record.name).handle(record)
+        for record in holder.buffer:
+            # The root's handlers alone, because one on the record's own logger has written it.
+            root.handle(record)

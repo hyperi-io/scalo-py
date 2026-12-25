@@ -168,7 +168,9 @@ class TestImportWithoutMetricsExtra:
     `import scalo` crashes here.
     """
 
-    def _run_with_blocked(self, *blocked: str, backend: str | None = None) -> subprocess.CompletedProcess[str]:
+    def _run_with_blocked(
+        self, *blocked: str, backend: str | None = None, service: bool = False
+    ) -> subprocess.CompletedProcess[str]:
         code = textwrap.dedent(
             f"""
             import sys
@@ -190,6 +192,18 @@ class TestImportWithoutMetricsExtra:
             import scalo
             assert scalo.__version__, "scalo imported but has no __version__"
 
+            if {service}:
+                from scalo.cli import ServiceApp, VersionInfo
+
+                class App(ServiceApp):
+                    name = "regression"
+                    env_prefix = "REGRESSION"
+                    serve_observability = False
+                    def version_info(self): return VersionInfo(self.name, "0.1.0")
+                    def run_service(self, config): print("OK")
+
+                App().cli(["run"])
+
             # The metrics manager must degrade to disabled, never crash.
             from scalo.metrics import create_metrics
             m = create_metrics("regression", enable_auto_update=False)
@@ -203,7 +217,7 @@ class TestImportWithoutMetricsExtra:
             text=True,
             encoding="utf-8",
             env={k: v for k, v in os.environ.items() if k != "METRICS_BACKEND"}
-            | ({"METRICS_BACKEND": backend} if backend else {}),
+            | ({"REGRESSION_METRICS_BACKEND" if service else "METRICS_BACKEND": backend} if backend else {}),
         )
 
     def test_import_scalo_without_psutil(self):
@@ -212,9 +226,12 @@ class TestImportWithoutMetricsExtra:
         assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
         assert "OK" in result.stdout
 
+    @pytest.mark.parametrize("service", [False, True], ids=["create_metrics", "run"])
     @pytest.mark.parametrize(("backend", "errors"), [(None, 0), ("opentelemetry", 1)], ids=["default", "chosen"])
-    def test_only_a_chosen_backend_that_is_missing_logs_an_error(self, backend, errors):
-        result = self._run_with_blocked("psutil", "prometheus_client", "opentelemetry", backend=backend)
+    def test_only_a_chosen_backend_that_is_missing_logs_an_error(self, backend, errors, service):
+        result = self._run_with_blocked(
+            "psutil", "prometheus_client", "opentelemetry", backend=backend, service=service
+        )
         logged = result.stdout + result.stderr
         assert result.returncode == 0, logged
         assert logged.count("OpenTelemetry backend not available") == errors, logged

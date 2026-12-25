@@ -8,15 +8,19 @@
 """``run`` falls back on a value it can't read and says so, and ``config-check`` fails and names it."""
 
 import json
+import logging
+import logging.handlers
 import os
 import subprocess
 import sys
 
 import pytest
+from common.log_capture import preserved_stdlib_logging
 
 from scalo._env_compat import control_flag
 from scalo._ignored import ignored_settings
 from scalo.cli import ServiceApp, VersionInfo
+from scalo.cli._held_log import hold_log
 from scalo.kafka.health import _get_health_config
 from scalo.secrets.manager import _vault_timeout
 
@@ -36,7 +40,9 @@ class _App(ServiceApp):
 def _plain_env(monkeypatch, tmp_path):
     """Start from no log settings, in a directory with no settings file."""
     for name in ("LOG_LEVEL", "LOG_FORMAT"):
-        monkeypatch.delenv(name, raising=False)
+        # Set first, because the CLI exports both and only a recorded name is put back.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
     monkeypatch.chdir(tmp_path)
 
 
@@ -52,9 +58,11 @@ UNREADABLE = [
     ("LOG_FORMAT", "nonsense", "logger.format"),
     ("IGNORED_LOGGER__MAX_LINE_BYTES", "nonsense", "logger.max_line_bytes"),
     ("IGNORED_LOGGER__MAX_LINE_BYTES", "-1", "logger.max_line_bytes"),
+    ("IGNORED_LOGGER__MAX_LINE_BYTES", ".inf", "logger.max_line_bytes"),
     ("IGNORED_LOGGER__BUFFER__ENABLED", "nonsense", "logger.buffer.enabled"),
     ("IGNORED_LOGGER__BUFFER__MAX_RECORDS", "nonsense", "logger.buffer.max_records"),
     ("IGNORED_LOGGER__SCRUB__METRICS_TYPE_CARDINALITY_CAP", "nonsense", "logger.scrub.metrics_type_cardinality_cap"),
+    ("IGNORED_LOGGER__SCRUB__METRICS_TYPE_CARDINALITY_CAP", ".inf", "logger.scrub.metrics_type_cardinality_cap"),
     ("LOG_THROTTLE_ENABLED", "nonsense", "LOG_THROTTLE_ENABLED"),
     ("LOG_THROTTLE_RATE", "nonsense", "LOG_THROTTLE_RATE"),
     ("IGNORED_OTEL_TRACING__ENABLED", "nonsense", "otel_tracing.enabled"),
@@ -110,6 +118,35 @@ def test_config_check_rejects_what_run_rejects(monkeypatch, capsys, name, value,
 
     assert code == 1
     assert reason in err
+
+
+@pytest.mark.parametrize("section", ["otel_tracing", "metrics.otel"])
+@pytest.mark.parametrize(
+    ("protocol", "tls", "reason"),
+    [
+        ("http", "{ca_path: /x}", "tls: `ca_path` is removed"),
+        ("http", "{trust: bundle}", "tls.trust bundle needs a CA file"),
+        ("grpc", "{profile: cnsa2-strict}", "need protocol: http"),
+        ("http", "{ca_paths: /missing.pem}", ""),
+    ],
+    ids=["removed-key", "no-ca", "grpc-profile", "file-not-looked-for"],
+)
+def test_config_check_rejects_a_tls_section_run_turns_export_off_for(
+    monkeypatch, capsys, tmp_path, section, protocol, tls, reason
+):
+    # A `*_FILE` or an exported endpoint would outrank the file.
+    for name in ("", "TRACES_", "METRICS_"):
+        monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{name}ENDPOINT", raising=False)
+        monkeypatch.delenv(f"OTEL_EXPORTER_OTLP_{name}PROTOCOL", raising=False)
+    body = f"{{endpoint: 'https://c:4318', protocol: {protocol}, tls: {tls}}}"
+    text = f"otel_tracing: {body}" if section == "otel_tracing" else f"metrics: {{otel: {body}}}"
+    config = tmp_path / "app.yaml"
+    config.write_text(text, encoding="utf-8")
+
+    code, err = _config_check(capsys, "--config", str(config))
+
+    assert code == bool(reason), err
+    assert not reason or f"{section}: {reason}" in err or f"{section}: tls.profile and tls.exception {reason}" in err
 
 
 @pytest.mark.parametrize(
@@ -211,6 +248,32 @@ def test_run_logs_what_it_warned_about_before_the_logger(tmp_path):
     messages = [line["fields"]["message"] for line in warnings]
     for part in ("HELD_OTHER is not UTF-8", "`logging` is renamed `logger`", "logger.max_line_bytes: 'nonsense'"):
         assert len([m for m in messages if part in m]) == 1, messages
+    targets = {line["target"] for line in warnings}
+    assert "scalo._ignored" in targets
+    assert "scalo.cli._held_log" not in targets
+
+
+def test_a_held_warning_is_written_once_by_an_app_handler():
+    seen = logging.handlers.BufferingHandler(sys.maxsize)
+    app_logger = logging.getLogger("held.app")
+    app_logger.addHandler(seen)
+    with preserved_stdlib_logging():
+        root = logging.getLogger()
+        for existing in list(root.handlers):
+            root.removeHandler(existing)
+        with hold_log():
+            app_logger.warning("early")
+            root.addHandler(logging.NullHandler())
+    app_logger.removeHandler(seen)
+    assert [record.getMessage() for record in seen.buffer] == ["early"]
+
+
+def test_a_startup_that_fails_still_shows_the_warnings_held_for_the_logger(tmp_path):
+    done = _run_in_a_new_process(tmp_path, HELD_OTHER=os.fsdecode(b"a\xff"), HELD_LOGGER__SCRUB="false")
+
+    assert done.returncode == 1
+    assert "HELD_OTHER is not UTF-8" in done.stderr
+    assert "service ran" not in done.stdout
 
 
 def test_a_config_that_fails_to_load_still_shows_its_warnings(tmp_path):
