@@ -215,11 +215,11 @@ class ReconnectingResilience:
         try:
             outage, stale = self._note_failure(first_exc, call, outage)
             if stale is not None:
-                self._wake(outage)
+                self._wake(outage, call)
             start = self._now()
             waking = outage is not None and outage.waking is True
             if not waking:
-                self._log_once("WARNING", "down", f"{self._name} unavailable - backing off to retry")
+                self._log_once("WARNING", "down", f"{self._name} unavailable - backing off to retry", call)
             wait = self._config.wait_initial
             last_exc: Exception = first_exc
             # The call that raised first_exc is attempt one, so the count is calls made, not retries.
@@ -254,7 +254,7 @@ class ReconnectingResilience:
                     outage, failed = self._note_failure(exc, call, outage)
                     if failed is not None:
                         stale = failed
-                        self._wake(outage)
+                        self._wake(outage, call)
                     wait = min(wait * self._config.wait_multiplier, self._config.wait_max)
                     continue
                 else:
@@ -268,6 +268,7 @@ class ReconnectingResilience:
             "ERROR",
             _cause(last_exc),
             f"{self._name} unavailable after resilience budget exhausted",
+            call,
             error=str(last_exc),
             budget_seconds=budget,
             attempts=attempts,
@@ -302,7 +303,7 @@ class ReconnectingResilience:
         self._show_outage(call)
         return outage, generation
 
-    def _wake(self, outage: _Outage | None) -> None:
+    def _wake(self, outage: _Outage | None, call: tuple[int, int]) -> None:
         """Ask the warm-up hook about ``outage``, unless it has answered or another caller is asking."""
         hook = self._on_connect_failure
         if hook is None:
@@ -318,7 +319,9 @@ class ReconnectingResilience:
             try:
                 answer = bool(hook())
             except Exception as exc:
-                self._log_once("WARNING", ("hook", _cause(exc)), f"{self._name} warm-up hook failed", error=str(exc))
+                self._log_once(
+                    "WARNING", ("hook", _cause(exc)), f"{self._name} warm-up hook failed", call, error=str(exc)
+                )
                 answer = False
         finally:
             # A hook that dies on a BaseException leaves no answer, so the next caller to fail asks again.
@@ -332,7 +335,7 @@ class ReconnectingResilience:
                     self._state = OutageState.WAKING if outage.waking else OutageState.TRANSIENT
                 self._changed.notify_all()
         if answer:
-            self._log_once("INFO", "waking", f"{self._name} warming up (auto-wake fired) - waiting, not dead")
+            self._log_once("INFO", "waking", f"{self._name} warming up (auto-wake fired) - waiting, not dead", call)
 
     def _await_wake(self, outage: _Outage | None, deadline: float) -> bool:
         """Wait for a running hook's answer, and return True when a wake is on or still being asked for."""
@@ -396,14 +399,18 @@ class ReconnectingResilience:
             waking = self._outage is not None and self._outage.waking is True
             self._state = OutageState.WAKING if waking else OutageState.TRANSIENT
 
-    def _log_once(self, level: str, key: object, message: str, **fields: Any) -> None:
-        """Log ``message`` at ``level`` the first time this outage has ``key``, and at debug after that."""
+    def _log_once(self, level: str, key: object, message: str, call: tuple[int, int], **fields: Any) -> None:
+        """Log ``message`` at ``level`` the first time this outage has ``key``, and at debug after that.
+
+        A ``call`` a peer has succeeded since tells of an outage that may be over, so it logs at debug too.
+        """
         with self._lock:
-            if not self._logged:
-                self._logged_since = next(self._sequence)
-            repeat = key in self._logged
-            self._logged.add(key)
-        logger.opt(depth=1).log("DEBUG" if repeat else level, message, **fields)
+            quiet = call[1] < self._healthy_at or key in self._logged
+            if not quiet:
+                if not self._logged:
+                    self._logged_since = next(self._sequence)
+                self._logged.add(key)
+        logger.opt(depth=1).log("DEBUG" if quiet else level, message, **fields)
 
     def _mark_healthy(self, call: tuple[int, int], *, attempts: int, was_waking: bool) -> None:
         with self._lock:
