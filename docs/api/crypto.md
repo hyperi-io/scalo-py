@@ -125,7 +125,7 @@ Files that don't load, such as a key that doesn't match or needs a passphrase, l
 
 Pass a `MetricsManager` as `metrics=` to count reloads in `tls_certificate_reloads_total`, labelled `result`: `success` or `failure`. Alert on `failure`, which climbs well before the old certificate expires.
 
-`set_alpn_protocols` on the context survives a reload. Any other change you make to it is lost at the first one, so pass `reload_interval_secs=0` if you need one.
+ALPN protocols, `options`, `verify_mode` and `verify_flags` you set on the context survive a reload. Anything else you load into it, such as a CRL, is lost at the first one, so pass `reload_interval_secs=0` if you need one.
 
 A scalo-rs `ServerTls` polls on a timer, so it reloads with no traffic. scalo-py reloads and counts only when a client connects.
 

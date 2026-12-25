@@ -216,6 +216,16 @@ def test_a_pair_that_does_not_load_keeps_the_old_one_and_is_tried_again(mount, c
     assert _shake(client, server).serial == new.serial
 
 
+def test_a_fault_that_comes_back_is_logged_again(mount, client, old, new, ca, caplog):
+    server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
+    for _ in range(2):
+        mount.write(new.cert, old.key, ca)
+        _shake(client, server)
+        mount.write(new.cert, new.key, ca)
+        assert _shake(client, server).serial == new.serial
+    assert len([record for record in caplog.records if "reload failed" in record.getMessage()]) == 2
+
+
 def test_a_removed_client_ca_stops_a_client_that_resumes_its_session(mount, client, old, tmp_path_factory):
     other = Pki(tmp_path_factory.mktemp("other"), "next client CA")
     server = server_ssl_context(
@@ -258,6 +268,26 @@ def test_alpn_protocols_survive_a_reload(mount, client, old, new, ca):
         assert _agreed(client, server) == protocol
         mount.write(leaf.cert, leaf.key, ca)
         assert _agreed(client, server) == protocol
+
+
+def test_relative_paths_reload_after_a_change_of_directory(monkeypatch, tmp_path_factory, mount, client, old, new, ca):
+    monkeypatch.chdir(Path(mount.cert).parent)
+    server = server_ssl_context(cert_file="tls.crt", key_file="tls.key", reload_interval_secs=EACH_TIME)
+    monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere"))
+    assert _shake(client, server).serial == old.serial
+    mount.write(new.cert, new.key, ca)
+    assert _shake(client, server).serial == new.serial
+
+
+def test_a_client_check_set_on_the_context_survives_a_reload(mount, client, old, new, ca):
+    """A renewal must not open a listener whose app asked for a client certificate itself."""
+    server = server_ssl_context(cert_file=mount.cert, key_file=mount.key, reload_interval_secs=EACH_TIME)
+    server.load_verify_locations(cafile=mount.ca)
+    server.verify_mode = ssl.CERT_REQUIRED
+    mount.write(new.cert, new.key, ca)
+
+    with pytest.raises(OSError):
+        _shake(client, server)
 
 
 def test_a_listening_socket_wrapped_after_a_reload_reloads_again(mount, client, old, new, ca):

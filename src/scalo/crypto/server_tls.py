@@ -110,6 +110,10 @@ class ReloadingServerContext(ssl.SSLContext):
             return
         if self._alpn is not None:
             fresh.set_alpn_protocols(self._alpn)
+        # An app may have asked for a client certificate or a CRL check on the context it was given.
+        fresh.options = self.options
+        fresh.verify_flags = self.verify_flags
+        fresh.verify_mode = self.verify_mode
         self._current, self._stamps, self._failure = fresh, stamps, None
         logger.info("TLS certificate reloaded: %s", names)
         self._count("success")

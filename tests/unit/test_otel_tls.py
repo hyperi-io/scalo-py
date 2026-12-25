@@ -9,6 +9,8 @@
 
 import datetime
 import http.server
+import select
+import socket
 import ssl
 import threading
 from concurrent import futures
@@ -72,13 +74,16 @@ class _Collector:
 
     def __init__(self, context: ssl.SSLContext) -> None:
         self.requests: list[tuple[str, str | None, str | None, bool]] = []
-        requests = self.requests
+        self.clients: list[int] = []
+        requests, clients = self.requests, self.clients
 
         class Receiver(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 tls = self.connection
-                requests.append((self.path, tls.version(), tls.group(), bool(tls.getpeercert())))
+                client = tls.getpeercert()
+                requests.append((self.path, tls.version(), tls.group(), bool(client)))
+                clients.append(int(client["serialNumber"], 16) if client else 0)
                 self.send_response(200)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -145,6 +150,58 @@ def _export(signal: str, exporter: Any) -> bool:
         exporter.export(reader.get_metrics_data())
     exporter.shutdown()
     return exporter.gate.consecutive_failures == 0
+
+
+@pytest.fixture
+def connect_proxy():
+    """A loopback CONNECT proxy: its URL, and the targets it was asked for."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    targets: list[str] = []
+
+    def tunnel() -> None:
+        client, _address = listener.accept()
+        target = client.recv(65536).split()[1].decode("ascii")
+        targets.append(target)
+        host, port = target.rsplit(":", 1)
+        with client, socket.create_connection((host, int(port))) as upstream:
+            client.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+            other = {client: upstream, upstream: client}
+            while True:
+                for end in select.select(list(other), [], [], 5)[0]:
+                    data = end.recv(65536)
+                    if not data:
+                        return
+                    other[end].sendall(data)
+
+    thread = threading.Thread(target=tunnel, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{listener.getsockname()[1]}", targets
+    listener.close()
+    thread.join(5)
+
+
+def test_a_collector_behind_a_proxy_is_reached_on_cnsa2(monkeypatch, collector, pki, connect_proxy):
+    url, targets = connect_proxy
+    monkeypatch.setenv("HTTPS_PROXY", url)
+    for name in ("https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+
+    assert _export("TRACES", _exporter("TRACES", collector.endpoint, {"trust": "bundle", "ca_paths": pki.ca}))
+
+    assert targets == [collector.endpoint.removeprefix("https://")]
+    assert collector.requests == [("/v1/traces", "TLSv1.3", "MLKEM1024", False)]
+
+
+@pytest.mark.parametrize("source", ["section", "variable"])
+def test_a_bundle_leaves_the_os_store_out(monkeypatch, collector, pki, other_ca, source):
+    """``SSL_CERT_FILE`` is what OpenSSL loads as the OS store."""
+    monkeypatch.setenv("SSL_CERT_FILE", pki.ca)
+    assert _export("TRACES", _exporter("TRACES", collector.endpoint, {"ca_paths": other_ca}))
+
+    if source == "variable":
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", other_ca)
+    tls = {"trust": "bundle", "ca_paths": other_ca} if source == "section" else None
+    assert not _export("TRACES", _exporter("TRACES", collector.endpoint, tls))
 
 
 @pytest.mark.parametrize("signal", SIGNALS)
@@ -216,6 +273,35 @@ def test_a_client_certificate_reaches_the_collector(monkeypatch, pki, source):
         collector.stop()
 
 
+@pytest.mark.parametrize("signal", SIGNALS)
+def test_a_renewed_client_certificate_is_presented_at_the_next_export(tmp_path, monkeypatch, pki, logged, signal):
+    cert, key = pki.issue("renewal-collector")
+    collector = _Collector(server_ssl_context(cert_file=cert, key_file=key, ca_files=pki.ca, client_auth="required"))
+    served = tmp_path / "client.pem"
+    tls = {"trust": "bundle", "ca_paths": pki.ca, "client_cert_path": served.name, "client_key_path": served.name}
+    pairs = ["".join(Path(path).read_text(encoding="ascii") for path in pki.issue(name)) for name in ("first", "next")]
+    served.write_text(pairs[0], encoding="ascii")
+    monkeypatch.chdir(tmp_path)
+    session = http_session(collector.endpoint, tls, signal, "otel")
+    assert session is not None
+    monkeypatch.chdir(tmp_path.parent)
+
+    def presented() -> int:
+        assert session.post(f"{collector.endpoint}/v1/x", data=b"x").ok
+        return collector.clients[-1]
+
+    try:
+        first = presented()
+        served.write_text("half a file", encoding="ascii")
+        assert [presented(), presented()] == [first, first]
+        served.write_text(pairs[1], encoding="ascii")
+        assert presented() != first
+    finally:
+        collector.stop()
+    (warning,) = [line for line in logged if "keeping the ones in use" in line]
+    assert str(served) in warning
+
+
 @pytest.mark.parametrize("trust", ["native", "bundle", "variable"])
 def test_a_grpc_collector_is_reached_with_a_warning(monkeypatch, pki, logged, trust):
     import grpc
@@ -276,9 +362,28 @@ def test_a_plaintext_endpoint_ignores_the_certificate_variables(monkeypatch):
     assert grpc_credentials("http://localhost:4317", None, "TRACES", "otel_tracing") is None
 
 
-def test_a_missing_ca_file_fails_the_build(tmp_path):
-    with pytest.raises(OSError):
-        http_session("https://c:4318", {"ca_paths": str(tmp_path / "none.pem")}, "TRACES", "otel_tracing")
+@pytest.mark.parametrize("build", [http_session, grpc_credentials], ids=["http", "grpc"])
+@pytest.mark.parametrize("source", ["bundle", "native", "variable"])
+def test_a_ca_file_that_cant_be_read_fails_the_build_naming_it(monkeypatch, tmp_path, build, source):
+    missing = str(tmp_path / "none.pem")
+    tls = {"trust": source, "ca_paths": missing}
+    if source == "variable":
+        monkeypatch.setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", missing)
+        tls = None
+
+    with pytest.raises(OSError, match="none.pem"):
+        build("https://c:4318", tls, "TRACES", "otel_tracing")
+
+
+@pytest.mark.parametrize("content", [None, "not PEM"], ids=["missing", "malformed"])
+def test_a_client_certificate_that_cant_be_loaded_fails_the_build_naming_it(tmp_path, content):
+    pair = tmp_path / "client.pem"
+    if content:
+        pair.write_text(content, encoding="ascii")
+    tls = {"client_cert_path": str(pair), "client_key_path": str(pair)}
+
+    with pytest.raises(OSError, match="client.pem"):
+        http_session("https://c:4318", tls, "TRACES", "otel_tracing")
 
 
 def test_a_credential_providers_session_is_kept(monkeypatch, collector, pki):
