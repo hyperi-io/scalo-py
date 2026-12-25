@@ -50,7 +50,7 @@ _K3S_ARGS = (
 # At first boot two controllers race to record the kubernetes Service's address, and the loser stops the API
 # server a minute later ("already exists" in repairip.go). A second start finds the address recorded.
 _K3S_COMMAND = " ".join(("k3s", *_K3S_ARGS))
-_K3S_START = f"{_K3S_COMMAND} || exec {_K3S_COMMAND}"
+_K3S_START = f'{_K3S_COMMAND} || {{ echo "k3s exited $?, starting it once more" >&2; exec {_K3S_COMMAND}; }}'
 # Room for that minute and two starts.
 _READY_DEADLINE_SECS = 180.0
 _ADMIN = "scalo-test-admin"
