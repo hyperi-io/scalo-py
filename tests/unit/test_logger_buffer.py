@@ -8,13 +8,16 @@
 
 """scalo.logger.buffer: the contract shared with scalo-rs's log writer."""
 
+import _thread
 import io
 import json
 import os
 import select
+import signal
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -388,6 +391,61 @@ def test_flush_gives_up_on_a_stalled_loguru_queue_at_its_timeout(add_writer, mon
     stalled.release.set()
     assert flush(5)
     assert stalled.writes == ["held\n"]
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="needs SIGUSR1")
+def test_flush_in_a_handler_that_interrupted_a_thread_start(add_writer, monkeypatch):
+    """``threading.Thread.start()`` never returns there, because the interrupted code holds the registry's lock."""
+    monkeypatch.setattr(buffer, "_loguru_queued", True)
+    add_writer(_Stream())
+    logger.add(_Stream(), format="{message}", enqueue=True)
+    logger.info("line")
+    flushed: list[bool] = []
+    before = signal.signal(signal.SIGUSR1, lambda *_: flushed.append(flush(5)))
+    try:
+        with threading._active_limbo_lock:  # ty: ignore[missing-attribute]
+            signal.raise_signal(signal.SIGUSR1)
+    finally:
+        signal.signal(signal.SIGUSR1, before)
+    assert flushed == [True]
+
+
+def test_flushes_on_a_stalled_queue_share_one_thread(add_writer, monkeypatch):
+    monkeypatch.setattr(buffer, "_loguru_queued", True)
+    add_writer(_Stream())
+    stalled = _Stream(held=True)
+    logger.add(stalled, format="{message}", enqueue=True)
+    logger.info("held")
+    assert stalled.writing.wait(5)
+    before = _thread._count()
+    assert [flush(0.01) for _ in range(5)] == [False] * 5
+    assert _thread._count() == before + 1
+    stalled.release.set()
+    assert flush(5)
+
+
+def test_drain_keeps_its_timeout_while_the_last_report_is_stalled(add_writer):
+    stream = _Stream(held=True)
+    writer = add_writer(stream, WriterConfig(queue_max_bytes=100))
+    logger.info("in flight")
+    assert stream.writing.wait(5)
+    logger.info("queued")
+    logger.info("dropped" * 20)
+    writer._reported_at = time.monotonic()  # Inside the report interval, so the count waits for the end.
+    stream.release.set()
+    assert writer.drain(5)
+
+    stream.release.clear()
+    stream.writing.clear()
+    stopping = threading.Thread(target=writer.stop)
+    stopping.start()
+    assert stream.writing.wait(5)
+    started = time.monotonic()
+    assert not writer.drain(0.1)
+    assert time.monotonic() - started < 2
+    stream.release.set()
+    stopping.join(5)
+    assert stream.writes[-1] == _report({"INFO": 1})
 
 
 def test_flush_returns_when_its_caller_interrupted_a_log_call(add_writer, monkeypatch):

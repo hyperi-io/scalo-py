@@ -115,6 +115,15 @@ def test_calling_setup_twice_leaves_one_intercept_handler(monkeypatch):
     assert [record["fields"]["message"] for record in _json_lines(stream)] == ["once"]
 
 
+def test_a_second_setup_shows_a_warning_about_its_settings(monkeypatch):
+    stream = _setup(monkeypatch)
+    monkeypatch.setenv("LOG_THROTTLE_ENABLED", "1")
+    monkeypatch.setenv("LOG_THROTTLE_BURST", "second-setup")
+    setup(otel_tracing=False)
+    (record,) = _json_lines(stream)
+    assert "LOG_THROTTLE_BURST: 'second-setup'" in record["fields"]["message"]
+
+
 def test_uvicorn_loggers_lose_their_own_handlers_and_propagate(monkeypatch):
     elsewhere = io.StringIO()
     for name in SELF_HANDLING_LOGGERS:

@@ -281,19 +281,19 @@ class LogWriter:
             with self._condition:
                 while not self._queue and not self._stopping:
                     self._condition.wait()
-                if not self._queue:
-                    lines = self._take_report(final=True)
-                    if lines:
-                        self._send(lines)
-                    return
+                last = not self._queue
                 lines = self._take_buffer()
-                lines.extend(self._take_report(final=False))
+                lines.extend(self._take_report(final=last))
                 self._writing = True
                 self._condition.notify_all()
-            self._send(lines)
+            # Sent with the lock free, or a stalled stream would hold drain() past its timeout.
+            if lines:
+                self._send(lines)
             with self._condition:
                 self._writing = False
                 self._condition.notify_all()
+            if last:
+                return
 
     def _take_buffer(self) -> list[tuple[str, int]]:
         limit = self._config.max_records if self._config.buffered else 1
@@ -337,6 +337,9 @@ def _increment(counter: Any, **labels: str) -> None:
 
 
 _loguru_queued = False
+# The flush() calls waiting for loguru's queues, and the lock the one thread that empties them holds.
+_awaiting: deque[threading.Event] = deque()
+_completing = _thread.allocate_lock()
 
 
 def set_loguru_queued(queued: bool) -> None:
@@ -369,13 +372,28 @@ def _complete_on_a_thread(completed: threading.Event) -> None:
     """
 
     def complete() -> None:
-        logger.complete()
-        completed.set()
+        more = True
+        while more:
+            events = [_awaiting.popleft() for _ in range(len(_awaiting))]
+            try:
+                logger.complete()
+            finally:
+                _completing.release()
+            for event in events:
+                event.set()
+            # A flush() that found the lock held left its event to this thread.
+            more = bool(_awaiting) and _completing.acquire(blocking=False)
 
+    _awaiting.append(completed)
+    # One thread at a time, so flush() calls on a stalled queue don't pile up threads.
+    if not _completing.acquire(blocking=False):
+        return
     # A threading.Thread doesn't run until the handler returns, if its signal interrupted another start().
     # RuntimeError is the process's thread limit, and flush() then returns False.
-    with contextlib.suppress(RuntimeError):
+    try:
         _thread.start_new_thread(complete, ())
+    except RuntimeError:
+        _completing.release()
 
 
 def _pipe_limit(stream) -> int | None:
@@ -405,6 +423,10 @@ def _chunks(lines: list[tuple[str, int]], limit: int | None) -> Iterator[str]:
 
 
 def _restart_writers() -> None:
+    global _completing
+    # The parent's completion thread is gone in the child, still holding the lock.
+    _completing = _thread.allocate_lock()
+    _awaiting.clear()
     for writer in list(_writers):
         writer._restart_after_fork()
 
