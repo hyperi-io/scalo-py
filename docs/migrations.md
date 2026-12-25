@@ -8,6 +8,8 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 `config-check` exits 1 and names each logger, tracing, metrics or version check setting whose value can't be read, such as `otel_tracing.sample_ratio: lots`. It called that config valid. `run` still starts on the same values as before, and logs a warning for each one. The exception is an unreadable `metrics.otel.export_interval_millis` or `export_timeout_millis`, which now uses its default and used 0 before.
 
+It also fails on an `otel_tracing.tls` or `metrics.otel.tls` section the exporter would reject.
+
 A warning from loading the config, such as a variable that isn't UTF-8, is logged through the scalo logger. It went to stderr as plain text, so a JSON log had a line that wasn't JSON.
 
 **Consumer adjustment** -- a CI step that runs `config-check` can fail on a value that was ignored before. Correct the setting it names.
@@ -16,19 +18,21 @@ A warning from loading the config, such as a variable that isn't UTF-8, is logge
 
 A server context reads its certificate, key and client CA files again when they change, at most once every 30 seconds. It read them once, so a server that outlived its certificate served an expired one. See [api/crypto.md](api/crypto.md#certificate-reload).
 
-**Consumer adjustment** -- pass `metrics=` to count reloads. Pass `reload_interval_secs=0` if you delete the files after startup, or change the returned context beyond its ALPN protocols.
+**Consumer adjustment** -- pass `metrics=` to count reloads. Pass `reload_interval_secs=0` if you delete the files after startup, or load anything more into the returned context, such as a CRL. ALPN protocols, `options`, `verify_mode` and `verify_flags` you set on it are kept.
 
 ## 2.32.56 -- OTLP export over https runs on scalo's TLS profile (BEHAVIOUR CHANGE)
 
 Span and metric export to an `https://` endpoint over `protocol: http` runs on `cnsa2`. It ran on the OTel SDK's TLS, which took any public certificate. `otel_tracing.tls` and `metrics.otel.tls` set the CA, the client certificate and an exception. See [core-pillars/tracing.md](core-pillars/tracing.md#over-tls).
 
-Export over gRPC keeps grpcio's TLS and logs a warning for an `https://` endpoint. A plaintext endpoint, the default included, is unchanged.
+Export over gRPC keeps grpcio's TLS and logs a warning for an `https://` endpoint. A CA or client certificate file named by an `OTEL_EXPORTER_OTLP_*` variable that can't be read turns the export off. A plaintext endpoint, the default included, is unchanged.
 
 **Consumer adjustment** -- for a collector on a public CA, set `exception: public-rest` in both `tls` sections. Name a private CA in `ca_paths` or `OTEL_EXPORTER_OTLP_CERTIFICATE`, not `REQUESTS_CA_BUNDLE`.
 
 ## 2.32.56 -- A text log indents its tracebacks (BEHAVIOUR CHANGE)
 
 Each line of a traceback in a text log starts with 4 spaces, on the console and in a log file. A line break in an exception message started a line that could pass for a log record. JSON lines are unchanged.
+
+A control character in a traceback, and a bidirectional override or isolate anywhere in a text line, is written as its `\uXXXX` escape. The same goes for text a generated CLI prints.
 
 **Consumer adjustment** -- change a parser that looks for `Traceback` at the start of a line.
 
@@ -40,9 +44,15 @@ An OpenAPI spec that isn't UTF-8 raises `SpecError`. A log level name with a let
 
 **Consumer adjustment** -- regenerate the artefacts if a label has text outside ASCII.
 
+## 2.32.56 -- A service without the metrics extra logs one warning (BEHAVIOUR CHANGE)
+
+Startup logs `Metrics are off: prometheus_client is not installed` once. It logged an error, a warning and a line saying metrics were initialised. The `OpenTelemetry backend not available` error stays when `METRICS_BACKEND` or `metrics.backend` names that backend.
+
+**Consumer adjustment** -- change an alert or log filter that matches the old lines.
+
 ## 2.32.56 -- HTTP metrics time an event stream to its headers, and count a client abort as 499 (BEHAVIOUR CHANGE)
 
-`HttpServerMetricsMiddleware` recorded a `text/event-stream` response for as long as the client listened, which skewed the latency percentiles. A client that disconnected before the response started was recorded as a 500.
+`HttpServerMetricsMiddleware` recorded a `text/event-stream` response for as long as the client listened, which skewed the latency percentiles. A request left with no response by a client that disconnected was recorded as a 500.
 
 **Consumer adjustment** -- check an alert that counts every 4xx, or one that watched stream length through this histogram.
 
@@ -56,7 +66,9 @@ An outage logs one warning when it starts, one error when a budget first runs ou
 
 `describe_topic`, `get_watermark_offsets`, `get_topic_message_count` and `get_offsets_for_times` built a consumer in the group `<group.id>-admin` and closed it. On a TLS or SASL broker that could log `FAIL [thrd:GroupCoordinator]` on a healthy connection. They ask through the admin client. `KafkaAdmin`'s offset resets read the offsets the same way.
 
-`get_offsets_for_times` raises `KafkaException` for a partition the topic doesn't have. Asked for with one that exists, it returned the timestamp you passed as the offset.
+`get_offsets_for_times` raises `KafkaException` for a partition the topic doesn't have. It returned the timestamp you passed as that partition's offset. A timeout in any of these reads `list_offsets` in `KafkaTimeoutError.operation`.
+
+`Message.value_as_json` reads a value that starts with a UTF-8 byte-order mark. It returned `None`.
 
 **Consumer adjustment** -- drop a broker grant for the `-admin` group, and any alert or log filter that hides these lines.
 
