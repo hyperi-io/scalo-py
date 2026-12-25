@@ -792,8 +792,8 @@ def _github_actions_sink(message):
     - ERROR/CRITICAL -> ::error::
 
     A command's data and properties are percent-encoded, so a traceback stays
-    one command. Plain output holding a line the runner would read as a
-    command is wrapped in ``::stop-commands::``.
+    one command. Plain output the runner would read as a command, ``::name::`` at
+    the start of a line or ``##[name]`` anywhere, is wrapped in ``::stop-commands::``.
 
     See: https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/workflow-commands-for-github-actions
     """
@@ -813,7 +813,7 @@ def _github_actions_sink(message):
             if record.get("line"):
                 properties += f",line={record['line']}"
         print(f"::error{properties}::{data}", file=sys.stderr)
-    elif any(line.strip().startswith("::") for line in text.splitlines()):
+    elif "##[" in text or any(line.strip().startswith("::") for line in text.splitlines()):
         token = secrets.token_hex(16)
         print(f"::stop-commands::{token}\n{text}\n::{token}::", file=sys.stderr)
     else:
@@ -926,16 +926,27 @@ class _InterceptHandler(logging.Handler):
                 frame = frame.f_back
                 depth += 1
 
+            origin = logger
+            if frame is None or frame.f_code.co_filename != record.pathname:
+                # Handled after the call that logged it returned, so its own call site isn't on the stack.
+                origin = logger.patch(lambda out: _restore_call_site(out, record))
+
             message = record.getMessage()
             if record.stack_info:
                 message = f"{message}\n{record.stack_info}"
             has_exception = bool(record.exc_info) and record.exc_info[0] is not None
             fields = {key: value for key, value in record.__dict__.items() if key not in _DROPPED_RECORD_ATTRS}
-            logger.bind(**fields).opt(depth=depth, exception=record.exc_info if has_exception else None).log(
+            origin.bind(**fields).opt(depth=depth, exception=record.exc_info if has_exception else None).log(
                 level, message
             )
         except Exception:
             self.handleError(record)
+
+
+def _restore_call_site(out, record: logging.LogRecord) -> None:
+    """Give the loguru record ``out`` the logger name and call site of the stdlib ``record``."""
+    file = type(out["file"])(record.filename, record.pathname)
+    out.update(name=record.name, function=record.funcName, line=record.lineno, module=record.module, file=file)
 
 
 def _route_stdlib_logging(enabled: bool, level) -> None:
@@ -1198,9 +1209,6 @@ def setup(
     global _span_scrubber
     _span_scrubber = resolved_scrubber
 
-    # Remove default handler
-    logger.remove()
-
     _cap_library_loggers()
 
     if config.get("console", True) and sys.stderr is None:
@@ -1277,6 +1285,8 @@ def setup(
         logger.level("ERROR", color=f"<fg {SOLARIZED['orange']}>")  # orange - error
         logger.level("CRITICAL", color=f"<fg {SOLARIZED['red']}>")  # red - critical
 
+    # Removed once every setting is read, so a warning about one still has a sink on a second call.
+    logger.remove()
     loguru_queued = False
     # Add console handler
     if config.get("console", True):

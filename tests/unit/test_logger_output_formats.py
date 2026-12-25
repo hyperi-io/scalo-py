@@ -285,11 +285,12 @@ def test_github_actions_command_keeps_a_traceback_in_one_command(monkeypatch, le
     assert "%0A    ValueError: boom 100%25%0A    ::add-mask::x" in line
 
 
-def test_github_actions_plain_output_holding_a_command_is_not_run(monkeypatch):
+@pytest.mark.parametrize("command", ["::add-mask::x", "see ##[add-mask]x"], ids=["current", "older-form"])
+def test_github_actions_plain_output_holding_a_command_is_not_run(monkeypatch, command):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     stream = _setup(monkeypatch, tty=False)
     try:
-        raise ValueError("boom\n::add-mask::x")
+        raise ValueError(f"boom\n{command}")
     except ValueError:
         logger.opt(exception=True).info("failed")
 
@@ -297,7 +298,7 @@ def test_github_actions_plain_output_holding_a_command_is_not_run(monkeypatch):
     token = lines[0].removeprefix("::stop-commands::")
     assert len(token) == 32
     assert lines[-1] == f"::{token}::"
-    assert "    ::add-mask::x" in lines
+    assert f"    {command}" in lines
 
 
 def test_github_actions_plain_output_without_a_command_is_not_wrapped(monkeypatch):
