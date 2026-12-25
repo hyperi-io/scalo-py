@@ -19,7 +19,7 @@ from typing import Any
 from confluent_kafka import Consumer, TopicPartition
 from confluent_kafka.admin import AdminClient
 
-from scalo.kafka.offsets import offsets_for_times, watermarks
+from scalo.kafka.offsets import lag_by_partition, offsets_for_times, watermarks
 from scalo.kafka.openssl_floor import build_client
 
 from .config import (
@@ -240,7 +240,7 @@ class KafkaClient:
     ) -> dict[int, int]:
         """Get consumer group lag per partition.
 
-        Lag = high_watermark - committed_offset
+        Lag = high_watermark - committed_offset, and never below 0.
 
         Args:
             group_id: Consumer group ID
@@ -273,9 +273,4 @@ class KafkaClient:
 
         # Read after the commits, so a consumer committing meanwhile can't make the lag negative.
         marks = watermarks(self._admin, self._config, topic, partition_ids, self._timeout)
-        lag = {}
-        for partition_id, (_, high_watermark) in marks.items():
-            committed_offset = committed_map.get(partition_id, -1)
-            # With no committed offset the lag is the high watermark.
-            lag[partition_id] = high_watermark - max(committed_offset, 0)
-        return lag
+        return lag_by_partition(marks, committed_map)

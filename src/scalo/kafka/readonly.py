@@ -22,7 +22,7 @@ from typing import Any
 from confluent_kafka import Consumer, TopicPartition
 from confluent_kafka.admin import AdminClient
 
-from scalo.kafka.offsets import watermarks
+from scalo.kafka.offsets import lag_by_partition, watermarks
 from scalo.kafka.openssl_floor import build_client
 
 from .client import TopicNotFoundError
@@ -196,7 +196,7 @@ class ReadOnlyKafkaClient:
             topic: Topic name
 
         Returns:
-            Dict of partition -> lag (messages behind)
+            Dict of partition -> lag (messages behind), never below 0
         """
         metadata = broker_call(self._timeout, self._admin.list_topics, topic)
         if _topic_missing(metadata, topic):
@@ -220,9 +220,4 @@ class ReadOnlyKafkaClient:
 
         # Read after the commits, so a consumer committing meanwhile can't make the lag negative.
         marks = watermarks(self._admin, self._config, topic, partition_ids, self._timeout)
-        lag = {}
-        for partition_id, (_, high_watermark) in marks.items():
-            committed_offset = committed_map.get(partition_id, -1)
-            # With no committed offset the lag is the high watermark.
-            lag[partition_id] = high_watermark - max(committed_offset, 0)
-        return lag
+        return lag_by_partition(marks, committed_map)

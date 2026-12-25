@@ -58,10 +58,12 @@ def test_only_the_lag_read_builds_a_consumer_in_the_admin_clients():
         if source.name in ("consumer.py", "async_consumer.py"):
             continue
         tree = ast.parse(source.read_text(encoding="utf-8"))
+        imported = [alias for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) for alias in node.names]
+        consumers = {"Consumer"} | {alias.asname for alias in imported if alias.name == "Consumer" and alias.asname}
         for function in ast.walk(tree):
             if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
-            loads = (node for node in ast.walk(function) if isinstance(node, ast.Name))
-            if any(node.id == "Consumer" for node in loads):
+            names = {getattr(node, "id", None) or getattr(node, "attr", None) for node in ast.walk(function)}
+            if names & consumers:
                 builders.add((source.name, function.name))
     assert builders == {("client.py", "get_consumer_lag"), ("readonly.py", "get_consumer_lag")}
