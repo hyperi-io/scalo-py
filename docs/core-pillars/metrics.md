@@ -257,7 +257,7 @@ In OTLP-only mode (`prometheus_scrape: false`, no Prometheus reader),
 the endpoint returns an informational message -- scraping is
 unnecessary because metrics push to the collector.
 
-`HttpServerMetricsMiddleware` records one histogram, `http_server_request_duration_seconds` (`http.server.request.duration` over OTLP), labelled `method`, `endpoint` (the route template) and `status_code`. It skips `/healthz`, `/livez`, `/metrics` and `/readyz`. A `text/event-stream` response is timed to its headers, not to the end of the stream. A client that disconnects before the response starts is recorded as 499.
+`HttpServerMetricsMiddleware` records one histogram, `http_server_request_duration_seconds` (`http.server.request.duration` over OTLP), labelled `method`, `endpoint` (the route template) and `status_code`. It skips `/healthz`, `/livez`, `/metrics` and `/readyz`. A `text/event-stream` response is timed to its headers, not to the end of the stream. A request that ends with no response because the client disconnected is recorded as 499. If the framework answers the abort itself, its status is recorded: a FastAPI endpoint waiting for a pydantic body gives 400.
 
 The route label is the full template from the app root, with every router prefix and mount path above the route: `/api/v1/accounts/{username}`, never `/api/v1/accounts/alice`. A mount keeps its template, so `/orgs/{org}` is one label for every org. A request that leaves no route on the scope is labelled `__unmatched__`. Under a FastAPI app that includes a 404 or 307 inside a mount, `/docs`, `/openapi.json` and `add_route` routes, because FastAPI's router records its API routes and no others.
 
