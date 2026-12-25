@@ -197,6 +197,19 @@ def test_a_call_begun_before_the_outage_does_not_log_its_end(records):
     assert _above_debug(records) == [DOWN, GAVE_UP, RECOVERED]
 
 
+def test_a_call_that_outlives_a_peers_recovery_reopens_no_outage(records):
+    r = _build(FakeClock(), config=ResilienceConfig(budget_seconds=0.0))
+
+    def fails_after_a_peer_succeeds() -> str:
+        r.run(_works)
+        return _fails()()
+
+    with pytest.raises(ServiceUnavailable):
+        r.run(fails_after_a_peer_succeeds)
+    r.run(_works)
+    assert _above_debug(records) == []
+
+
 def test_success_first_try_is_healthy():
     r = _build(FakeClock())
     assert r.run(lambda: 42) == 42
