@@ -204,10 +204,12 @@ def test_a_call_that_outlives_a_peers_recovery_reopens_no_outage(records):
         r.run(_works)
         return _fails()()
 
-    with pytest.raises(ServiceUnavailable):
-        r.run(fails_after_a_peer_succeeds)
+    for _ in range(2):
+        with pytest.raises(ServiceUnavailable):
+            r.run(fails_after_a_peer_succeeds)
     r.run(_works)
-    assert _above_debug(records) == []
+    # Each caller got an error, so the log has it. No outage opened, so none is reported as over.
+    assert _above_debug(records) == [GAVE_UP, GAVE_UP]
 
 
 def test_success_first_try_is_healthy():
