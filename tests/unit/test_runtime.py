@@ -399,6 +399,25 @@ class TestRuntimeEnvironment:
                 runtime.ensure_directories(paths)
             assert [path.lstat().st_mode for path in (temp_dir, target) if path.exists(follow_symlinks=False)] == before
 
+    @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="needs POSIX file owners")
+    def test_a_temp_dir_in_the_shared_temp_directory_is_never_open(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+        runtime = RuntimeEnvironment("test-app", force_mode="local")
+        temp_dir = runtime.detect_runtime().temp_dir
+        paths = RuntimePaths(config_dir=tmp_path / "config", data_dir=tmp_path / "data", temp_dir=temp_dir)
+        # The owner check fails here, so the mode is the one the directory was made with.
+        uid = os.geteuid()
+        monkeypatch.setattr(os, "geteuid", lambda: uid + 1)
+
+        umask = os.umask(0)
+        try:
+            with pytest.raises(RuntimeError, match="belongs to another user"):
+                runtime.ensure_directories(paths)
+        finally:
+            os.umask(umask)
+
+        assert temp_dir.stat().st_mode & 0o777 == 0o700
+
     def test_a_shared_temp_directory_works_with_no_user_ids(self, tmp_path, monkeypatch):
         # Windows has neither.
         monkeypatch.delattr(os, "geteuid", raising=False)
@@ -578,68 +597,32 @@ class TestRuntimePaths:
 class TestConvenienceFunction:
     """Test get_runtime_paths convenience function."""
 
-    def test_get_runtime_paths_local(self, tmp_path):
-        """Test convenience function in local mode."""
-        with (
-            mock.patch("scalo.runtime.RuntimeEnvironment.detect_runtime") as mock_detect,
-            mock.patch("scalo.runtime.RuntimeEnvironment.ensure_directories"),
-        ):
-            mock_paths = RuntimePaths(
-                config_dir=tmp_path / "config",
-                data_dir=tmp_path / "data",
-                temp_dir=tmp_path / "tmp",
-                log_dir=tmp_path / "logs",
-                is_container=False,
-                detection_method="local",
-            )
-            mock_detect.return_value = mock_paths
+    @pytest.mark.parametrize("ensure_dirs", [True, False])
+    def test_it_makes_the_directories_unless_told_not_to(self, tmp_path, monkeypatch, ensure_dirs):
+        # A user's paths, because root's are in /etc and /var.
+        monkeypatch.setattr("scalo.runtime.runtime._detect_container", lambda: (False, "test"))
+        monkeypatch.setattr(os, "getpid", lambda: 1234)
+        monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
 
-            paths = get_runtime_paths("test-app")
+        paths = get_runtime_paths("test-app", ensure_dirs=ensure_dirs)
 
-            assert paths.config_dir == tmp_path / "config"
-            assert paths.data_dir == tmp_path / "data"
-            assert paths.is_container is False
+        assert paths.is_container is False
+        assert paths.data_dir == tmp_path / ".test-app" / "data"
+        assert paths.temp_dir == tmp_path / "test-app-1000"
+        assert paths.data_dir.is_dir() is ensure_dirs
+        assert paths.temp_dir.is_dir() is ensure_dirs
 
-    def test_get_runtime_paths_container(self):
-        """Test convenience function in container mode."""
-        with (
-            mock.patch("scalo.runtime.RuntimeEnvironment.detect_runtime") as mock_detect,
-            mock.patch("scalo.runtime.RuntimeEnvironment.ensure_directories"),
-        ):
-            mock_paths = RuntimePaths(
-                config_dir=Path("/app/config"),
-                data_dir=Path("/app/data"),
-                temp_dir=Path("/app/tmp"),
-                log_dir=None,
-                is_container=True,
-                detection_method="kubernetes",
-            )
-            mock_detect.return_value = mock_paths
+    def test_it_finds_the_container(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
+        monkeypatch.setenv("CONTAINER_BASE_PATH", str(tmp_path))
 
-            paths = get_runtime_paths("test-app")
+        paths = get_runtime_paths("test-app", ensure_dirs=False)
 
-            assert paths.config_dir == Path("/app/config")
-            assert paths.is_container is True
-
-    def test_get_runtime_paths_no_ensure(self):
-        """Test convenience function without directory creation."""
-        with (
-            mock.patch("scalo.runtime.RuntimeEnvironment.detect_runtime") as mock_detect,
-            mock.patch("scalo.runtime.RuntimeEnvironment.ensure_directories") as mock_ensure,
-        ):
-            mock_paths = RuntimePaths(
-                config_dir=Path("/app/config"),
-                data_dir=Path("/app/data"),
-                temp_dir=Path("/app/tmp"),
-                is_container=True,
-                detection_method="test",
-            )
-            mock_detect.return_value = mock_paths
-
-            get_runtime_paths("test-app", ensure_dirs=False)
-
-            # ensure_directories should NOT be called
-            mock_ensure.assert_not_called()
+        assert paths.is_container is True
+        assert paths.detection_method != "forced"
+        assert paths.data_dir == tmp_path / "data"
 
 
 class TestIntegration:
