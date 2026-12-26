@@ -180,6 +180,7 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
         tools = docker("run", "--rm", "--entrypoint", "bash", tag, "-c", "command -v curl nc ping gpg; dpkg -s libpq5")
         assert tools.returncode == 0, tools.stderr
         assert tools.stdout.startswith("Package: libpq5\nStatus: install ok installed\n")
+        assert re.search(r"^Version: .*pgdg", tools.stdout, re.MULTILINE), tools.stdout
 
         found = docker(
             "run", "--rm", "--entrypoint", "bash", tag, "-c", "shopt -s globstar dotglob; echo /app/**/smoke_app/*"

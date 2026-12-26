@@ -107,11 +107,12 @@ packages (plus dev tools when `image_profile=ImageProfile.DEVELOPMENT`).
 
 When non-empty, the block:
 
-1. Installs the base packages, adding `curl` and `gnupg` when the contract names a custom repository, so the next step can fetch and read its key.
-2. For each `AptRepoContract`: downloads the GPG key, checks it against `key_fingerprint` when one is set, dearmors it to the `keyring` path, and writes a `deb [signed-by=<keyring>] <url> <codename> main` entry to `/etc/apt/sources.list.d/<keyring-stem>.list`.
+1. Copies each repository's signing key from the `apt-keys` stage to its `keyring` path, and installs the base packages.
+2. For each `AptRepoContract`: writes a `deb [signed-by=<keyring>] <url> <codename> main` entry to `/etc/apt/sources.list.d/<keyring-stem>.list`.
 3. Re-runs `apt-get update` and installs the packages of every repo without `install_env`, plus `apt_packages`, when there are any.
 4. Installs each repo with `install_env` in its own command, the variables as its prefix.
-5. When the contract names a custom repository, removes `curl` and `gnupg` from a production image unless the contract lists one or an installed package needs it. That includes a copy the base image had, and `apt-get autoremove` takes any other package nothing needs. List what the app calls in `apt_packages`.
-6. Cleans `/var/lib/apt/lists/*`.
+5. Cleans `/var/lib/apt/lists/*`.
+
+A contract with a custom repository also gets the `apt-keys` stage, ahead of the runtime stage. It downloads each key with `curl`, checks it against `key_fingerprint` when one is set, and dearmors it with `gpg`. The key fetch adds neither tool to the runtime image. List one the app calls in `apt_packages`.
 
 The development profile also installs `curl netcat-openbsd iputils-ping bash strace tcpdump procps dnsutils net-tools less jq` in the base packages step.

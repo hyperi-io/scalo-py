@@ -195,7 +195,6 @@ class TestGenerateDockerfile:
         assert "signed-by=/usr/share/keyrings/vendor.gpg" in df
         assert "vendor-runtime" in df
         assert "libgit2-1.9" in df
-        assert "gnupg" in df
 
     def test_statically_linked_extras_and_features_install_nothing(self):
         c = _full_contract()
