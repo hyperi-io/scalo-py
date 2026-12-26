@@ -178,6 +178,7 @@ The consumer keys and values the module sets before your config is merged over t
 | `max.poll.interval.ms` | `300000` | Up to 5 minutes between polls before it leaves the group |
 | `fetch.min.bytes` | `1` | Return immediately with whatever arrives |
 | `fetch.wait.max.ms` | `500` | Cap on the wait |
+| `fetch.queue.backoff.ms` | `50` | Checks a full local queue again after 50 ms. librdkafka's default is 1 s, and a lower value can use more CPU |
 | `partition.assignment.strategy` | `"cooperative-sticky"` | Incremental rebalances |
 
 ### Admin defaults (`ADMIN_DEFAULTS`)
