@@ -19,6 +19,7 @@ Thread-safe via ``threading.Lock`` -- multiple async tasks may update
 components concurrently.
 """
 
+import math
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -239,13 +240,14 @@ class ScalingPressure:
 
         Args:
             metrics_manager: A MetricsManager instance from scalo.metrics
-            interval: Seconds between writes, above zero.
+            interval: Seconds between writes, above zero and finite.
 
         Raises:
-            ValueError: If ``interval`` is not above zero.
+            ValueError: If ``interval`` is not above zero and finite.
         """
-        if interval <= 0:
-            raise ValueError(f"interval must be above 0; got {interval}")
+        # Event.wait returns at once for a NaN, so the ticker would spin, and raises for infinity.
+        if not 0 < interval < math.inf:
+            raise ValueError(f"interval must be above 0 and finite; got {interval}")
         self.stop_gauge()
         self._gauge = metrics_manager.gauge("scaling_pressure", "Composite scaling pressure score (0-100)")
         stop = threading.Event()

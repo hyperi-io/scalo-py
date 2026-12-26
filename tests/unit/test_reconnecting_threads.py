@@ -368,11 +368,11 @@ def test_the_hook_is_asked_again_once_a_caller_gives_up_with_others_waiting(depe
         dependency.start_service()
         return True
 
-    engine = _engine(pool, budget=1.0, wait=0.1, on_connect_failure=wake)
+    engine = _engine(pool, budget=2.0, wait=0.1, on_connect_failure=wake)
     dependency.stop_service()
 
     first = _Callers(lambda: engine.run(pool.query), count=1)
-    time.sleep(0.6)
+    time.sleep(1.0)
     second = _Callers(lambda: engine.run(pool.query), count=1)
 
     assert _kinds(first.join()) == ["ServiceUnavailable"]

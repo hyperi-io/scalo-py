@@ -196,6 +196,7 @@ class TestPayloadShape:
             thread.join(timeout=10)
         finally:
             srv.shutdown()
+            srv.server_close()
 
         assert len(received) == 1
         return received[0]

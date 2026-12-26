@@ -24,7 +24,7 @@ def test_warning_still_fires_above_threshold():
     messages: list[str] = []
     sink_id = logger.add(lambda m: messages.append(str(m)), level="WARNING")
     try:
-        for i in range(5):  # 5 > threshold 3
+        for i in range(10):  # past the LRU cap of 6
             tracker.track("metric_a", {"user": f"u{i}"})
     finally:
         logger.remove(sink_id)

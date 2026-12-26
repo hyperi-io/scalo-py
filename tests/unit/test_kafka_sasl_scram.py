@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from scalo.kafka import (
     CONSUMER_DEFAULTS,
     PRODUCER_DEFAULTS,
@@ -58,6 +60,11 @@ class TestInternalSaslScram:
     def test_default_mechanism_is_scram_sha_512(self):
         cfg = internal_sasl_scram("kafka.svc:9092", "user", "pass")
         assert cfg["sasl.mechanisms"] == "SCRAM-SHA-512"
+
+    def test_plain_is_refused(self):
+        """PLAIN over SASL_PLAINTEXT sends the password in cleartext."""
+        with pytest.raises(ValueError, match="PLAIN"):
+            internal_sasl_scram("k:9092", "u", "p", mechanism="PLAIN")
 
     def test_includes_credentials(self):
         cfg = internal_sasl_scram("k:9092", "u", "p")
