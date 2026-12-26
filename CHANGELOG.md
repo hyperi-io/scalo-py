@@ -3,6 +3,26 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.57](https://github.com/hyperi-io/scalo-py/compare/v2.32.56...v2.32.57) (2026-12-26)
+
+### Bug Fixes
+
+* **cli:** add ServiceApp.metrics() ([2241387](https://github.com/hyperi-io/scalo-py/commit/224138733ac8dbbcf6344f113c2560a6dab3952c))
+* **cli:** drop the log level and environment defaults ([712d513](https://github.com/hyperi-io/scalo-py/commit/712d5130cd13131b94686d755a2f712a46a2695a))
+* **config:** use /tmp when no temp directory is writable ([18c4eba](https://github.com/hyperi-io/scalo-py/commit/18c4ebabca00a1cf6ff16dacb1339371783b16af))
+* **deployment:** leave curl out of a production image ([a950c1e](https://github.com/hyperi-io/scalo-py/commit/a950c1e8cb660591c9f22b9dd9f6b000db162708))
+* **deployment:** name the call that writes a Dockerfile ([002e0e8](https://github.com/hyperi-io/scalo-py/commit/002e0e82d90e656013c1453f3e1a2558fe75e78f))
+* **deployment:** write entrypoint arguments and license files right ([b01799f](https://github.com/hyperi-io/scalo-py/commit/b01799f853acad99b8e3560a585e7fa8562d0e0b))
+* **deps:** vendor scalo-rs v2.14.87 ([f125f92](https://github.com/hyperi-io/scalo-py/commit/f125f92af99e78608b44e94e0c5c75f724b351ef))
+* **health:** print no traceback when a probe closes early ([9d13bcd](https://github.com/hyperi-io/scalo-py/commit/9d13bcd6adaa4985f144fd862f50462af3e9b93d))
+* **kafka:** raise ProfileUnavailableError when TLS floor write fails ([c5228d8](https://github.com/hyperi-io/scalo-py/commit/c5228d8a59360a0746121a08614be664edf21773))
+* **logger:** count an empty logging variable as unset ([d962448](https://github.com/hyperi-io/scalo-py/commit/d96244870defc025d5747ad38bec7e196802e99f))
+* **logger:** elide only long digit runs in a cut record ([a3e0069](https://github.com/hyperi-io/scalo-py/commit/a3e0069bf5e65a90fea177df7ce6e5d34fcbaefa))
+* **logger:** keep a cut record within a small line limit ([83df04f](https://github.com/hyperi-io/scalo-py/commit/83df04f5013babc81dbacfde2f31c30c5bce22a1))
+* **logger:** scrub a message with its fields ([e9bde9a](https://github.com/hyperi-io/scalo-py/commit/e9bde9a388228b3fe6feb7e1585aec2467141374))
+* **runtime:** reject a temp directory another user owns ([eb858e2](https://github.com/hyperi-io/scalo-py/commit/eb858e291621a9671cb64e609e08f59507ac698c))
+* **secrets:** limit the reads batch_get has in flight ([7e04895](https://github.com/hyperi-io/scalo-py/commit/7e048950968c9da8f96bda6dcde5398a4e0728fa))
+
 ## [2.32.56](https://github.com/hyperi-io/scalo-py/compare/v2.32.55...v2.32.56) (2026-12-26)
 
 ### Bug Fixes
