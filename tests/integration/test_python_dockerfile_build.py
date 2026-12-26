@@ -16,9 +16,14 @@ Skipped unless docker + uv are available (release CI provides both).
 """
 
 import json
+import re
 import shutil
 import subprocess
+import time
+import tomllib
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -71,6 +76,43 @@ cd "$(mktemp -d)" && touch livez && python -m http.server 8000 &
 for _ in {1..200}; do (exec 3<>/dev/tcp/localhost/8000) 2>/dev/null && break; sleep 0.1; done
 "$@"
 """
+
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _command(*args: str, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 60):
+    return subprocess.run(
+        args, cwd=cwd, env=env, timeout=timeout, capture_output=True, encoding="utf-8", errors="replace"
+    )
+
+
+class _Image:
+    """A built image, with a docker command that reads no host credentials."""
+
+    def __init__(self, env: dict[str, str]) -> None:
+        self.tag = f"scalo-smoke-py:{uuid.uuid4().hex[:8]}"
+        self.env = env
+
+    def docker(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return _command("docker", *args, env=self.env)
+
+
+@contextmanager
+def _built(context: Path, docker_config: Path) -> Generator[_Image]:
+    """Build the image in ``context`` and remove it afterwards.
+
+    The empty docker config lets the public base images pull whatever credential helper the host has.
+    """
+    docker_config.mkdir()
+    (docker_config / "config.json").write_text(docker_empty_creds_json(), encoding="utf-8", newline="\n")
+    image = _Image(docker_env(docker_config))
+    try:
+        build = _command(*docker_build_cmd(image.tag), cwd=context, env=image.env, timeout=600)
+        assert build.returncode == 0, f"docker build failed:\n{build.stdout}\n{build.stderr}"
+        yield image
+    finally:
+        image.docker("rmi", "-f", image.tag)
 
 
 def _write_minimal_uv_app(root: Path, binary: str) -> None:
@@ -126,38 +168,8 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
     for name in names:
         (tmp_path / "src" / "smoke_app" / name).touch()
 
-    # Clean docker config so the public base images pull anonymously,
-    # regardless of any credential helper configured on the host.
-    docker_cfg = tmp_path / "dockercfg"
-    docker_cfg.mkdir()
-    (docker_cfg / "config.json").write_text(docker_empty_creds_json(), encoding="utf-8", newline="\n")
-    env = docker_env(docker_cfg)
-
-    tag = f"scalo-smoke-py:{uuid.uuid4().hex[:8]}"
-    build = subprocess.run(
-        docker_build_cmd(tag),
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=600,
-        env=env,
-    )
-    try:
-        assert build.returncode == 0, f"docker build failed:\n{build.stdout}\n{build.stderr}"
-
-        def docker(*args: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run(
-                ["docker", *args],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=60,
-                env=env,
-            )
-
+    with _built(tmp_path, tmp_path / "dockercfg") as image:
+        tag, docker = image.tag, image.docker
         locked_down = ("run", "--rm", "--read-only", "--cap-drop", "ALL")
         run = docker(*locked_down, "--entrypoint", binary, tag)
         assert run.returncode == 0, f"entrypoint failed:\n{run.stdout}\n{run.stderr}"
@@ -182,8 +194,77 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
         served = docker(*in_bash, _CHECKED_WHILE_SERVING, "serve", *check)
         assert served.returncode == 0, served.stderr
         assert docker(*in_bash, '"$@"', "check", *check).returncode == 1
-    finally:
-        subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, env=env)
+
+
+# Prints what a GET of the port and path answers, from inside the container.
+_ASK = """
+import http.client, sys
+connection = http.client.HTTPConnection("127.0.0.1", int(sys.argv[1]), timeout=5)
+connection.request("GET", sys.argv[2])
+print(connection.getresponse().read().decode())
+"""
+
+
+def test_the_greeter_examples_image_serves_as_a_pod_runs_it(tmp_path: Path) -> None:
+    """The README's steps, with the scalo of this checkout in place of the published one."""
+    app = tmp_path / "greeter"
+    ours = shutil.ignore_patterns(".venv", "uv.lock", "Dockerfile", ".dockerignore", "docs")
+    shutil.copytree(_ROOT / "examples" / "greeter", app, ignore=ours)
+    wheel = _command("uv", "build", "--wheel", "--out-dir", str(app), str(_ROOT), timeout=300)
+    assert wheel.returncode == 0, wheel.stderr
+    [scalo] = app.glob("scalo-*.whl")
+    project = app / "pyproject.toml"
+    unpinned = re.sub(r"(scalo\[[\w,]+\])>=[\d.]+", r"\1", project.read_text(encoding="utf-8"))
+    source = f'\n[tool.uv.sources]\nscalo = {{ path = "{scalo.name}" }}\n'
+    project.write_text(unpinned + source, encoding="utf-8", newline="\n")
+    cutoff = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["uv"]["exclude-newer"]
+    lock = ("lock", "--exclude-newer", cutoff, "--exclude-newer-package", "grippo=P0D")
+    for step in (lock, ("run", "--frozen", "greeter", "dockerfile")):
+        done = _command("uv", *step, cwd=app, timeout=300)
+        assert done.returncode == 0, done.stderr
+    assert scalo.name in (app / "uv.lock").read_text(encoding="utf-8")
+    dockerfile = app / "Dockerfile"
+    manifests = "COPY pyproject.toml uv.lock "
+    text = dockerfile.read_text(encoding="utf-8")
+    assert manifests in text
+    text = text.replace(manifests, f"{manifests}{scalo.name} ")
+    # A layer in place of the mount, because a remote daemon can't see this machine's files.
+    dockerfile.write_text(f"{text}\nCOPY settings.yaml /etc/greeter/settings.yaml\n", encoding="utf-8", newline="\n")
+    (app / "settings.yaml").write_text("greeting: Kia-ora\n", encoding="utf-8")
+
+    with _built(app, tmp_path / "dockercfg") as image:
+        container = image.tag.replace(":", "-")
+
+        def inspect(what: str, field: str):
+            return json.loads(image.docker("inspect", "--format", f"{{{{json {field}}}}}", what).stdout)
+
+        def ask(port: int, path: str) -> str:
+            return image.docker("exec", container, "python", "-c", _ASK, str(port), path).stdout
+
+        def logs() -> str:
+            done = image.docker("logs", container)
+            return done.stdout + done.stderr
+
+        assert set(inspect(image.tag, ".Config.ExposedPorts")) == {"8080/tcp", "9090/tcp"}
+        kind, *check = inspect(image.tag, ".Config.Healthcheck.Test")
+        assert kind == "CMD"
+        try:
+            started = image.docker("run", "-d", "--name", container, "--read-only", "--cap-drop", "ALL", image.tag)
+            assert started.returncode == 0, started.stderr
+            deadline = time.monotonic() + 60
+            while '"ready"' not in (ready := ask(9090, "/readyz")):
+                assert time.monotonic() < deadline, logs()
+                time.sleep(0.2)
+            assert json.loads(ready) == {"status": "ready"}
+            assert json.loads(ask(9090, "/livez")) == {"status": "alive"}
+            assert image.docker("exec", container, *check).returncode == 0, logs()
+            assert json.loads(ask(8080, "/hello/Kay")) == {"message": "Kia-ora, Kay"}
+            assert re.search(r"^greetings_total(\{.*\})? 1\.0$", ask(9090, "/metrics"), re.MULTILINE)
+            assert inspect(container, ".State.Running") is True
+            assert image.docker("stop", container).returncode == 0
+            assert inspect(container, ".State.ExitCode") == 0, logs()
+        finally:
+            image.docker("rm", "-f", container)
 
 
 @pytest.mark.parametrize("config_mount_path", ["", "/etc/smoke/app.yaml"])
