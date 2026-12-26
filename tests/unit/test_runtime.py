@@ -10,6 +10,7 @@ from unittest import mock
 
 import pytest
 
+from scalo.config.config import get_default_mounts
 from scalo.runtime import RuntimeEnvironment, RuntimePaths, get_runtime_paths
 
 
@@ -67,6 +68,7 @@ class TestRuntimeEnvironment:
 
     @pytest.mark.skipif(platform.system() == "Windows", reason="Unix-specific test")
     @pytest.mark.skipif(platform.system() != "Linux", reason="Linux-specific test")
+    @pytest.mark.skipif(hasattr(os, "getuid") and os.getuid() == 0, reason="root has paths of its own")
     def test_local_paths_linux(self):
         """Test local paths on Linux (daemon/CLI conventions)."""
         runtime = RuntimeEnvironment("my-app", force_mode="local")
@@ -409,6 +411,21 @@ class TestRuntimeEnvironment:
         runtime.ensure_directories(paths)
 
         assert temp_dir.is_dir()
+
+    def test_a_host_with_no_temp_directory_still_has_paths(self, tmp_path, monkeypatch):
+        def none() -> str:
+            raise FileNotFoundError("No usable temporary directory found")
+
+        monkeypatch.setattr(tempfile, "gettempdir", none)
+        runtime = RuntimeEnvironment("test-app", force_mode="local")
+
+        assert runtime.detect_runtime().temp_dir.parent == Path("/tmp")
+        assert get_default_mounts("bare_metal", "test-app").temp_dir == Path("/tmp/test-app")
+        assert get_default_mounts("kubernetes", "test-app", auto_detect=False).temp_dir == Path("/tmp")
+
+        paths = RuntimePaths(config_dir=tmp_path / "config", data_dir=tmp_path / "data", temp_dir=tmp_path / "tmp")
+        runtime.ensure_directories(paths)
+        assert paths.temp_dir.is_dir()
 
     def test_a_data_directory_that_cant_be_made_names_no_temp_setting(self, tmp_path):
         (tmp_path / "data").touch()

@@ -70,10 +70,10 @@ Quick Start
 
 import os
 import stat
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from .._temp import system_temp_dir
 from ..config.config import _is_container as _detect_container
 from ..logger import logger
 
@@ -248,7 +248,7 @@ class RuntimeEnvironment:
             # System daemon paths (traditional Unix)
             config_dir = Path("/etc") / self.app_name
             data_dir = Path("/var/lib") / self.app_name
-            temp_dir = Path(tempfile.gettempdir()) / self.app_name
+            temp_dir = system_temp_dir() / self.app_name
             log_dir = Path("/var/log") / self.app_name
             cache_dir = Path("/var/cache") / self.app_name
             run_dir = Path("/run") / self.app_name
@@ -266,7 +266,7 @@ class RuntimeEnvironment:
             app_home = home / f".{self.app_name}"
             config_dir = app_home / "config"
             data_dir = app_home / "data"
-            temp_dir = Path(tempfile.gettempdir()) / f"{self.app_name}-{user_tag}"
+            temp_dir = system_temp_dir() / f"{self.app_name}-{user_tag}"
             log_dir = app_home / "logs"
             cache_dir = app_home / "cache"
             run_dir = None  # Non-root doesn't typically use /run
@@ -310,9 +310,7 @@ class RuntimeEnvironment:
                 containers skip the owner check.
         """
         # A volume mounted in a container may belong to root and be writable through its group.
-        in_shared_temp = (
-            not paths.is_container and paths.temp_dir.parent.resolve() == Path(tempfile.gettempdir()).resolve()
-        )
+        in_shared_temp = not paths.is_container and paths.temp_dir.parent.resolve() == system_temp_dir().resolve()
         private_temp = in_shared_temp and hasattr(os, "geteuid")
 
         # Create critical directories - fail fast if cannot create
