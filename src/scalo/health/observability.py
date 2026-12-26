@@ -64,6 +64,7 @@ Usage::
 import asyncio
 import json
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable, Coroutine, Mapping
@@ -149,7 +150,16 @@ def _port(text: str, addr: str) -> int:
     raise ValueError(f"invalid port in bind address: {addr!r}")
 
 
-class _IPv6HTTPServer(ThreadingHTTPServer):
+class _ProbeHTTPServer(ThreadingHTTPServer):
+    """An HTTP server that stays quiet about a probe that closes once it has the status."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """Print the error of a request, but for a connection the client closed."""
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+
+class _IPv6HTTPServer(_ProbeHTTPServer):
     """Threading HTTP server for an IPv6 literal, answering IPv4 as well when bound to ``::``."""
 
     address_family = socket.AF_INET6
@@ -245,10 +255,7 @@ class ObservabilityServer:
         """Bind the address and serve on a daemon thread.
 
         Raises:
-            OSError: If the address cannot be bound. Deliberately NOT
-                swallowed -- a service that silently fails to open its
-                observability port is the exact defect this module exists
-                to remove, and the operator would have no signal.
+            OSError: If the address can't be bound.
         """
         if self._httpd is not None:
             return self
@@ -256,7 +263,7 @@ class ObservabilityServer:
         host, port = parse_addr(self.addr)
         liveness, readiness = _ProbeLoop("liveness"), _ProbeLoop("readiness")
         handler = _make_handler(self.health, self.metrics, liveness, readiness)
-        server_class = _IPv6HTTPServer if ":" in host else ThreadingHTTPServer
+        server_class = _IPv6HTTPServer if ":" in host else _ProbeHTTPServer
         httpd = server_class((host, port), handler)
         httpd.daemon_threads = True
 

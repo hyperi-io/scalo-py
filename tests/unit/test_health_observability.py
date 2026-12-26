@@ -8,15 +8,15 @@
 
 """Tests for the observability port (scalo-py#5).
 
-The defect these guard: ServiceApp advertised --metrics-addr / METRICS_ADDR
-and logged the address, but nothing ever bound it, so Prometheus scrapes and
-kubelet probes aimed at that port got connection-refused.
+The address --metrics-addr or METRICS_ADDR names is bound, and answers a
+Prometheus scrape and the kubelet's probes.
 """
 
 import asyncio
 import http.client
 import json
 import socket
+import struct
 import threading
 import time
 from contextlib import suppress
@@ -31,6 +31,7 @@ from scalo.health import (
     parse_addr,
     serve_observability,
 )
+from scalo.health.observability import _ProbeHTTPServer
 
 LOCAL = "127.0.0.1:0"
 
@@ -203,6 +204,32 @@ def _probe_threads() -> list[threading.Thread]:
 
 
 class TestProbeLoops:
+    def test_a_probe_that_closes_early_prints_no_traceback(self, server, capfd):
+        observability, _, port = server
+        # stop() then waits for each request's thread.
+        observability._httpd.daemon_threads = False
+        reset_on_close = struct.pack("ii", 1, 0)
+        for _ in range(20):
+            with socket.create_connection(("127.0.0.1", port)) as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, reset_on_close)
+                probe.sendall(b"GET /livez HTTP/1.0\r\n\r\n")
+        assert _get(port, "/livez")[0] == 200
+        observability.stop()
+
+        assert capfd.readouterr().err == ""
+
+    def test_an_error_in_a_request_prints_its_traceback(self, capfd):
+        class _Broken(BaseHTTPRequestHandler):
+            def handle(self):
+                raise ValueError("broken handler")
+
+        with _ProbeHTTPServer(("127.0.0.1", 0), _Broken) as listener:
+            listener.daemon_threads = False
+            with socket.create_connection(("127.0.0.1", listener.server_port)):
+                listener.handle_request()
+
+        assert "ValueError: broken handler" in capfd.readouterr().err
+
     def test_a_pooled_async_client_survives_from_probe_to_probe(self):
         httpx = pytest.importorskip("httpx")
 
