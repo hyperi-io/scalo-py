@@ -15,7 +15,6 @@ when structlog is absent.
 """
 
 import logging
-import socket
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -66,12 +65,6 @@ def one_retry_logged_by_stamina() -> Iterator[None]:
     set_on_retry_hooks(None)
 
 
-def _closed_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 async def _get(base_url: str, path: str, *, use_async: bool, **kwargs: object) -> httpx2.Response:
     if use_async:
         async with AsyncHttpClient(base_url=base_url, retries=2, crypto_profile=None) as client:
@@ -98,11 +91,11 @@ async def test_a_retried_5xx_logs_class_and_status_only(server, caplog, use_asyn
 
 
 @both_paths
-async def test_a_retried_transport_error_logs_class_only(caplog, use_async):
+async def test_a_retried_transport_error_logs_class_only(caplog, closed_port, use_async):
     caplog.set_level(logging.WARNING, logger="stamina")
 
     with pytest.raises(httpx2.ConnectError):
-        await _get(f"http://127.0.0.1:{_closed_port()}", f"/users/{USER_ID}/manager", use_async=use_async)
+        await _get(f"http://127.0.0.1:{closed_port}", f"/users/{USER_ID}/manager", use_async=use_async)
 
     [record] = _retry_records(caplog)
     assert getattr(record, "stamina.caused_by") == "ConnectError"
@@ -118,10 +111,10 @@ def _cause_chain(exc: BaseException) -> list[type[BaseException]]:
 
 
 @both_paths
-async def test_a_transport_error_keeps_the_socket_error_under_it(use_async):
+async def test_a_transport_error_keeps_the_socket_error_under_it(closed_port, use_async):
     """Callers say why a call got no answer from the socket error's class, never its message."""
     with pytest.raises(httpx2.ConnectError) as caught:
-        await _get(f"http://127.0.0.1:{_closed_port()}", "/health", use_async=use_async)
+        await _get(f"http://127.0.0.1:{closed_port}", "/health", use_async=use_async)
 
     assert caught.value.__cause__ is not None
     assert ConnectionRefusedError in _cause_chain(caught.value)

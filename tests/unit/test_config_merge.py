@@ -16,7 +16,6 @@ import re
 import resource
 import signal
 import stat
-import tempfile
 import tomllib
 import traceback
 from pathlib import Path

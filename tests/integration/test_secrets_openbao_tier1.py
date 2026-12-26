@@ -14,7 +14,9 @@ and validates the KV v2 wire protocol against the real server, which unit tests
 """
 
 import json
+import os
 import uuid
+from collections.abc import AsyncIterator
 
 import pytest
 
@@ -34,9 +36,11 @@ pytestmark = [
 
 
 @pytest.fixture
-def provider(openbao_endpoint) -> OpenBaoProvider:
+async def provider(openbao_endpoint) -> AsyncIterator[OpenBaoProvider]:
     addr, token = openbao_endpoint
-    return OpenBaoProvider(OpenBaoConfig(address=addr, auth_method="token", token=token))
+    provider = OpenBaoProvider(OpenBaoConfig(address=addr, auth_method="token", token=token))
+    yield provider
+    await provider.close()
 
 
 def _unique_path(suffix: str) -> str:
@@ -214,17 +218,20 @@ class TestVaultCredentialSpec:
     """A ``vault:`` spec returns the stored value, and its failures are told apart from an unconfigured connection."""
 
     @pytest.fixture
-    def vault_env(self, openbao_endpoint, monkeypatch, tmp_path):
+    async def vault_env(self, openbao_endpoint, monkeypatch, tmp_path):
         from scalo.secrets import resolver
 
         addr, token = openbao_endpoint
-        for name in ("VAULT_TOKEN_FILE", "VAULT_ROLE_ID", "VAULT_SECRET_ID", "VAULT_K8S_ROLE"):
-            monkeypatch.delenv(name, raising=False)
+        for name in [name for name in os.environ if name.startswith("VAULT_")]:
+            monkeypatch.delenv(name)
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("VAULT_ADDR", addr)
         monkeypatch.setenv("VAULT_TOKEN", token)
-        monkeypatch.setattr(resolver, "_vault_providers", {})
-        return monkeypatch
+        providers = {}
+        monkeypatch.setattr(resolver, "_vault_providers", providers)
+        yield monkeypatch
+        for provider in providers.values():
+            await provider.close()
 
     def test_specs_resolve_and_fail_by_cause(self, provider, vault_env, openbao_endpoint):
         import httpx2
@@ -234,7 +241,6 @@ class TestVaultCredentialSpec:
             SecretPermissionError,
             VaultCredentialError,
             resolve_sync,
-            resolver,
         )
 
         addr, root_token = openbao_endpoint
@@ -253,10 +259,10 @@ class TestVaultCredentialSpec:
                 f"{addr}/v1/auth/token/create",
                 headers={"X-Vault-Token": root_token},
                 json={"policies": ["default"], "ttl": "5m"},
+                timeout=30,
             )
             created.raise_for_status()
             vault_env.setenv("VAULT_TOKEN", created.json()["auth"]["client_token"])
-            vault_env.setattr(resolver, "_vault_providers", {})
             with pytest.raises(VaultCredentialError) as denied:
                 resolve_sync(f"vault:{path}:value")
             assert isinstance(denied.value.__cause__, SecretPermissionError)
@@ -266,7 +272,6 @@ class TestVaultCredentialSpec:
 
             # A token OpenBao doesn't know fails its own lookup too: expired or revoked, not a policy denial.
             vault_env.setenv("VAULT_TOKEN", "not-a-real-token")
-            vault_env.setattr(resolver, "_vault_providers", {})
             with pytest.raises(VaultCredentialError) as refused:
                 resolve_sync(f"vault:{path}:value")
             assert isinstance(refused.value.__cause__, AuthenticationError)

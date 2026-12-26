@@ -13,7 +13,6 @@ A ``mocked_aws`` fixture wraps each test so both sync (boto3) and async
 (aiobotocore) calls go through the same fake AWS backend.
 """
 
-import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -27,7 +26,7 @@ from scalo.secrets.exceptions import (
     SecretVersionNotFoundError,
 )
 from scalo.secrets.manager import SecretsManager
-from scalo.secrets.providers.aws import AIOBOTOCORE_AVAILABLE, BOTO3_AVAILABLE, AWSProvider
+from scalo.secrets.providers.aws import BOTO3_AVAILABLE, AWSProvider
 from scalo.secrets.types import AWSConfig, SecretFilter
 
 try:
@@ -666,9 +665,9 @@ async def test_a_batch_past_twenty_ids_answers_every_id_under_the_id_asked(form)
         ("get_version", ("app", "v" * 32)),
     ],
 )
-async def test_an_endpoint_that_cannot_be_reached_is_a_provider_error(monkeypatch, mode, operation, args):
+async def test_an_endpoint_that_cannot_be_reached_is_a_provider_error(monkeypatch, closed_port, mode, operation, args):
     monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
-    provider = _against("http://127.0.0.1:1")
+    provider = _against(f"http://127.0.0.1:{closed_port}")
     method = getattr(provider, f"{operation}_{mode}")
     with pytest.raises(ProviderError, match="127.0.0.1"):
         method(*args) if mode == "sync" else await method(*args)

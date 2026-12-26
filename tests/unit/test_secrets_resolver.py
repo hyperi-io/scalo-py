@@ -1,6 +1,6 @@
 """Credential specs resolve as scalo-rs's ``secrets::resolve`` does: one table per scheme, failures in the same table."""
 
-import socket
+import os
 import threading
 
 import pytest
@@ -23,32 +23,18 @@ from scalo.secrets import (
 from scalo.secrets.providers.openbao import OpenBaoProvider
 from scalo.secrets.resolver import _parse_aws_spec
 
-_VAULT_VARS = (
-    "VAULT_ADDR",
-    "VAULT_TOKEN",
-    "VAULT_TOKEN_FILE",
-    "VAULT_ROLE_ID",
-    "VAULT_SECRET_ID",
-    "VAULT_K8S_ROLE",
-)
-
 
 @pytest.fixture
-def vault_env(monkeypatch, tmp_path):
+async def vault_env(monkeypatch, tmp_path):
     """No VAULT_* variable, HOME an empty directory, and a fresh set of shared providers."""
-    for name in _VAULT_VARS:
-        monkeypatch.delenv(name, raising=False)
+    for name in [name for name in os.environ if name.startswith("VAULT_")]:
+        monkeypatch.delenv(name)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(resolver, "_vault_providers", {})
     monkeypatch.setattr(resolver, "_aws_providers", {})
-    return monkeypatch
-
-
-def _closed_port() -> int:
-    """Return a loopback port nothing listens on, so a lookup is refused at once."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    yield monkeypatch
+    for provider in resolver._vault_providers.values():
+        await provider.close()
 
 
 @pytest.mark.parametrize(
@@ -176,18 +162,18 @@ def test_vault_with_no_connection_names_the_variables_to_set(vault_env, scheme):
 
 
 @pytest.mark.parametrize("scheme", ["vault", "bao", "openbao"])
-def test_vault_with_an_address_attempts_the_lookup(vault_env, scheme):
+def test_vault_with_an_address_attempts_the_lookup(vault_env, closed_port, scheme):
     """An address and a token build the provider, so the failure is the lookup against a closed port."""
-    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{closed_port}")
     vault_env.setenv("VAULT_TOKEN", "not-a-real-token")
     with pytest.raises(VaultCredentialError, match="lookup failed for secret/x:k") as caught:
         resolve_sync(f"{scheme}:secret/x:k")
     assert isinstance(caught.value.__cause__, ProviderError)
 
 
-def test_vault_reads_the_token_file(vault_env, tmp_path):
+def test_vault_reads_the_token_file(vault_env, closed_port, tmp_path):
     """The token the vault CLI writes to ~/.vault-token is a connection on its own."""
-    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{closed_port}")
     (tmp_path / ".vault-token").write_text("file-token\n", encoding="utf-8")
     with pytest.raises(VaultCredentialError, match="lookup failed"):
         resolve_sync("vault:secret/x:k")
@@ -196,9 +182,9 @@ def test_vault_reads_the_token_file(vault_env, tmp_path):
     assert provider._config.token == "file-token"
 
 
-def test_vault_lookups_share_one_provider_per_connection(vault_env):
+def test_vault_lookups_share_one_provider_per_connection(vault_env, closed_port):
     """Specs against one connection build one provider, and a changed token replaces it."""
-    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{closed_port}")
     vault_env.setenv("VAULT_TOKEN", "first")
     for spec in ("vault:kv/a:k", "bao:kv/b:k", "openbao:kv/c:k"):
         with pytest.raises(VaultCredentialError):
@@ -213,10 +199,10 @@ def test_vault_lookups_share_one_provider_per_connection(vault_env):
     assert first._sync_client is None, "the replaced provider's client is closed"
 
 
-def test_aws_spec_attempts_the_lookup_through_one_provider(vault_env):
+def test_aws_spec_attempts_the_lookup_through_one_provider(vault_env, closed_port):
     """With a region the provider is built, every spec reaches the SDK, and three specs share one provider."""
     pytest.importorskip("boto3")
-    vault_env.setenv("AWS_ENDPOINT_URL", f"http://127.0.0.1:{_closed_port()}")
+    vault_env.setenv("AWS_ENDPOINT_URL", f"http://127.0.0.1:{closed_port}")
     vault_env.setenv("AWS_DEFAULT_REGION", "ap-southeast-2")
     vault_env.setenv("AWS_ACCESS_KEY_ID", "not-a-real-key")
     vault_env.setenv("AWS_SECRET_ACCESS_KEY", "not-a-real-secret")
@@ -259,8 +245,8 @@ def test_a_token_ending_in_a_newline_is_sent_without_it(vault_env):
     assert sent == ["made-up-token"]
 
 
-def test_a_token_holding_a_control_character_fails_without_naming_it(vault_env):
-    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{_closed_port()}")
+def test_a_token_holding_a_control_character_fails_without_naming_it(vault_env, closed_port):
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{closed_port}")
     vault_env.setenv("VAULT_TOKEN", "made-up\ntoken")
     with pytest.raises(VaultCredentialError, match="control character") as caught:
         resolve_sync("vault:secret/app:k")

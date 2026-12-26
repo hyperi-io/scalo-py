@@ -169,7 +169,7 @@ class Namespace:
 
     def delete(self) -> None:
         """Delete the namespace and everything in it. Deletion finishes in the background."""
-        self.admin.delete(f"/api/v1/namespaces/{self.name}")
+        self.admin.delete(f"/api/v1/namespaces/{self.name}").raise_for_status()
 
     def grant(self, secret_names: list[str], token_file: Path) -> None:
         """Make a service account that may get and update the named Secrets only, and write its token to ``token_file``."""

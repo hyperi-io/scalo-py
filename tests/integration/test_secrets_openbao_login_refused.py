@@ -17,7 +17,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from scalo.secrets.exceptions import AuthenticationError
+from scalo.secrets.exceptions import AuthenticationError, SecretPermissionError
 from scalo.secrets.providers.openbao import HTTPX_AVAILABLE, OpenBaoProvider
 from scalo.secrets.types import OpenBaoConfig
 
@@ -37,12 +37,13 @@ def approle(openbao_endpoint) -> Iterator[tuple[str, str, str, str]]:
     mount = f"approle-{uuid.uuid4().hex[:8]}"
     with httpx2.Client(base_url=addr, headers={"X-Vault-Token": token}, timeout=10) as root:
         root.post(f"/v1/sys/auth/{mount}", json={"type": "approle"}).raise_for_status()
-        root.post(f"/v1/auth/{mount}/role/app", json={"token_ttl": "5m"}).raise_for_status()
-        role_id = root.get(f"/v1/auth/{mount}/role/app/role-id").json()["data"]["role_id"]
-        secret_id = root.post(f"/v1/auth/{mount}/role/app/secret-id").json()["data"]["secret_id"]
-    yield addr, mount, role_id, secret_id
-    with httpx2.Client(base_url=addr, headers={"X-Vault-Token": token}, timeout=10) as root:
-        root.delete(f"/v1/sys/auth/{mount}")
+        try:
+            root.post(f"/v1/auth/{mount}/role/app", json={"token_ttl": "5m"}).raise_for_status()
+            role_id = root.get(f"/v1/auth/{mount}/role/app/role-id").json()["data"]["role_id"]
+            secret_id = root.post(f"/v1/auth/{mount}/role/app/secret-id").json()["data"]["secret_id"]
+            yield addr, mount, role_id, secret_id
+        finally:
+            root.delete(f"/v1/sys/auth/{mount}").raise_for_status()
 
 
 def _provider(addr: str, mount: str, role_id: str, secret_id: str) -> OpenBaoProvider:
@@ -63,10 +64,12 @@ async def test_good_approle_credentials_log_in(approle, use_async):
     addr, mount, role_id, secret_id = approle
     provider = _provider(addr, mount, role_id, secret_id)
 
-    await _login(provider, use_async=use_async)
-
-    assert provider._token
-    await provider.close()
+    try:
+        # The role has the default policy alone, so only a login whose token reached the client is denied by policy.
+        with pytest.raises(SecretPermissionError):
+            await provider.get_async("secret/app") if use_async else provider.get_sync("secret/app")
+    finally:
+        await provider.close()
 
 
 @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])

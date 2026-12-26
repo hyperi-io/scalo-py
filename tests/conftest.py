@@ -1,6 +1,7 @@
 """Pytest configuration and fixtures for scalo tests."""
 
 import os
+import socket
 import sys
 from pathlib import Path
 
@@ -8,6 +9,14 @@ import pytest
 
 # The run's one ClickHouse, Kafka and OpenBao, shared by every xdist worker: tests/TESTING.md.
 pytest_plugins = ["scalo.deployment.test_support.pytest_plugin"]
+
+
+@pytest.fixture
+def closed_port():
+    """A loopback port that refuses connections, held so no other process can listen on it."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        yield held.getsockname()[1]
 
 
 @pytest.fixture(autouse=True)
@@ -184,6 +193,14 @@ if env_file.exists():
                 # Strip quotes from value
                 value = value.strip().strip('"').strip("'")
                 os.environ[key] = value
+
+# A proxy in the environment would otherwise get the requests tests send to their own local servers. One list for both
+# spellings, because a client that finds the lower-case one ignores the other.
+_direct = [os.environ[name] for name in ("NO_PROXY", "no_proxy") if os.environ.get(name)]
+# "*" turns every proxy off only as the whole value.
+os.environ["NO_PROXY"] = os.environ["no_proxy"] = (
+    "*" if "*" in _direct else ",".join([*_direct, "127.0.0.1", "localhost"])
+)
 
 
 @pytest.fixture(scope="session")

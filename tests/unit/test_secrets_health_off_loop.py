@@ -57,10 +57,9 @@ class Raises(FileProvider):
         raise ConnectionRefusedError(f"https://svc:{PASSWORD}@vault.internal:8200 refused")
 
 
-def closed_port():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+# Bound and never listening, so a connection is refused and no other process can take the port.
+HELD = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+HELD.bind(("127.0.0.1", 0))
 
 
 async def main(scenario):
@@ -70,7 +69,7 @@ async def main(scenario):
     if scenario == "manager":
         provider = Raises()
     else:
-        provider = OpenBaoProvider(OpenBaoConfig(address=f"http://127.0.0.1:{closed_port()}", token="t", timeout_secs=2))
+        provider = OpenBaoProvider(OpenBaoConfig(address=f"http://127.0.0.1:{HELD.getsockname()[1]}", token="t", timeout_secs=2))
     manager = SecretsManager(providers={"openbao": provider}, cache_config=CacheConfig(enabled=False))
 
     scrubber_threads = []
