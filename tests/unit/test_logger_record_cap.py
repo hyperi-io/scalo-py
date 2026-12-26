@@ -430,13 +430,25 @@ def test_values_that_grow_when_elided_keep_to_the_line(log_json):
     assert log_json(lambda: logger.info("m", **values))["truncated"] is True
 
 
-def test_nested_values_that_grow_when_elided_keep_to_the_cap():
-    values = {f"a{number:02}val": 1 for number in range(30)} | {"name": "word " * 400}
+# From 32 values the placeholders pass the strings the scrubber reads.
+@pytest.mark.parametrize("count", [30, 32, 40])
+def test_nested_values_that_grow_when_elided_keep_to_the_cap(count):
+    values = {f"a{number:02}val": 1 for number in range(count)} | {"name": "word " * 400}
 
     capped = cap_record(700, _same, message="m", fields={"d": values})
 
     assert capped.truncated
-    assert len(json.dumps(capped.fields, separators=(",", ":"))) <= 700
+    assert capped.fields == {"d": ELIDED}
+    assert capped.containers_elided == 0
+
+
+def test_a_placeholder_for_a_container_keeps_its_count_in_a_cut_record():
+    capped = cap_record(500, _same, message="m", fields={"a": ["x"] * 64, "b": ["y"] * 100, "c": "word " * 200})
+
+    assert capped.truncated
+    assert capped.fields["a"] == ["x"] * 64
+    assert capped.fields["b"] == ["<elided: 100 more items>"]
+    assert capped.containers_elided == 1
 
 
 def test_the_arguments_of_an_exception_past_the_cap_are_not_scrubbed(log_json):
@@ -600,7 +612,9 @@ def test_a_number_counts_as_the_line_writes_it(number):
     assert cap_record(size - 30, _same, message="m", fields=fields).truncated
 
 
-def test_a_record_of_many_fields_reads_only_those_that_can_fit():
+# A name is read again, to see if the cap cut or dropped it.
+@pytest.mark.parametrize(("ending", "most"), [("", CAP // 5), ("_name", CAP // 4)])
+def test_a_record_of_many_fields_reads_only_those_that_can_fit(ending, most):
     read = []
 
     class Value:
@@ -608,11 +622,19 @@ def test_a_record_of_many_fields_reads_only_those_that_can_fit():
             read.append(1)
             return "v"
 
-    capped = cap_record(CAP, _same, message="m", fields={f"f{at}": Value() for at in range(50_000)})
+    capped = cap_record(CAP, _same, message="m", fields={f"f{at}{ending}": Value() for at in range(50_000)})
 
-    assert len(read) < CAP // 5
+    assert len(read) < most
     assert 1000 < len(capped.fields) < len(read)
     assert capped.truncated
+
+
+def test_a_container_past_the_room_a_traceback_leaves_is_elided():
+    numbers = {f"k{at}": at for at in range(21)}
+
+    capped = cap_record(320, _same, message="", exception=["frame\n", "e " * 200 + "\n"], fields={"nums": numbers})
+
+    assert capped.fields == {"nums": ELIDED}
 
 
 def test_a_long_traceback_keeps_its_error_and_the_frames_nearest_it():
