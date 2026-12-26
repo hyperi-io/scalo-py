@@ -3,6 +3,41 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.56](https://github.com/hyperi-io/scalo-py/compare/v2.32.55...v2.32.56) (2026-12-26)
+
+### Bug Fixes
+
+* **cli:** check a setting's range as well as its type ([dbe29a3](https://github.com/hyperi-io/scalo-py/commit/dbe29a34e285f30fd39d326ff9eb495b596164ed))
+* **cli:** check the OTLP tls sections in config-check ([af88a58](https://github.com/hyperi-io/scalo-py/commit/af88a587ab2690d7b9da0a54442117a05042cdb1))
+* **cli:** drop the leading hyphen from an acronym's command name ([5cb912d](https://github.com/hyperi-io/scalo-py/commit/5cb912db1bd9a8ca2b3c644a2386a74eb5e0e877))
+* **cli:** prefer an exact path name over one stripped to match it ([cb20432](https://github.com/hyperi-io/scalo-py/commit/cb20432d988bd95a14687613ef2c2785340f56e2))
+* **cli:** report a setting that can't be read ([5add304](https://github.com/hyperi-io/scalo-py/commit/5add3040628fbf460e0028726ae5a36140d30102))
+* **deps:** raise grippo to 0.5.11 ([36e9217](https://github.com/hyperi-io/scalo-py/commit/36e9217c349637e4845c63c29338540e293bf01f))
+* **deps:** update the Kafka test broker to 4.3.2 ([70b99be](https://github.com/hyperi-io/scalo-py/commit/70b99be9bb3445a7b0d1f8dc8f22f4535d1c5bf4))
+* **deps:** vendor scalo-rs v2.14.86 ([a3f36fe](https://github.com/hyperi-io/scalo-py/commit/a3f36fe4c7d23379bc5e674929bf1351bd49575d))
+* **kafka:** raise when a broker rejects part of an offset reset ([616c25a](https://github.com/hyperi-io/scalo-py/commit/616c25ac40e494457f744aa06572bdb0c5f2cb6d))
+* **kafka:** read offsets with no consumer group ([21cf22f](https://github.com/hyperi-io/scalo-py/commit/21cf22f0f2fa0b26b1b281c6a0410b6ec552f419))
+* **kafka:** return an empty result for no partitions ([4762847](https://github.com/hyperi-io/scalo-py/commit/476284735def695dfd4a600bbdbcdd8d6141be22))
+* **logger:** cap a record's text before scrubbing ([ee77089](https://github.com/hyperi-io/scalo-py/commit/ee770891f006f92aa682747e9af181801cc8d606))
+* **logger:** escape bidi and traceback controls in text logs ([0db0cd0](https://github.com/hyperi-io/scalo-py/commit/0db0cd01bfd37d400edc93e33979076ab8fede1e)), references [#237](https://github.com/hyperi-io/scalo-py/issues/237)
+* **logger:** flush the file and GitHub Actions sinks ([a5d1ead](https://github.com/hyperi-io/scalo-py/commit/a5d1eadc3f96f01bec201266de27912142524d80))
+* **logger:** forget a flush() that timed out ([765bf60](https://github.com/hyperi-io/scalo-py/commit/765bf60cf490be57294b042a417654c720b532d6))
+* **logger:** indent the traceback in a text log ([218df92](https://github.com/hyperi-io/scalo-py/commit/218df92fefc3cb5e320d8b3467e68e1b042521aa)), closes [#237](https://github.com/hyperi-io/scalo-py/issues/237)
+* **logger:** show a warning about the log settings on a second setup() ([e2bfd9f](https://github.com/hyperi-io/scalo-py/commit/e2bfd9f86f421057bbd9fe7e8d0840fb532c6799))
+* **metrics:** drop a removed gauge series for good ([20d9fe8](https://github.com/hyperi-io/scalo-py/commit/20d9fe8dc39fd9908f3c20046041a46cc48ca559))
+* **metrics:** log no error for a backend nobody chose ([d57254a](https://github.com/hyperi-io/scalo-py/commit/d57254a9a814bee8b56cc9998d0d541d8c008d6b))
+* **metrics:** match prometheus_client on OpenTelemetry ([3e7521f](https://github.com/hyperi-io/scalo-py/commit/3e7521f5fe1f7ebf28de44f79176fadd19dcc876)), closes [#59](https://github.com/hyperi-io/scalo-py/issues/59) [#354](https://github.com/hyperi-io/scalo-py/issues/354)
+* **metrics:** match prometheus_client when a gauge series is removed ([8952a95](https://github.com/hyperi-io/scalo-py/commit/8952a95fd2c0ab18f77fac15e9aa55cef3ecbbfd))
+* **otel:** export over https on scalo's TLS profile ([62ede6a](https://github.com/hyperi-io/scalo-py/commit/62ede6a44c20bcc9ddba5dd52a52a0a6d69bc336))
+* **readme:** "Why not just call it what it is? Thanks Lee" ([deb5049](https://github.com/hyperi-io/scalo-py/commit/deb504957dd025b2faa897174d62c553723a81bf))
+* **resilience:** keep an old call from reopening an outage in the log ([e8f5386](https://github.com/hyperi-io/scalo-py/commit/e8f5386a8bb9091ec2b28af8c081188153bfdd1c))
+* **resilience:** log an outage once ([f11d6f4](https://github.com/hyperi-io/scalo-py/commit/f11d6f4d4673e2767316bdc5fd400f29bbb06769))
+* **resilience:** log the error when a call gives up as others succeed ([3dad781](https://github.com/hyperi-io/scalo-py/commit/3dad78156bd1a24af6d6261109b5e251b8564372))
+* **secrets:** run secret file calls off the event loop ([74a69f9](https://github.com/hyperi-io/scalo-py/commit/74a69f9e80e491975591113d646c7648d4ddd839))
+* **tls:** keep what an app adds to a server context over a reload ([22861b0](https://github.com/hyperi-io/scalo-py/commit/22861b05e560b794957418a3a1400c363f9896a6))
+* **tls:** read a renewed certificate in the OTLP http exporter ([f1a489f](https://github.com/hyperi-io/scalo-py/commit/f1a489ffa8675e0221ac12d60346aea03c4d911f))
+* **tls:** serve a renewed certificate without a restart ([5c22357](https://github.com/hyperi-io/scalo-py/commit/5c22357aad6e25f344be644f9aad25dd65261050))
+
 ## [2.32.55](https://github.com/hyperi-io/scalo-py/compare/v2.32.54...v2.32.55) (2026-12-22)
 
 ### Bug Fixes
