@@ -43,8 +43,6 @@ def test_session_leaves_a_same_named_process_it_did_not_start(tmp_path):
                 f"{THIS_FILE.as_posix()}::test_nested_session_target",
                 "-p",
                 "no:cacheprovider",
-                "-o",
-                "log_cli=false",
                 f"--log-file={tmp_path / 'nested.log'}",
             ],
             cwd=REPO_ROOT,

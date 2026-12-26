@@ -294,10 +294,7 @@ def spec(service: FastAPI) -> dict[str, Any]:
 
 
 @pytest.fixture
-def transport(service: FastAPI, caplog: pytest.LogCaptureFixture) -> AppTransport:
-    # The TestClient logs each request at INFO. Under log_cli that line suspends pytest's
-    # capture mid-command, which swaps sys.stdout under CliRunner and loses the output.
-    caplog.set_level(logging.WARNING, logger="httpx2")
+def transport(service: FastAPI) -> AppTransport:
     return AppTransport(service)
 
 
