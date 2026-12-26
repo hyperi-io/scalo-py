@@ -85,8 +85,7 @@ def _restore_otel_meter_provider():
     """Put OTel's global MeterProvider back as a test found it.
 
     A provider a test installs and shuts down would otherwise answer every later meter lookup,
-    FastAPI's on each request included, with a warning that log_cli prints by swapping sys.stdout,
-    which closes a CliRunner's captured output.
+    FastAPI's on each request included, with a warning.
     """
     try:
         from opentelemetry.metrics import _internal as otel_metrics

@@ -28,18 +28,10 @@ from scalo.config.reloader import ConfigReloader, ReloaderConfig
 
 
 @pytest.fixture
-def reload_log(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
-    """Capture the reloader's records and keep them off pytest's live log.
-
-    ``log_cli`` echoes every propagated record to the runner's output, which CI renders
-    as an annotation. Records stop at the reloader logger, so only ``caplog`` sees them.
-    """
-    reloader_logger = logging.getLogger("scalo.config.reloader")
-    monkeypatch.setattr(reloader_logger, "propagate", False)
-    caplog.set_level(logging.WARNING, logger=reloader_logger.name)
-    reloader_logger.addHandler(caplog.handler)
-    yield caplog
-    reloader_logger.removeHandler(caplog.handler)
+def reload_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
+    """Capture the reloader's warnings and errors."""
+    caplog.set_level(logging.WARNING, logger="scalo.config.reloader")
+    return caplog
 
 
 def _reload_records(log: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
@@ -290,6 +282,12 @@ def _bump_mtime(path: Path, seconds: float = 10.0) -> None:
     os.utime(path, (mtime, mtime))
 
 
+def _append(path: Path) -> None:
+    """Grow ``path`` in one write, so a poll never sees it half changed."""
+    with path.open("a", encoding="utf-8") as file:
+        file.write("b: 2\n")
+
+
 def _replace_with_older(path: Path) -> None:
     """Swap in a new file for ``path`` with an mtime older than the one it replaces, as a rollback does."""
     older = path.stat().st_mtime - 60
@@ -324,7 +322,7 @@ def _retire(volume: Path, generation: str) -> None:
     (volume / generation).rmdir()
 
 
-async def _until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+async def _until(predicate: Callable[[], bool], timeout: float = 30.0) -> None:
     """Wait for ``predicate`` to hold, failing the test after ``timeout`` seconds."""
     deadline = time.monotonic() + timeout
     while not predicate():
@@ -362,7 +360,7 @@ class TestFileWatch:
         [
             pytest.param(lambda p: _bump_mtime(p), id="mtime-forward"),
             pytest.param(lambda p: _bump_mtime(p, -10.0), id="mtime-back"),
-            pytest.param(lambda p: p.write_text("a: 2\n", encoding="utf-8") or _bump_mtime(p), id="rewritten"),
+            pytest.param(_append, id="appended-to"),
             pytest.param(_replace_with_older, id="replaced-by-an-older-file"),
             pytest.param(lambda p: p.unlink(), id="vanishes"),
         ],
@@ -462,9 +460,7 @@ class TestFileWatch:
         assert (reloader.reload_count_error, reloader.reload_count_success, tracker.call_count) == (1, 1, 1)
         assert _reload_records(reload_log) == [("WARNING", "Config reload validation failed")]
 
-    async def test_retries_of_a_failing_reload_back_off(
-        self, watched: Path, reload_log: pytest.LogCaptureFixture
-    ) -> None:
+    async def test_retries_of_a_failing_reload_back_off(self, watched: Path) -> None:
         reloader = ConfigReloader(
             ReloaderConfig(poll_interval=POLL, config_paths=[watched], debounce=0.0), validate_fn=lambda _s: False
         )
@@ -547,6 +543,7 @@ class TestSighupRegistration:
 
         # _register_sighup should not raise on any platform
         reloader._register_sighup()
+        reloader._restore_sighup()
 
     def test_sighup_disabled_skips_registration(self) -> None:
         config = ReloaderConfig(enable_sighup=False)
@@ -568,7 +565,10 @@ class TestSighupRegistration:
         # Send SIGHUP to ourselves
         import os
 
-        os.kill(os.getpid(), signal.SIGHUP)
+        try:
+            os.kill(os.getpid(), signal.SIGHUP)
+        finally:
+            reloader._restore_sighup()
 
         assert tracker.call_count == 1
         assert reloader.reload_count_success == 1

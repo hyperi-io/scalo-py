@@ -195,8 +195,7 @@ pythonpath = [
     "src",
     "tests",
 ]
-log_cli = true
-log_cli_level = "INFO"
+# No log_cli: each live record undoes a test's replacement of sys.stderr, even one from another thread.
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [

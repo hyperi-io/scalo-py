@@ -119,14 +119,10 @@ MAPPING_CASES = [
 
 
 @pytest.fixture(autouse=True)
-def managed_log(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
-    """Capture the layer's records and keep them off pytest's live log, which CI renders as annotations."""
-    managed_logger = logging.getLogger("scalo.config.managed")
-    monkeypatch.setattr(managed_logger, "propagate", False)
-    caplog.set_level(logging.DEBUG, logger=managed_logger.name)
-    managed_logger.addHandler(caplog.handler)
-    yield caplog
-    managed_logger.removeHandler(caplog.handler)
+def managed_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
+    """Capture the layer's records."""
+    caplog.set_level(logging.DEBUG, logger="scalo.config.managed")
+    return caplog
 
 
 @pytest.mark.parametrize(
