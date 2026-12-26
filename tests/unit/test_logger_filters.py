@@ -144,11 +144,29 @@ class TestSensitiveDataFilter:
             ("sh -c 'password='\\''sentinel-5b7e'\\'' run'", f"sh -c 'password='{MASK_VALUE}'"),
             ('password="abc"x sentinel-5b7e next=1', f'password="{MASK_VALUE}"'),
             ('password="abc"user="bob"', f'password="{MASK_VALUE}"user="bob"'),
+            ('X-Upstream: Basic "c2VudGluZWw6NWI3ZQ=="', f'X-Upstream: Basic "{MASK_VALUE}"'),
+            ('X-Upstream: SSWS "c2VudGluZWw6NWI3ZQ=="', f'X-Upstream: SSWS "{MASK_VALUE}"'),
+            (
+                "ConvertTo-SecureString @'\nsentinel-5b7e\nsentinel-9c1d\n'@ -AsPlainText",
+                f"ConvertTo-SecureString {MASK_VALUE}\n'@ -AsPlainText",
+            ),
+            (
+                'ConvertTo-SecureString @"\nsentinel-5b7e\nsentinel-9c1d\n"@ -AsPlainText',
+                f'ConvertTo-SecureString {MASK_VALUE}\n"@ -AsPlainText',
+            ),
         ],
-        ids=["bearer-quoted", "nested-quotes", "text-after-the-quote", "pair-after-the-quote"],
+        ids=[
+            *("bearer-quoted", "nested-quotes", "text-after-the-quote", "pair-after-the-quote"),
+            *("basic-quoted", "ssws-quoted"),
+            *("here-string", "here-string-expandable"),
+        ],
     )
-    def test_mask_a_quoted_credential(self, text, expected):
+    def test_mask_a_quoted_or_multi_line_credential(self, text, expected):
         assert _mask(text) == expected
+
+        body = _mask({"body": json.dumps({"why": text})})["body"]
+        assert "sentinel" not in body
+        assert "c2VudGluZWw6" not in body
 
     def test_mask_a_credential_named_beside_its_value(self):
         pair = json.dumps({"name": "password", "value": "sentinel-5b7e"})
