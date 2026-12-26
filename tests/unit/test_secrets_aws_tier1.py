@@ -330,14 +330,6 @@ class TestAWSListVersionsSync:
         assert all(v.name == "hyperi-lv" for v in versions)
         assert all(v.source == "aws" for v in versions)
 
-    def test_not_found(self, provider):
-        # moto raises KeyError here.
-        missing = _stub_client_error(
-            provider, "list_secret_version_ids", "no such secret", code="ResourceNotFoundException"
-        )
-        with missing, pytest.raises(SecretNotFoundError):
-            provider.list_versions_sync("missing")
-
 
 class TestAWSListVersionsAsync:
     async def test_returns_versions(self, provider):
@@ -506,14 +498,14 @@ class TestAWSRecoveryWindow:
 # -------------------------------------------------------------------------
 
 
-def _stub_client_error(provider: AWSProvider, operation: str, message: str, code: str = "InvalidRequestException"):
-    """Make the provider's sync client answer ``operation`` with the error ``code``."""
+def _stub_client_error(provider: AWSProvider, operation: str, message: str):
+    """Make the provider's sync client answer ``operation`` with an InvalidRequestException."""
     from botocore.stub import Stubber
 
     stubber = Stubber(provider._get_sync_client())
     stubber.add_client_error(
         operation,
-        service_error_code=code,
+        service_error_code="InvalidRequestException",
         service_message=message,
         http_status_code=400,
     )
@@ -680,6 +672,20 @@ async def test_an_endpoint_that_cannot_be_reached_is_a_provider_error(monkeypatc
     method = getattr(provider, f"{operation}_{mode}")
     with pytest.raises(ProviderError, match="127.0.0.1"):
         method(*args) if mode == "sync" else await method(*args)
+
+
+# moto raises KeyError for it, where AWS answers as here.
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_the_versions_of_a_missing_secret_are_not_found(mode):
+    def answer(target, _headers, body):
+        asked = (target, body.get("SecretId")) == ("ListSecretVersionIds", "missing")
+        return (400, {"__type": "ResourceNotFoundException", "Message": "no such secret"}) if asked else (200, {})
+
+    with running_fake_aws() as aws:
+        aws.answer = answer
+        listed = getattr(_against(aws.url), f"list_versions_{mode}")
+        with pytest.raises(SecretNotFoundError, match="missing"):
+            listed("missing") if mode == "sync" else await listed("missing")
 
 
 def test_versions_are_newest_first_by_creation_and_not_by_last_read():

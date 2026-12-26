@@ -29,6 +29,7 @@ from scalo.deployment import (
     DeploymentContract,
     HealthContract,
     NativeDepsContract,
+    generate_compose_fragment,
     generate_dockerfile,
     generate_dockerignore,
 )
@@ -121,7 +122,8 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
     )
     (tmp_path / "Dockerfile").write_text(generate_dockerfile(contract), encoding="utf-8", newline="\n")
     (tmp_path / ".dockerignore").write_text(generate_dockerignore(contract), encoding="utf-8", newline="\n")
-    for name in (".env", ".env.example", "server.key"):
+    names = {".env", ".env.local", ".env.example", ".env.sample", "server.key", "server.pem"}
+    for name in names:
         (tmp_path / "src" / "smoke_app" / name).touch()
 
     # Clean docker config so the public base images pull anonymously,
@@ -170,8 +172,8 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
         found = docker(
             "run", "--rm", "--entrypoint", "bash", tag, "-c", "shopt -s globstar dotglob; echo /app/**/smoke_app/*"
         )
-        names = {Path(path).name for path in found.stdout.split()}
-        assert names & {".env", ".env.example", "server.key"} == {".env.example"}, found.stdout
+        kept = names & {Path(path).name for path in found.stdout.split()}
+        assert kept == {".env.example", ".env.sample"}, found.stdout
 
         stored = docker("inspect", "--format", "{{json .Config.Healthcheck.Test}}", tag)
         kind, *check = json.loads(stored.stdout)
@@ -182,3 +184,36 @@ def test_generated_python_dockerfile_builds(tmp_path: Path) -> None:
         assert docker(*in_bash, '"$@"', "check", *check).returncode == 1
     finally:
         subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, env=env)
+
+
+@pytest.mark.parametrize("config_mount_path", ["", "/etc/smoke/app.yaml"])
+def test_compose_reads_the_fragment_back_as_the_contract_has_it(tmp_path: Path, config_mount_path: str) -> None:
+    args = ["run", "--name=$HOME", 'a "quoted" \\ word', "$$twice"]
+    contract = DeploymentContract(
+        app_name="smoke-app",
+        metrics_port=8000,
+        env_prefix="SMOKE",
+        metric_prefix="smoke",
+        config_mount_path=config_mount_path,
+        image_registry="registry.example.com",
+        entrypoint_args=args,
+    )
+    fragment = tmp_path / "compose.yaml"
+    fragment.write_text(generate_compose_fragment(contract), encoding="utf-8", newline="\n")
+
+    read = subprocess.run(
+        ["docker", "compose", "-f", str(fragment), "config", "--format", "json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+
+    assert read.returncode == 0, read.stderr
+    service = json.loads(read.stdout)["services"]["smoke-app"]
+    # config writes a literal $ as $$ again.
+    assert [arg.replace("$$", "$") for arg in service["command"]] == args
+    assert "[[ $code = [23]?? ]]" in service["healthcheck"]["test"][3].replace("$$", "$")
+    mounts = [(volume["target"], volume.get("read_only")) for volume in service.get("volumes", [])]
+    assert mounts == [(path, True) for path in [config_mount_path] if path]
