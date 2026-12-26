@@ -59,18 +59,9 @@ quality:
   # Each ships a generic or full-text licence classifier the checker cannot map.
   dep_licenses:
     overrides:
-      - name: alabaster
-        licence: BSD-3-Clause
-        reason: "Upstream LICENSE.rst carries the three BSD clauses, endorsement clause included."
       - name: colorama
         licence: BSD-3-Clause
         reason: "The packaged LICENSE.txt is BSD-3-Clause."
-      - name: nodeenv
-        licence: BSD-3-Clause
-        reason: "Upstream LICENSE carries the three BSD clauses, endorsement clause included."
-      - name: tiktoken
-        licence: MIT
-        reason: "The package metadata carries the full MIT licence text instead of an identifier."
   python:
     # vulture: library code has extensive public API that looks "unused"
     vulture: warn

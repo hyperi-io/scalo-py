@@ -59,7 +59,7 @@ Extras for working on scalo-py itself:
 | Extra | Adds | Native deps | Doc |
 | --- | --- | --- | --- |
 | `dev` | the test and lint tools | - | for contributing to scalo-py |
-| `docs` | sphinx, sphinx-rtd-theme, myst-parser, sphinx-autobuild | - | for building docs |
+| `docs` | nothing | - | - |
 
 ## Extras that overlap
 
@@ -93,7 +93,7 @@ flowchart LR
 
 `api` also covers `deployment`, whose one package is `pydantic`. `http` and `secrets-kubernetes` carry the same two packages (`httpx` and `stamina`), so each covers `secrets-vault` and `resilience`. `secrets` covers `http`, `secrets-kubernetes`, `secrets-vault` and `resilience` as well.
 
-The four OTel packages are `opentelemetry-api`, `opentelemetry-sdk`, `opentelemetry-exporter-otlp` and `opentelemetry-exporter-prometheus`. `dev` installs pytest, ruff, ty, pip-audit, vulture, moto, faker, pre-commit and the rest of the test and lint tools. The `version-check` extra adds nothing: the check uses httpx when it is installed and is skipped without it.
+The four OTel packages are `opentelemetry-api`, `opentelemetry-sdk`, `opentelemetry-exporter-otlp` and `opentelemetry-exporter-prometheus`. `dev` installs pytest, ruff, ty, pip-audit, vulture, moto, faker and the rest of the test and lint tools. The `version-check` extra adds nothing: the check uses httpx when it is installed and is skipped without it.
 
 `metrics` is the one to install for metrics: it has the OTel SDK, so the default dual-export backend (OTLP push plus `/metrics`) works on that install alone. `opentelemetry` is a subset of it, kept so existing `scalo[metrics,opentelemetry]` pins resolve.
 
@@ -139,4 +139,4 @@ dependencies = ["scalo[kafka,metrics,secrets,deployment,dev]"]
 
 No extra needs an apt package. The wheels hold their C libraries (confluent-kafka bundles librdkafka, and grippo, a base dependency, ships a compiled Rust wheel), and the Dockerfile scalo generates always installs `ca-certificates`. `NativeDepsContract.for_scalo_extras(extras, base_image)` therefore maps no extra to a package and records the distro release alone. `for_scalo_features`, for an app that re-binds a scalo-rs core, adds libgit2 for `directory-config-git`. See [deployment/native-deps.md](deployment/native-deps.md).
 
-scalo-py pins minimum versions and no maximum, except where a dependency has a known breaking boundary: `grippo<0.6` in the base install and `sphinx<10` in the `docs` extra. `pyproject.toml` holds the current bounds.
+scalo-py pins minimum versions and no maximum, except where a dependency has a known breaking boundary: `grippo<0.6` in the base install. `pyproject.toml` holds the current bounds.
