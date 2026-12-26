@@ -719,7 +719,6 @@ def _text_writer(stream, config: WriterConfig, **kwargs: Any) -> LogWriter:
 def _add_emoji_to_record(
     use_emojis: bool,
     convert_to_text: bool = False,
-    allow_all: bool = False,
     mask_sensitive: bool = True,
     masking_level: str = "simple",
     rate_limit_filter: ThrottleFilter | None = None,
@@ -733,7 +732,6 @@ def _add_emoji_to_record(
     Args:
         use_emojis: Whether to add emojis to log records
         convert_to_text: Convert emojis to ASCII text (for machine-readable logs)
-        allow_all: Allow all emojis without filtering (pass-through user emojis)
         mask_sensitive: With no ``scrubber``, False builds one that scrubs no text.
         masking_level: With no ``scrubber``, the legacy selector ``setup()`` maps
             to a :class:`ScrubConfig`: ``"simple"`` leaves PII out.
@@ -904,18 +902,9 @@ def _add_emoji_to_record(
 
         # Then handle emojis
         if use_emojis:
-            if allow_all:
-                # Allow all emojis - pass through unchanged, just add level emoji
-                emoji = LOG_LEVEL_EMOJIS.get(record["level"].name, "")
-                if emoji:
-                    record["message"] = f"{emoji} {record['message']}"
-                # User emojis in message pass through unchanged
-            else:
-                # Filtered mode - only add CHARS-POLICY approved emojis
-                emoji = LOG_LEVEL_EMOJIS.get(record["level"].name, "")
-                if emoji:
-                    record["message"] = f"{emoji} {record['message']}"
-                # Note: We don't strip user emojis, but we don't add non-approved ones
+            emoji = LOG_LEVEL_EMOJIS.get(record["level"].name, "")
+            if emoji:
+                record["message"] = f"{emoji} {record['message']}"
         elif convert_to_text:
             # Convert any emojis in message to ASCII text
             record["message"] = emojis_to_text(record["message"])
@@ -1216,7 +1205,7 @@ def setup(
     settings=None,
     color_scheme="solarized",
     use_emojis=None,
-    allow_all_emojis=False,
+    allow_all_emojis=False,  # noqa: V107 -- a caller that still passes it keeps working
     mask_sensitive=None,
     masking_level=None,
     rate_limit_sec=None,
@@ -1242,9 +1231,7 @@ def setup(
             - None (default): Auto-detect terminal Unicode support, use CHARS-POLICY approved emojis
             - True: Force permitted emojis on (CHARS-POLICY.md approved only)
             - False: Add no emojis
-        allow_all_emojis: Allow all emojis without filtering (off by default, requires use_emojis=True)
-            When True, user-provided emojis in log messages pass through unchanged.
-            When False, only CHARS-POLICY.md approved emojis are added by logger.
+        allow_all_emojis: Does nothing.
         mask_sensitive: Mask sensitive data in logs (default: True)
             - None (default): masking on; ``logging.mask_sensitive_data`` does not reach ``setup()``
             - True: Enable masking of passwords, tokens, API keys, etc.
@@ -1399,10 +1386,6 @@ def setup(
     if use_emojis is None:
         use_emojis = not ci_mode and _is_interactive_console()
 
-    # If allow_all_emojis is True but use_emojis is False, warn and disable
-    if allow_all_emojis and not use_emojis:
-        allow_all_emojis = False  # Can't allow all if emojis disabled
-
     # Sensitive data masking (default: enabled). Retained for backwards
     # compatibility -- _add_emoji_to_record will prefer `resolved_scrubber`
     # but we keep these flags wired to honour the legacy call signature.
@@ -1448,7 +1431,6 @@ def setup(
                 filter=_add_emoji_to_record(
                     False,
                     convert_to_text=True,
-                    allow_all=False,
                     mask_sensitive=mask_sensitive,
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
@@ -1471,7 +1453,6 @@ def setup(
                 filter=_add_emoji_to_record(
                     False,  # No emojis in CI
                     convert_to_text=True,
-                    allow_all=False,
                     mask_sensitive=mask_sensitive,
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
@@ -1492,7 +1473,6 @@ def setup(
                 filter=_add_emoji_to_record(
                     False,  # No emojis in CI
                     convert_to_text=True,
-                    allow_all=False,
                     mask_sensitive=mask_sensitive,
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
@@ -1514,7 +1494,6 @@ def setup(
                 enqueue=False,
                 filter=_add_emoji_to_record(
                     use_emojis,
-                    allow_all=allow_all_emojis,
                     mask_sensitive=mask_sensitive,
                     masking_level=masking_level,
                     rate_limit_filter=rate_limit_filter,
@@ -1544,7 +1523,6 @@ def setup(
             filter=_add_emoji_to_record(
                 False,
                 convert_to_text=True,
-                allow_all=False,
                 mask_sensitive=mask_sensitive,
                 masking_level=masking_level,
                 rate_limit_filter=rate_limit_filter,
