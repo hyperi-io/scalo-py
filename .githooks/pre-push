@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Enforce hyperi-ci push instead of bare git push
+# hyperi-ci push sets HYPERCI_PUSH=1 before calling git push
+
+if [ "${HYPERCI_PUSH:-}" = "1" ]; then
+    exit 0
+fi
+
+cat >&2 <<'EOF'
+
+  Push blocked. Use hyperi-ci push instead of git push.
+
+    hyperi-ci push            # normal push with pre-checks
+    hyperi-ci push --release  # push + auto-publish if CI passes
+
+EOF
+exit 1

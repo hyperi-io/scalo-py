@@ -72,7 +72,8 @@ jobs:
   # scalo-based CLIs install on Windows, so the package must import there
   windows-import:
     # GitHub bills its hosted runners unless the repo is public, so anything else takes the private pool
-    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS)[github.event.repository.visibility == 'public' && 'public' || 'private']['windows-x64'].light }}
+    # A fork's pull request gets no org variables, so it needs the default
+    runs-on: ${{ fromJSON(vars.HYPERCI_RUNNERS || '{"public":{"windows-x64":{"light":"windows-2025"} } }')[github.event.repository.visibility == 'public' && 'public' || 'private']['windows-x64'].light }}
     permissions:
       contents: read
     steps:
