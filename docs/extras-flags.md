@@ -33,7 +33,7 @@ Feature extras, with the packages each adds, any native dependency and the page 
 | `metrics` | `prometheus-client`, `psutil`, the four OTel packages | - | [core-pillars/metrics.md](core-pillars/metrics.md) |
 | `opentelemetry` | the four OTel packages | - | [core-pillars/metrics.md](core-pillars/metrics.md) |
 | `resilience` | `stamina` | - | [api/resilience.md](api/resilience.md) |
-| `http` | `httpx`, `stamina` | - | [api/http-client.md](api/http-client.md) |
+| `http` | `httpx2`, `stamina` | - | [api/http-client.md](api/http-client.md) |
 | `api` | `fastapi`, `starlette`, `pydantic`, `pydantic-core` | - | [api/api-conventions.md](api/api-conventions.md) |
 | `mcp` | `mcp`, `httpx2`, `jsonschema`, and the `api` extra | - | [api/mcp.md](api/mcp.md) |
 | `cli` | `typer`, `jmespath` | - | [api/cli-openapi.md](api/cli-openapi.md) |
@@ -47,11 +47,11 @@ Secrets extras, one per backend plus the `secrets` meta-extra:
 
 | Extra | Adds | Native deps | Doc |
 | --- | --- | --- | --- |
-| `secrets-vault` | `httpx` | - | [api/secrets.md](api/secrets.md) |
+| `secrets-vault` | `httpx2` | - | [api/secrets.md](api/secrets.md) |
 | `secrets-aws` | `boto3`, `botocore`, `aiobotocore` | - | [api/secrets.md](api/secrets.md) |
 | `secrets-gcp` | `google-cloud-secret-manager` | - | [api/secrets.md](api/secrets.md) |
 | `secrets-azure` | `azure-keyvault-secrets`, `azure-identity` | - | [api/secrets.md](api/secrets.md) |
-| `secrets-kubernetes` | `httpx`, `stamina` | - | [provider](api/secrets-providers.md#kubernetes-secret) |
+| `secrets-kubernetes` | `httpx2`, `stamina` | - | [provider](api/secrets-providers.md#kubernetes-secret) |
 | `secrets` | every `secrets-*` package above | - | [api/secrets.md](api/secrets.md) |
 
 Extras for working on scalo-py itself:
@@ -91,9 +91,9 @@ flowchart LR
 
 *Figure 1. L4 Detail -- Extras that include another. An arrow points at the extra whose packages the left one installs.* Up: [scalo docs](README.md).
 
-`api` also covers `deployment`, whose one package is `pydantic`. `http` and `secrets-kubernetes` carry the same two packages (`httpx` and `stamina`), so each covers `secrets-vault` and `resilience`. `secrets` covers `http`, `secrets-kubernetes`, `secrets-vault` and `resilience` as well.
+`api` also covers `deployment`, whose one package is `pydantic`. `http` and `secrets-kubernetes` carry the same two packages (`httpx2` and `stamina`), so each covers `secrets-vault` and `resilience`. `secrets` covers `http`, `secrets-kubernetes`, `secrets-vault` and `resilience` as well.
 
-The four OTel packages are `opentelemetry-api`, `opentelemetry-sdk`, `opentelemetry-exporter-otlp` and `opentelemetry-exporter-prometheus`. `dev` installs pytest, ruff, ty, pip-audit, vulture, moto, faker and the rest of the test and lint tools. The `version-check` extra adds nothing: the check uses httpx when it is installed and is skipped without it.
+The four OTel packages are `opentelemetry-api`, `opentelemetry-sdk`, `opentelemetry-exporter-otlp` and `opentelemetry-exporter-prometheus`. `dev` installs pytest, ruff, ty, pip-audit, vulture, moto, faker and the rest of the test and lint tools. The `version-check` extra adds nothing: the check uses httpx2 when it is installed and is skipped without it.
 
 `metrics` is the one to install for metrics: it has the OTel SDK, so the default dual-export backend (OTLP push plus `/metrics`) works on that install alone. `opentelemetry` is a subset of it, kept so existing `scalo[metrics,opentelemetry]` pins resolve.
 
@@ -125,7 +125,7 @@ dependencies = ["scalo[api,metrics]"]
 # Kafka consumer
 dependencies = ["scalo[kafka,metrics,http,deployment]"]
 
-# Service with Vault secrets: http already installs httpx and stamina
+# Service with Vault secrets: http already installs httpx2 and stamina
 dependencies = ["scalo[kafka,metrics,http,deployment]"]
 
 # Multi-cloud service, Vault primary and AWS fallback

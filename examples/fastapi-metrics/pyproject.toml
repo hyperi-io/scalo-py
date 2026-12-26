@@ -15,7 +15,7 @@ dependencies = [
     "scalo[metrics]>=2.31.0",
     "fastapi>=0.165.2",
     "uvicorn>=0.56.0",
-    "httpx>=0.28.0",  # For testing
+    "httpx2>=2.18.0",  # For testing
 ]
 
 [dependency-groups]

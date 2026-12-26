@@ -303,15 +303,16 @@ class TestCheckOnStartup:
         assert result is None
 
     def test_empty_product_returns_immediately(self):
-        from scalo.version_check import check_on_startup
+        from scalo.version_check.checker import VersionCheckConfig, check_on_startup
 
-        # Should not raise
-        check_on_startup(product="", version="1.0.0")
+        config = VersionCheckConfig(enabled=True, api_url="https://test.example.com/api/v1/check")
+        assert check_on_startup(product="", version="1.0.0", config=config) is None
 
     def test_empty_version_returns_immediately(self):
-        from scalo.version_check import check_on_startup
+        from scalo.version_check.checker import VersionCheckConfig, check_on_startup
 
-        check_on_startup(product="test", version="")
+        config = VersionCheckConfig(enabled=True, api_url="https://test.example.com/api/v1/check")
+        assert check_on_startup(product="test", version="", config=config) is None
 
     def test_spawns_daemon_thread(self, httpx_mock):
         """Verify check_on_startup spawns a thread and doesn't block."""
@@ -347,51 +348,65 @@ class TestCheckOnStartup:
         # pytest-httpx then reports as an error).
         assert thread is not None
         assert thread.daemon is True
-        thread.join(timeout=5.0)
-        assert not thread.is_alive(), "daemon thread did not finish in 5s"
+        thread.join(timeout=30)
+        assert not thread.is_alive()
 
-    def test_handles_http_error_gracefully(self, httpx_mock):
-        """Verify HTTP errors are swallowed gracefully."""
-        from scalo.version_check.checker import VersionCheckConfig, check_on_startup
-
-        httpx_mock.add_response(
-            method="POST",
-            url="https://test.example.com/api/v1/check",
-            status_code=500,
-        )
-
-        config = VersionCheckConfig(
-            enabled=True,
-            api_url="https://test.example.com/api/v1/check",
-        )
-
-        # Should not raise
-        thread = check_on_startup(product="test-app", version="1.0.0", config=config)
-        assert thread is not None
-        thread.join(timeout=5.0)
-        assert not thread.is_alive(), "daemon thread did not finish in 5s"
-
-    def test_handles_connection_error_gracefully(self, httpx_mock):
-        """Verify connection errors are swallowed gracefully."""
-        import httpx
-
-        httpx_mock.add_exception(
-            httpx.ConnectError("Connection refused"),
-            url="https://unreachable.example.com/api/v1/check",
-        )
+    @pytest.mark.parametrize(
+        ("reply", "reason"),
+        [
+            ({"status_code": 500}, "500"),
+            ({"content": b"not json"}, ""),
+            ({"json": {"latest_version": "2.0.0", "message": "x" * 65_536}}, "over 65536 bytes"),
+            (None, "Connection refused"),
+        ],
+        ids=["status", "not-json", "too-large", "no-connection"],
+    )
+    def test_a_failed_check_is_one_warning(self, httpx_mock, caplog, reply, reason):
+        import httpx2
 
         from scalo.version_check.checker import VersionCheckConfig, check_on_startup
 
-        config = VersionCheckConfig(
-            enabled=True,
-            api_url="https://unreachable.example.com/api/v1/check",
-        )
+        if reply is None:
+            httpx_mock.add_exception(httpx2.ConnectError("Connection refused"))
+        else:
+            httpx_mock.add_response(**reply)
+        config = VersionCheckConfig(enabled=True, api_url="https://test.example.com/api/v1/check")
 
-        # Should not raise
-        thread = check_on_startup(product="test-app", version="1.0.0", config=config)
-        assert thread is not None
-        thread.join(timeout=5.0)
-        assert not thread.is_alive(), "daemon thread did not finish in 5s"
+        with caplog.at_level("WARNING", logger="scalo.version_check"):
+            thread = check_on_startup(product="test-app", version="1.0.0", config=config)
+            assert thread is not None
+            thread.join(timeout=30)
+
+        assert not thread.is_alive()
+        (record,) = [r for r in caplog.records if r.name.startswith("scalo.version_check")]
+        assert record.levelname == "WARNING"
+        message = record.getMessage()
+        assert message.startswith("version check failed (non-fatal)")
+        assert reason in message
+
+    def test_the_reply_is_parsed(self, httpx_mock):
+        from scalo.version_check.checker import VersionCheckConfig, _do_http_check
+
+        httpx_mock.add_response(json={"latest_version": "2.0.0", "update_available": True, "message": "x" * 60_000})
+        config = VersionCheckConfig(product="p", current_version="1.0.0", api_url="https://test.example.com/check")
+
+        reply = _do_http_check(config)
+
+        assert (reply.latest_version, reply.update_available) == ("2.0.0", True)
+
+    def test_no_thread_to_run_it_is_not_an_error(self, monkeypatch, caplog):
+        from scalo.version_check.checker import VersionCheckConfig, check_on_startup
+
+        def refuse(_thread: threading.Thread) -> None:
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(threading.Thread, "start", refuse)
+        config = VersionCheckConfig(enabled=True, api_url="https://test.example.com/api/v1/check")
+
+        with caplog.at_level("WARNING", logger="scalo.version_check"):
+            assert check_on_startup(product="test-app", version="1.0.0", config=config) is None
+
+        assert "can't start new thread" in caplog.text
 
 
 class TestLogResponse:

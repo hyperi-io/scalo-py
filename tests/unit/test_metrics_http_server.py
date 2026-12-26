@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 import time
 
-import httpx
+import httpx2
 import pytest
 from fastapi import APIRouter, FastAPI
 from starlette.applications import Starlette
@@ -22,11 +22,11 @@ async def _ok(request: Request) -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
-def _instrumented(app: Starlette, app_name: str, root_path: str = "") -> tuple[httpx.AsyncClient, MetricsManager]:
+def _instrumented(app: Starlette, app_name: str, root_path: str = "") -> tuple[httpx2.AsyncClient, MetricsManager]:
     metrics = create_metrics(app_name, backend="prometheus")
     app.add_middleware(HttpServerMetricsMiddleware, metrics=metrics)
-    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False, root_path=root_path)
-    return httpx.AsyncClient(base_url="http://test", transport=transport), metrics
+    transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False, root_path=root_path)
+    return httpx2.AsyncClient(base_url="http://test", transport=transport), metrics
 
 
 def _accounts_router(prefix: str = "") -> APIRouter:
@@ -43,7 +43,7 @@ def _accounts_router(prefix: str = "") -> APIRouter:
     return router
 
 
-def _app(app_name: str) -> tuple[httpx.AsyncClient, MetricsManager]:
+def _app(app_name: str) -> tuple[httpx2.AsyncClient, MetricsManager]:
     metrics = create_metrics(app_name, backend="prometheus")
     app = FastAPI()
 
@@ -60,8 +60,8 @@ def _app(app_name: str) -> tuple[httpx.AsyncClient, MetricsManager]:
         return {"status": "ok"}
 
     app.add_middleware(HttpServerMetricsMiddleware, metrics=metrics)
-    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    return httpx.AsyncClient(base_url="http://test", transport=transport), metrics
+    transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
+    return httpx2.AsyncClient(base_url="http://test", transport=transport), metrics
 
 
 def _count(metrics: MetricsManager, *, endpoint: str, method: str, status_code: str) -> float:
@@ -556,9 +556,9 @@ async def test_a_route_tree_the_label_cannot_read_is_still_recorded():
 
     metrics = create_metrics("http-server-broken-tree", backend="prometheus")
     instrumented = HttpServerMetricsMiddleware(app, metrics=metrics)
-    transport = httpx.ASGITransport(app=instrumented)
+    transport = httpx2.ASGITransport(app=instrumented)
 
-    async with httpx.AsyncClient(base_url="http://test", transport=transport) as client:
+    async with httpx2.AsyncClient(base_url="http://test", transport=transport) as client:
         response = await client.get("/m/anything")
 
     assert response.status_code == 200

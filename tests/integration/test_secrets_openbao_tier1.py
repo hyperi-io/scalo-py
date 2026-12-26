@@ -10,7 +10,7 @@
 
 Runs against the run's shared dev-mode OpenBao (``openbao_endpoint``, tests/TESTING.md),
 and validates the KV v2 wire protocol against the real server, which unit tests
-(httpx-stubbed) cannot. The round trip and the ``vault:`` specs run in core, and the rest run in full.
+(httpx2-stubbed) cannot. The round trip and the ``vault:`` specs run in core, and the rest run in full.
 """
 
 import json
@@ -29,7 +29,7 @@ from scalo.secrets.types import OpenBaoConfig, SecretFilter
 
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed"),
+    pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed"),
 ]
 
 
@@ -195,7 +195,7 @@ class TestOpenBaoListing:
 
 @pytest.mark.full
 class TestOpenBaoAsyncRoundtrip:
-    """Async path against real Vault -- proves the httpx async client wiring."""
+    """Async path against real Vault -- proves the httpx2 async client wiring."""
 
     async def test_async_create_get_delete(self, provider):
         path = _unique_path("async-rt")
@@ -227,7 +227,7 @@ class TestVaultCredentialSpec:
         return monkeypatch
 
     def test_specs_resolve_and_fail_by_cause(self, provider, vault_env, openbao_endpoint):
-        import httpx
+        import httpx2
 
         from scalo.secrets import (
             AuthenticationError,
@@ -249,7 +249,7 @@ class TestVaultCredentialSpec:
             assert isinstance(missing.value.__cause__, SecretNotFoundError)
 
             # A token with only the default policy reads its own lookup but not the path: a policy denial.
-            created = httpx.post(
+            created = httpx2.post(
                 f"{addr}/v1/auth/token/create",
                 headers={"X-Vault-Token": root_token},
                 json={"policies": ["default"], "ttl": "5m"},
@@ -261,7 +261,7 @@ class TestVaultCredentialSpec:
                 resolve_sync(f"vault:{path}:value")
             assert isinstance(denied.value.__cause__, SecretPermissionError)
             http_error = denied.value.__cause__.__cause__
-            assert isinstance(http_error, httpx.HTTPStatusError)
+            assert isinstance(http_error, httpx2.HTTPStatusError)
             assert http_error.response.status_code == 403
 
             # A token OpenBao doesn't know fails its own lookup too: expired or revoked, not a policy denial.
@@ -271,7 +271,7 @@ class TestVaultCredentialSpec:
                 resolve_sync(f"vault:{path}:value")
             assert isinstance(refused.value.__cause__, AuthenticationError)
             http_error = refused.value.__cause__.__cause__
-            assert isinstance(http_error, httpx.HTTPStatusError)
+            assert isinstance(http_error, httpx2.HTTPStatusError)
             assert http_error.response.status_code == 403
 
             vault_env.delenv("VAULT_ADDR")

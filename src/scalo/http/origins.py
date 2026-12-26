@@ -15,18 +15,18 @@ exception names its origins, so the widened handshake reaches no other host.
 
 from collections.abc import Iterable
 
-import httpx
+import httpx2
 
 
-class OriginError(httpx.RequestError):
+class OriginError(httpx2.RequestError):
     """A request or redirect to an origin outside the client's ``origins``, never sent and never retried."""
 
 
-def origin(url: httpx.URL | str) -> str | None:
+def origin(url: httpx2.URL | str) -> str | None:
     """Return ``url``'s origin, or None when it isn't an http or https URL with a host."""
     try:
-        parsed = httpx.URL(url)
-    except httpx.InvalidURL:
+        parsed = httpx2.URL(url)
+    except httpx2.InvalidURL:
         return None
     if parsed.scheme not in ("http", "https") or not parsed.raw_host:
         return None
@@ -56,7 +56,7 @@ class Origins:
             allowed.add(found)
         self._allowed = frozenset(allowed)
 
-    def check(self, request: httpx.Request) -> None:
+    def check(self, request: httpx2.Request) -> None:
         """Refuse ``request`` unless its origin is one of these, before it connects.
 
         Raises:
@@ -66,8 +66,8 @@ class Origins:
         if found not in self._allowed:
             raise OriginError(f"{found} is not one of the client's origins", request=request)
 
-    async def check_async(self, request: httpx.Request) -> None:
-        """:meth:`check` as an httpx async event hook."""
+    async def check_async(self, request: httpx2.Request) -> None:
+        """:meth:`check` as an httpx2 async event hook."""
         self.check(request)
 
 

@@ -121,7 +121,7 @@ Which one to pick:
 | --- | --- |
 | CLI, batch job, scheduled worker | FastAPI / Starlette handlers |
 | Throughput-bound consumer loop | Event loop running |
-| `confluent-kafka` is your one blocking call | Mixing with `httpx.AsyncClient`, asyncpg and so on |
+| `confluent-kafka` is your one blocking call | Mixing with `httpx2.AsyncClient`, asyncpg and so on |
 | You want one fewer thread | Per-request produce in an async handler |
 
 Async wrappers are *not* faster than sync -- they exist to let you

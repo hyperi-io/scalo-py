@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 
 from scalo.deployment.test_support.shared_service import (
     ExecReady,
@@ -82,10 +82,10 @@ class KubeCluster:
     admin_token_file: Path
     container: str | None = None
 
-    def admin(self) -> httpx.Client:
+    def admin(self) -> httpx2.Client:
         """An HTTP client acting as the cluster admin."""
         token = self.admin_token_file.read_text(encoding="utf-8").strip()
-        return httpx.Client(
+        return httpx2.Client(
             base_url=self.api,
             verify=ssl.create_default_context(cafile=str(self.ca_file)),
             headers={"Authorization": f"Bearer {token}"},
@@ -110,7 +110,7 @@ def existing_cluster() -> KubeCluster | None:
     try:
         with cluster.admin() as admin:
             admin.get("/version").raise_for_status()
-    except (httpx.HTTPError, OSError) as e:
+    except (httpx2.HTTPError, OSError) as e:
         raise ClusterUnavailable(f"SCALO_TEST_K8S_API {api} did not answer: {e}") from e
     return cluster
 
@@ -156,7 +156,7 @@ def _encoded(data: dict[str, bytes]) -> dict[str, str]:
 class Namespace:
     """One test's namespace on the cluster, with the admin operations a test needs inside it."""
 
-    def __init__(self, admin: httpx.Client) -> None:
+    def __init__(self, admin: httpx2.Client) -> None:
         """Create a namespace with a unique name."""
         self.admin = admin
         self.name = f"scalo-test-{uuid.uuid4().hex[:10]}"

@@ -29,7 +29,7 @@ The retired names ``standard``, ``strong``, ``commercial``, ``prod``, ``devtest`
 ``ValueError`` naming cnsa2, and so does ``allow_tls12: true`` under the cascade's ``tls.profiles``.
 Certificate verification is always on.
 
-:func:`ssl_context` mints a client :class:`ssl.SSLContext`, which httpx, aiohttp, urllib3, asyncpg and
+:func:`ssl_context` mints a client :class:`ssl.SSLContext`, which httpx2, aiohttp, urllib3, asyncpg and
 aiokafka take as it is, :func:`server_ssl_context` a server one, and :func:`tls_parts` the primitives
 (paths and strings) for libpq, librdkafka and the config emitters. :meth:`CryptoProfile.openssl_lists`
 gives the profile in OpenSSL 3.5's names.

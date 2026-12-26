@@ -55,7 +55,7 @@ Each extra adds one capability:
 | `api` | FastAPI conventions, listed below the table |
 | `cli` | A whole CLI generated from an OpenAPI spec |
 | `mcp` | MCP tools generated from a `scalo.api` app's spec |
-| `http` | An httpx client with jittered retry |
+| `http` | An httpx2 client with jittered retry |
 | `metrics` | Prometheus and OpenTelemetry both on by default, process and container gauges |
 | `opentelemetry` | The four OpenTelemetry packages of `metrics` |
 | `expression` | CEL expressions |

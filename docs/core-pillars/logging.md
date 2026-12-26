@@ -119,7 +119,7 @@ On the `ServiceApp` path the level comes from these, highest first:
 
 ## Library and stdlib loggers
 
-`setup()` raises the stdlib `boto3`, `botocore`, `s3transfer`, `urllib3`, `httpx` and `httpcore` loggers to WARNING, whatever `level` is. At DEBUG botocore writes request params and response bodies, and a Secrets Manager `SecretString` is one of them. At INFO httpx writes every request URL whole, so a presigned S3 or SAS URL goes out with its signature. A level the app set higher before `setup()` is left alone. Need their DEBUG output? Set the logger's level yourself AFTER `setup()`, and never where something reads a secret.
+`setup()` raises the stdlib `boto3`, `botocore`, `s3transfer`, `urllib3`, `httpx`, `httpcore`, `httpx2` and `httpcore2` loggers to WARNING, whatever `level` is. At DEBUG botocore writes request params and response bodies, and a Secrets Manager `SecretString` is one of them. At INFO httpx and httpx2 write every request URL whole, so a presigned S3 or SAS URL goes out with its signature. A level the app set higher before `setup()` is left alone. Need their DEBUG output? Set the logger's level yourself AFTER `setup()`, and never where something reads a secret.
 
 Libraries that log through the stdlib `logging` module -- uvicorn, clickhouse_connect, botocore, and scalo's secrets and config reloader -- go through the same sinks. `setup()` replaces the root logger's handlers with one that re-emits each record through loguru, so it gets the same format, the same scrubbing, and its `extra=` dict as fields. The logged call site is the library's caller.
 

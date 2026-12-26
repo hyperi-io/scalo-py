@@ -33,11 +33,11 @@ What each provider needs and supports:
 | Provider | Extra | Versioned | Native async |
 | --- | --- | --- | --- |
 | `file` | none, always available | no | thread-pool |
-| `openbao` | `secrets-vault` | yes (KV v2) | yes (httpx) |
+| `openbao` | `secrets-vault` | yes (KV v2) | yes (httpx2) |
 | `aws` | `secrets-aws` | yes | yes (aiobotocore) |
 | `gcp` | `secrets-gcp` | yes | yes (async client) |
 | `azure` | `secrets-azure` | yes | yes (`azure.identity.aio`) |
-| `kubernetes` | `secrets-kubernetes` | no | yes (httpx) |
+| `kubernetes` | `secrets-kubernetes` | no | yes (httpx2) |
 
 How each lists and authenticates:
 

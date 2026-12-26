@@ -114,7 +114,8 @@ class TestOptionalExtras:
         try:
             from scalo.http import HttpClient
         except ImportError:
-            pytest.importorskip("httpx", reason="http extra not installed")
+            pytest.importorskip("httpx2", reason="http extra not installed")
+            pytest.importorskip("stamina", reason="http extra not installed")
             raise
         assert callable(HttpClient)
 
@@ -134,20 +135,21 @@ class TestOptionalExtraGuardsCannotHideBreakage:
     so a skip is a failure here.
     """
 
-    # (import name of the third-party dep gating the extra, the guarded check)
+    # (import names of the third-party deps gating the extra, the guarded check)
     CASES = [
-        ("prometheus_client", TestOptionalExtras.test_import_metrics),
-        ("httpx", TestOptionalExtras.test_import_http),
+        (("prometheus_client",), TestOptionalExtras.test_import_metrics),
+        (("httpx2", "stamina"), TestOptionalExtras.test_import_http),
     ]
 
-    @pytest.mark.parametrize(("dep", "check"), CASES, ids=[c[0] for c in CASES])
-    def test_extra_check_asserts_when_its_dependency_is_installed(self, dep, check):
-        pytest.importorskip(dep, reason=f"{dep} absent -- the extra really is not installed")
+    @pytest.mark.parametrize(("deps", "check"), CASES, ids=[c[0][0] for c in CASES])
+    def test_extra_check_asserts_when_its_dependency_is_installed(self, deps, check):
+        for dep in deps:
+            pytest.importorskip(dep, reason=f"{dep} absent -- the extra really is not installed")
         try:
             check(TestOptionalExtras())
         except pytest.skip.Exception as exc:
             pytest.fail(
-                f"{check.__name__} skipped with {str(exc)!r} even though {dep} imports. "
+                f"{check.__name__} skipped with {str(exc)!r} even though {deps} import. "
                 "The guard is reporting a broken scalo module as a missing extra."
             )
 

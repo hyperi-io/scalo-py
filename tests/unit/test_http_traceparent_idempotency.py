@@ -19,7 +19,7 @@ import socket
 import threading
 import uuid
 
-import httpx
+import httpx2
 import pytest
 import stamina
 
@@ -27,28 +27,28 @@ from scalo.http.client import AsyncHttpClient, HttpClient, new_idempotency_key
 
 
 def _flaky_transport(seen_headers: list[dict[str, str]]):
-    """Mock httpx transport: fail once with 503, succeed second time.
+    """Mock httpx2 transport: fail once with 503, succeed second time.
     Records the headers seen on each attempt."""
     call_count = {"n": 0}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen_headers.append(dict(request.headers))
         call_count["n"] += 1
         if call_count["n"] == 1:
-            return httpx.Response(503, content=b"upstream busy")
-        return httpx.Response(200, content=b"ok")
+            return httpx2.Response(503, content=b"upstream busy")
+        return httpx2.Response(200, content=b"ok")
 
-    return httpx.MockTransport(handler)
+    return httpx2.MockTransport(handler)
 
 
 def _ok_transport(seen_headers: list[dict[str, str]]):
     """Mock transport that succeeds first try (no retry path)."""
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen_headers.append(dict(request.headers))
-        return httpx.Response(200, content=b"ok")
+        return httpx2.Response(200, content=b"ok")
 
-    return httpx.MockTransport(handler)
+    return httpx2.MockTransport(handler)
 
 
 @pytest.mark.parametrize(
@@ -63,11 +63,11 @@ def _ok_transport(seen_headers: list[dict[str, str]]):
 def test_an_injected_header_replaces_the_callers_whatever_its_case(headers, kwargs, name, expected):
     sent: list[list[str]] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         sent.append(request.headers.get_list(name))
-        return httpx.Response(200)
+        return httpx2.Response(200)
 
-    with HttpClient(transport=httpx.MockTransport(handler)) as client:
+    with HttpClient(transport=httpx2.MockTransport(handler)) as client:
         client.get("https://example.com/", headers=headers, **kwargs)
 
     assert sent == [expected]
@@ -223,7 +223,7 @@ def test_sync_client_resends_a_mutation_only_when_it_is_safe(
     apply_then_fail, method, path, client_kwargs, request_kwargs, want_hits
 ):
     base, hits = apply_then_fail
-    with HttpClient(base_url=base, timeout=5.0, **client_kwargs) as client, pytest.raises(httpx.HTTPError):
+    with HttpClient(base_url=base, timeout=5.0, **client_kwargs) as client, pytest.raises(httpx2.HTTPError):
         client._request(method, path, **request_kwargs)
 
     assert len(hits) == want_hits, f"the server applied the {method} {len(hits)} times"
@@ -236,7 +236,7 @@ async def test_async_client_resends_a_mutation_only_when_it_is_safe(
 ):
     base, hits = apply_then_fail
     async with AsyncHttpClient(base_url=base, timeout=5.0, **client_kwargs) as client:
-        with pytest.raises(httpx.HTTPError):
+        with pytest.raises(httpx2.HTTPError):
             await client._request(method, path, **request_kwargs)
 
     assert len(hits) == want_hits, f"the server applied the {method} {len(hits)} times"
@@ -249,18 +249,18 @@ def test_new_idempotency_key_is_unique():
         uuid.UUID(k)  # parses as a valid UUID
 
 
-def _status_transport(status: int, calls: list[int], headers: dict[str, str] | None = None) -> httpx.MockTransport:
-    def handler(request: httpx.Request) -> httpx.Response:
+def _status_transport(status: int, calls: list[int], headers: dict[str, str] | None = None) -> httpx2.MockTransport:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         calls.append(1)
-        return httpx.Response(status, headers=headers or {})
+        return httpx2.Response(status, headers=headers or {})
 
-    return httpx.MockTransport(handler)
+    return httpx2.MockTransport(handler)
 
 
 def test_retries_count_after_the_first_attempt():
     calls: list[int] = []
     client = HttpClient(transport=_status_transport(503, calls), min_retry_interval=0.001, crypto_profile=None)
-    with client, pytest.raises(httpx.HTTPStatusError):
+    with client, pytest.raises(httpx2.HTTPStatusError):
         client.get("https://example.com/")
     assert len(calls) == 4
 
@@ -268,20 +268,20 @@ def test_retries_count_after_the_first_attempt():
 def test_zero_retries_sends_once():
     calls: list[int] = []
     client = HttpClient(transport=_status_transport(503, calls), retries=0, crypto_profile=None)
-    with client, pytest.raises(httpx.HTTPStatusError):
+    with client, pytest.raises(httpx2.HTTPStatusError):
         client.get("https://example.com/")
     assert len(calls) == 1
 
 
-def _status_error(status: int, retry_after: str | bytes | None = None) -> httpx.HTTPStatusError:
-    request = httpx.Request("GET", "https://example.com/")
+def _status_error(status: int, retry_after: str | bytes | None = None) -> httpx2.HTTPStatusError:
+    request = httpx2.Request("GET", "https://example.com/")
     headers: dict[str, str] | dict[bytes, bytes] = {}
     if isinstance(retry_after, bytes):
         headers = {b"Retry-After": retry_after}
     elif retry_after is not None:
         headers = {"Retry-After": retry_after}
-    response = httpx.Response(status, headers=headers, request=request)
-    return httpx.HTTPStatusError("x", request=request, response=response)
+    response = httpx2.Response(status, headers=headers, request=request)
+    return httpx2.HTTPStatusError("x", request=request, response=response)
 
 
 @pytest.mark.parametrize(
@@ -294,7 +294,7 @@ def _status_error(status: int, retry_after: str | bytes | None = None) -> httpx.
         pytest.param("Thu, 01 Jan 1970 00:00:00 -0000", 0.0, id="date-with-no-zone"),
         pytest.param("Thu, 01 Jan 2099 00:00:00", 30.0, id="naive-future-date-capped"),
         pytest.param("soon", None, id="unreadable-falls-back"),
-        # httpx reads header bytes as latin-1, where 0xB2 and 0xB9 are superscript two and one.
+        # httpx2 reads header bytes as latin-1, where 0xB2 and 0xB9 are superscript two and one.
         pytest.param(b"\xb2", None, id="superscript-digit-falls-back"),
         pytest.param(b"1\xb9", None, id="trailing-superscript-falls-back"),
     ],

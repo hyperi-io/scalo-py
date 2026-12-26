@@ -1,4 +1,4 @@
-"""OpenBao/Vault secret provider with httpx async support."""
+"""OpenBao/Vault secret provider with httpx2 async support."""
 
 import base64
 import contextlib
@@ -25,13 +25,13 @@ from .base import HealthLog, LoopClients, NoAnswerError, VersionedProvider, cred
 
 logger = logging.getLogger(__name__)
 
-# Optional httpx support
+# Optional httpx2 support
 try:
-    import httpx
+    import httpx2
 
     HTTPX_AVAILABLE = True
 except ImportError:
-    # The constructor raises before any use of httpx.
+    # The constructor raises before any use of httpx2.
     HTTPX_AVAILABLE = False
 
 # Vault's health statuses for a store that is not initialised (501) and one that is sealed (503).
@@ -67,7 +67,7 @@ def _parse_iso_datetime(value: str | None) -> datetime | None:
 class OpenBaoProvider(VersionedProvider):
     """OpenBao/Vault secret provider.
 
-    Uses httpx for true async HTTP operations (no thread pool).
+    Uses httpx2 for true async HTTP operations (no thread pool).
 
     Supports:
     - Token authentication
@@ -83,13 +83,15 @@ class OpenBaoProvider(VersionedProvider):
             config: OpenBao configuration.
 
         Raises:
-            ProviderNotAvailableError: httpx not installed.
+            ProviderNotAvailableError: httpx2 not installed.
             ValueError: ``skip_verify`` in production (see :meth:`OpenBaoConfig.validate`).
         """
         if not HTTPX_AVAILABLE:
             from ..exceptions import ProviderNotAvailableError
 
-            raise ProviderNotAvailableError("openbao", "httpx", "pip install httpx or pip install scalo[secrets-vault]")
+            raise ProviderNotAvailableError(
+                "openbao", "httpx2", "pip install httpx2 or pip install scalo[secrets-vault]"
+            )
 
         from scalo.config.config import is_production
 
@@ -100,7 +102,7 @@ class OpenBaoProvider(VersionedProvider):
         self._token: str | None = config.token
         self._token_expires_at: datetime | None = None
         self._clients = LoopClients(self._build_async_client, lambda client: client.aclose())
-        self._sync_client: httpx.Client | None = None
+        self._sync_client: httpx2.Client | None = None
         self._health = HealthLog(logger, self.name)
 
     @property
@@ -155,25 +157,25 @@ class OpenBaoProvider(VersionedProvider):
         return ctx
 
     def _timeout(self) -> float | None:
-        """Return the per-request timeout httpx takes: ``timeout_secs``, or None for ``0``, which sets no limit."""
+        """Return the per-request timeout httpx2 takes: ``timeout_secs``, or None for ``0``, which sets no limit."""
         return self._config.timeout_secs or None
 
-    def _build_async_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(
+    def _build_async_client(self) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(
             base_url=self._config.address,
             headers=self._get_base_headers(),
             timeout=self._timeout(),
             verify=self._get_ssl_context(),
         )
 
-    async def _get_async_client(self) -> httpx.AsyncClient:
+    async def _get_async_client(self) -> httpx2.AsyncClient:
         """Get or create the running event loop's HTTP client."""
         return self._clients.get()
 
-    def _get_sync_client(self) -> httpx.Client:
+    def _get_sync_client(self) -> httpx2.Client:
         """Get or create sync HTTP client."""
         if self._sync_client is None:
-            self._sync_client = httpx.Client(
+            self._sync_client = httpx2.Client(
                 base_url=self._config.address,
                 headers=self._get_base_headers(),
                 timeout=self._timeout(),
@@ -213,7 +215,7 @@ class OpenBaoProvider(VersionedProvider):
         else:
             raise AuthenticationError(self.name, f"unsupported auth method: {self._config.auth_method}")
 
-    async def _auth_approle_async(self, client: httpx.AsyncClient) -> None:
+    async def _auth_approle_async(self, client: httpx2.AsyncClient) -> None:
         """Authenticate with AppRole."""
         if not self._config.role_id or not self._config.secret_id:
             raise AuthenticationError(self.name, "AppRole requires role_id and secret_id")
@@ -228,11 +230,11 @@ class OpenBaoProvider(VersionedProvider):
             )
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError, RecursionError) as e:
+        except (httpx2.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("AppRole", e) from e
         self._set_token_from_auth(data)
 
-    def _auth_approle_sync(self, client: httpx.Client) -> None:
+    def _auth_approle_sync(self, client: httpx2.Client) -> None:
         """Authenticate with AppRole (sync)."""
         if not self._config.role_id or not self._config.secret_id:
             raise AuthenticationError(self.name, "AppRole requires role_id and secret_id")
@@ -247,7 +249,7 @@ class OpenBaoProvider(VersionedProvider):
             )
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError, RecursionError) as e:
+        except (httpx2.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("AppRole", e) from e
         self._set_token_from_auth(data)
 
@@ -265,7 +267,7 @@ class OpenBaoProvider(VersionedProvider):
         except ValueError as e:
             raise AuthenticationError(self.name, str(e)) from None
 
-    async def _auth_kubernetes_async(self, client: httpx.AsyncClient) -> None:
+    async def _auth_kubernetes_async(self, client: httpx2.AsyncClient) -> None:
         """Authenticate with Kubernetes service account."""
         if not self._config.role:
             raise AuthenticationError(self.name, "Kubernetes auth requires role")
@@ -278,11 +280,11 @@ class OpenBaoProvider(VersionedProvider):
             response = await client.post(url, json={"role": self._config.role, "jwt": jwt})
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError, RecursionError) as e:
+        except (httpx2.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("Kubernetes", e) from e
         self._set_token_from_auth(data)
 
-    def _auth_kubernetes_sync(self, client: httpx.Client) -> None:
+    def _auth_kubernetes_sync(self, client: httpx2.Client) -> None:
         """Authenticate with Kubernetes service account (sync)."""
         if not self._config.role:
             raise AuthenticationError(self.name, "Kubernetes auth requires role")
@@ -295,7 +297,7 @@ class OpenBaoProvider(VersionedProvider):
             response = client.post(url, json={"role": self._config.role, "jwt": jwt})
             response.raise_for_status()
             data = response.json()
-        except (httpx.HTTPError, ValueError, RecursionError) as e:
+        except (httpx2.HTTPError, ValueError, RecursionError) as e:
             raise self._login_error("Kubernetes", e) from e
         self._set_token_from_auth(data)
 
@@ -307,14 +309,14 @@ class OpenBaoProvider(VersionedProvider):
         (429), redirected (3xx), failed with a 5xx, was unreachable, or sent a body that is not JSON.
         Callers raise the result ``from exc``.
         """
-        if isinstance(exc, httpx.HTTPStatusError):
+        if isinstance(exc, httpx2.HTTPStatusError):
             status = exc.response.status_code
             if 400 <= status < 500 and status != 429:
                 return AuthenticationError(self.name, f"{method} login refused: HTTP {status}")
             return ProviderError(self.name, f"{method} login failed: OpenBao returned HTTP {status}")
-        if isinstance(exc, httpx.TimeoutException):
+        if isinstance(exc, httpx2.TimeoutException):
             return NoAnswerError(self.name, f"{method} login failed: no answer within {self._config.timeout_secs}s")
-        if isinstance(exc, httpx.TransportError):
+        if isinstance(exc, httpx2.TransportError):
             return ProviderError(self.name, f"{method} login failed: OpenBao unreachable: {exc}")
         return ProviderError(self.name, f"{method} login failed: unreadable response: {exc}")
 
@@ -382,11 +384,11 @@ class OpenBaoProvider(VersionedProvider):
 
         except SecretNotFoundError:
             raise
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 403:
                 raise await self._denied_async(e.response, "read", path, "read")
             raise ProviderError(self.name, f"request failed: {e.response.status_code}")
-        except httpx.TimeoutException:
+        except httpx2.TimeoutException:
             raise NoAnswerError(self.name, f"no answer within {self._config.timeout_secs}s") from None
         except Exception as e:
             if isinstance(e, (SecretNotFoundError, AuthenticationError, ProviderError)):
@@ -429,11 +431,11 @@ class OpenBaoProvider(VersionedProvider):
 
         except SecretNotFoundError:
             raise
-        except httpx.HTTPStatusError as e:
+        except httpx2.HTTPStatusError as e:
             if e.response.status_code == 403:
                 raise self._denied_sync(e.response, "read", path, "read")
             raise ProviderError(self.name, f"request failed: {e.response.status_code}")
-        except httpx.TimeoutException:
+        except httpx2.TimeoutException:
             raise NoAnswerError(self.name, f"no answer within {self._config.timeout_secs}s") from None
         except Exception as e:
             if isinstance(e, (SecretNotFoundError, AuthenticationError, ProviderError)):
@@ -462,7 +464,7 @@ class OpenBaoProvider(VersionedProvider):
                 return f"/v1/{mount}/data/{rest}"
         return f"/v1/{path}"
 
-    def _answer(self, response: httpx.Response) -> dict[str, Any]:
+    def _answer(self, response: httpx2.Response) -> dict[str, Any]:
         """The JSON object OpenBao answered with.
 
         Raises:
@@ -592,7 +594,7 @@ class OpenBaoProvider(VersionedProvider):
         return f"check Vault policy for '{operation}' capability on this path"
 
     def _refusal(
-        self, refused: httpx.Response, lookup_status: int | None, operation: str, path: str, hint: str
+        self, refused: httpx2.Response, lookup_status: int | None, operation: str, path: str, hint: str
     ) -> ProviderError:
         """Classify a 403 by the token's own lookup, since OpenBao answers 403 for a bad token and a policy denial alike.
 
@@ -600,7 +602,7 @@ class OpenBaoProvider(VersionedProvider):
         403 on the lookup means the token is expired or revoked: AuthenticationError, and a login method
         logs in again on the next call. Anything else leaves the cause unknown: a plain ProviderError.
         Only the first is authoritative to the secrets cache. Each has the refused response as an
-        ``httpx.HTTPStatusError`` ``__cause__``, so a caller sees the store answered.
+        ``httpx2.HTTPStatusError`` ``__cause__``, so a caller sees the store answered.
         """
         if lookup_status == 200:
             exc: ProviderError = SecretPermissionError(self.name, operation, path, self._permission_hint(hint))
@@ -611,23 +613,23 @@ class OpenBaoProvider(VersionedProvider):
         else:
             detail = f"HTTP {lookup_status}" if lookup_status is not None else "no answer"
             exc = ProviderError(self.name, f"{operation} {path} refused, and the token lookup gave {detail}")
-        exc.__cause__ = httpx.HTTPStatusError(f"HTTP {refused.status_code}", request=refused.request, response=refused)
+        exc.__cause__ = httpx2.HTTPStatusError(f"HTTP {refused.status_code}", request=refused.request, response=refused)
         return exc
 
-    async def _denied_async(self, refused: httpx.Response, operation: str, path: str, hint: str) -> ProviderError:
+    async def _denied_async(self, refused: httpx2.Response, operation: str, path: str, hint: str) -> ProviderError:
         """Return the exception for a 403 on ``operation``, after asking OpenBao whether the token is still valid."""
         client = await self._get_async_client()
         try:
             status: int | None = (await client.get(_LOOKUP_SELF)).status_code
-        except httpx.HTTPError:
+        except httpx2.HTTPError:
             status = None
         return self._refusal(refused, status, operation, path, hint)
 
-    def _denied_sync(self, refused: httpx.Response, operation: str, path: str, hint: str) -> ProviderError:
+    def _denied_sync(self, refused: httpx2.Response, operation: str, path: str, hint: str) -> ProviderError:
         """Return the exception for a 403 on ``operation`` (sync). See ``_denied_async``."""
         try:
             status: int | None = self._get_sync_client().get(_LOOKUP_SELF).status_code
-        except httpx.HTTPError:
+        except httpx2.HTTPError:
             status = None
         return self._refusal(refused, status, operation, path, hint)
 
@@ -718,7 +720,7 @@ class OpenBaoProvider(VersionedProvider):
 
         try:
             response = await client.request("LIST", url)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"list {filter.prefix} failed: {e}")
 
         if response.status_code == 404:
@@ -743,7 +745,7 @@ class OpenBaoProvider(VersionedProvider):
 
         try:
             response = client.request("LIST", url)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"list {filter.prefix} failed: {e}")
 
         if response.status_code == 404:
@@ -765,7 +767,7 @@ class OpenBaoProvider(VersionedProvider):
 
         try:
             response = await client.get(self._normalize_metadata_path(path))
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"get_metadata {path} failed: {e}")
 
         if response.status_code == 404:
@@ -785,7 +787,7 @@ class OpenBaoProvider(VersionedProvider):
 
         try:
             response = client.get(self._normalize_metadata_path(path))
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"get_metadata {path} failed: {e}")
 
         if response.status_code == 404:
@@ -813,7 +815,7 @@ class OpenBaoProvider(VersionedProvider):
         body = {"data": self._encode_value_for_storage(value), "options": {"cas": 0}}
         try:
             response = await client.post(self._normalize_kv_path(path), json=body)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"create {path} failed: {e}")
 
         if response.status_code == 403:
@@ -829,7 +831,7 @@ class OpenBaoProvider(VersionedProvider):
             md_url = self._normalize_metadata_path(path)
             try:
                 md_response = await client.post(md_url, json={"custom_metadata": tags})
-            except httpx.HTTPError as e:
+            except httpx2.HTTPError as e:
                 raise ProviderError(self.name, f"create {path} (tags) failed: {e}")
             if md_response.status_code == 403:
                 raise await self._denied_async(md_response, "create", path, "create (custom_metadata)")
@@ -847,7 +849,7 @@ class OpenBaoProvider(VersionedProvider):
         body = {"data": self._encode_value_for_storage(value), "options": {"cas": 0}}
         try:
             response = client.post(self._normalize_kv_path(path), json=body)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"create {path} failed: {e}")
 
         if response.status_code == 403:
@@ -863,7 +865,7 @@ class OpenBaoProvider(VersionedProvider):
             md_url = self._normalize_metadata_path(path)
             try:
                 md_response = client.post(md_url, json={"custom_metadata": tags})
-            except httpx.HTTPError as e:
+            except httpx2.HTTPError as e:
                 raise ProviderError(self.name, f"create {path} (tags) failed: {e}")
             if md_response.status_code == 403:
                 raise self._denied_sync(md_response, "create", path, "create (custom_metadata)")
@@ -891,7 +893,7 @@ class OpenBaoProvider(VersionedProvider):
         body = {"data": self._encode_value_for_storage(value)}
         try:
             response = await client.post(self._normalize_kv_path(path), json=body)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"update {path} failed: {e}")
 
         if response.status_code == 403:
@@ -912,7 +914,7 @@ class OpenBaoProvider(VersionedProvider):
         body = {"data": self._encode_value_for_storage(value)}
         try:
             response = client.post(self._normalize_kv_path(path), json=body)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"update {path} failed: {e}")
 
         if response.status_code == 403:
@@ -936,7 +938,7 @@ class OpenBaoProvider(VersionedProvider):
         url = self._normalize_metadata_path(path)
         try:
             response = await client.delete(url)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"delete {path} failed: {e}")
 
         if response.status_code == 403:
@@ -955,7 +957,7 @@ class OpenBaoProvider(VersionedProvider):
         url = self._normalize_metadata_path(path)
         try:
             response = client.delete(url)
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"delete {path} failed: {e}")
 
         if response.status_code == 403:
@@ -974,7 +976,7 @@ class OpenBaoProvider(VersionedProvider):
         url = self._normalize_kv_path(path)
         try:
             response = await client.get(url, params={"version": version})
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"get_version {path}@{version} failed: {e}")
 
         if response.status_code == 404:
@@ -1001,7 +1003,7 @@ class OpenBaoProvider(VersionedProvider):
         url = self._normalize_kv_path(path)
         try:
             response = client.get(url, params={"version": version})
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"get_version {path}@{version} failed: {e}")
 
         if response.status_code == 404:
@@ -1025,7 +1027,7 @@ class OpenBaoProvider(VersionedProvider):
 
         try:
             response = await client.get(self._normalize_metadata_path(path))
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"list_versions {path} failed: {e}")
 
         if response.status_code == 404:
@@ -1045,7 +1047,7 @@ class OpenBaoProvider(VersionedProvider):
 
         try:
             response = client.get(self._normalize_metadata_path(path))
-        except httpx.HTTPError as e:
+        except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"list_versions {path} failed: {e}")
 
         if response.status_code == 404:

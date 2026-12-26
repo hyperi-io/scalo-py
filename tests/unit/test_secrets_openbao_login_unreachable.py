@@ -17,9 +17,9 @@ from scalo.secrets.exceptions import AuthenticationError, ProviderError
 from scalo.secrets.providers.openbao import HTTPX_AVAILABLE, OpenBaoProvider
 from scalo.secrets.types import OpenBaoConfig
 
-pytestmark = pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
+pytestmark = pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed")
 
-httpx = pytest.importorskip("httpx")
+httpx2 = pytest.importorskip("httpx2")
 
 
 def _closed_port() -> int:
@@ -55,5 +55,5 @@ async def test_unreachable_store_is_a_provider_error_chained_to_the_transport_er
             provider._authenticate_sync()
 
     assert not isinstance(caught.value, AuthenticationError)
-    assert isinstance(caught.value.__cause__, httpx.TransportError)
+    assert isinstance(caught.value.__cause__, httpx2.TransportError)
     await provider.close()

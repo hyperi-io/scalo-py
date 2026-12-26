@@ -24,10 +24,10 @@ from scalo.secrets.types import OpenBaoConfig
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.full,
-    pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed"),
+    pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed"),
 ]
 
-httpx = pytest.importorskip("httpx")
+httpx2 = pytest.importorskip("httpx2")
 
 
 @pytest.fixture
@@ -35,13 +35,13 @@ def approle(openbao_endpoint) -> Iterator[tuple[str, str, str, str]]:
     """Enable AppRole on a throwaway mount and yield (address, mount, role_id, secret_id)."""
     addr, token = openbao_endpoint
     mount = f"approle-{uuid.uuid4().hex[:8]}"
-    with httpx.Client(base_url=addr, headers={"X-Vault-Token": token}, timeout=10) as root:
+    with httpx2.Client(base_url=addr, headers={"X-Vault-Token": token}, timeout=10) as root:
         root.post(f"/v1/sys/auth/{mount}", json={"type": "approle"}).raise_for_status()
         root.post(f"/v1/auth/{mount}/role/app", json={"token_ttl": "5m"}).raise_for_status()
         role_id = root.get(f"/v1/auth/{mount}/role/app/role-id").json()["data"]["role_id"]
         secret_id = root.post(f"/v1/auth/{mount}/role/app/secret-id").json()["data"]["secret_id"]
     yield addr, mount, role_id, secret_id
-    with httpx.Client(base_url=addr, headers={"X-Vault-Token": token}, timeout=10) as root:
+    with httpx2.Client(base_url=addr, headers={"X-Vault-Token": token}, timeout=10) as root:
         root.delete(f"/v1/sys/auth/{mount}")
 
 
@@ -78,6 +78,6 @@ async def test_refused_secret_id_is_an_authentication_error_chained_to_the_refus
         await _login(provider, use_async=use_async)
 
     cause = caught.value.__cause__
-    assert isinstance(cause, httpx.HTTPStatusError)
+    assert isinstance(cause, httpx2.HTTPStatusError)
     assert 400 <= cause.response.status_code < 500
     await provider.close()

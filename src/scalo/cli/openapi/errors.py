@@ -37,7 +37,7 @@ from typing import Any
 
 from scalo._text import control_escapes
 
-from .transport import Response, TransportError
+from .transport import ReplyTooLargeError, Response, TransportError
 
 _CONTROL_ESCAPES = control_escapes()
 
@@ -271,6 +271,13 @@ def report_for(exc: BaseException) -> ErrorReport | None:
             exit_code=exc.exit_code,
             input=exc.input,
             suggestion=exc.suggestion,
+        )
+    if isinstance(exc, ReplyTooLargeError):
+        return ErrorReport(
+            error_type="reply_too_large",
+            message=str(exc),
+            exit_code=ExitCode.GENERAL,
+            suggestion="the request reached the API, so check what it did before sending it again, and ask for less",
         )
     if isinstance(exc, TransportError):
         return ErrorReport(

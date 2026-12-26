@@ -52,7 +52,7 @@ Each install and what it adds:
 | `scalo` (base) | the base modules, plus `expression` and `rules` on grippo |
 | `scalo[metrics]` | `metrics` + `prometheus-client` + `psutil` + OTel |
 | `scalo[opentelemetry]` | OTel SDK + exporters |
-| `scalo[http]` | `http` + `httpx` + `stamina` |
+| `scalo[http]` | `http` + `httpx2` + `stamina` |
 | `scalo[kafka]` | `kafka` + `confluent-kafka` + `genson` |
 | `scalo[secrets-{vault,aws,gcp,azure,kubernetes}]` | one provider's SDK |
 | `scalo[secrets]` | every provider's SDK |
@@ -64,7 +64,7 @@ Each install and what it adds:
 
 What each install wires:
 
-`scalo` (base) adds `config`, `logger`, `runtime`, `cli`, `health`, `version_check` (which needs `httpx` from `scalo[http]` to send its probe), `concurrency`, `resilience`, `scaling`, `crypto`, `ddl` and the `file` secrets provider. It wires the cascade, structured logs, path detection, version probe and the observability listener.
+`scalo` (base) adds `config`, `logger`, `runtime`, `cli`, `health`, `version_check` (which needs `httpx2` from `scalo[http]` to send its probe), `concurrency`, `resilience`, `scaling`, `crypto`, `ddl` and the `file` secrets provider. It wires the cascade, structured logs, path detection, version probe and the observability listener.
 
 `scalo[metrics]` adds the OTel SDK and exporters beside the packages in the table. It wires the default OTel backend: OTLP push AND `MetricsManager.metrics` for the observability server or an app-served `/metrics` route, plus process gauges (cardinality cap is opt-in).
 

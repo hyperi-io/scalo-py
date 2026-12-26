@@ -28,6 +28,7 @@ logger = logging.getLogger("scalo.version_check")
 
 # HTTP timeout (seconds) -- short, we don't want to delay anything
 DEFAULT_TIMEOUT = 5.0
+_MAX_RESPONSE_BYTES = 64 * 1024
 
 # Python's platform names, keyed lowercase, mapped to Rust's std::env::consts values.
 _OS_NAMES = {"darwin": "macos"}
@@ -201,7 +202,7 @@ def check_on_startup(
     Returns:
         The spawned :class:`threading.Thread` if a check was kicked
         off, or ``None`` when the check was skipped (disabled, missing
-        product, missing version). Production callers can discard the
+        product, missing version) or no thread could start. Production callers can discard the
         return value; tests use it to ``.join()`` deterministically
         instead of racing on ``time.sleep``.
     """
@@ -229,7 +230,11 @@ def check_on_startup(
         name="version-check",
         daemon=True,
     )
-    thread.start()
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        logger.warning("version check failed (non-fatal): %s", exc)
+        return None
     return thread
 
 
@@ -245,9 +250,9 @@ def _run_check(config: VersionCheckConfig) -> None:
 def _do_http_check(config: VersionCheckConfig) -> VersionCheckResponse:
     """Perform the HTTP POST to the version check API."""
     try:
-        import httpx
+        import httpx2
     except ImportError:
-        logger.debug("httpx not installed, version check skipped")
+        logger.debug("httpx2 not installed, version check skipped")
         return VersionCheckResponse()
 
     api_url = config.api_url
@@ -268,16 +273,19 @@ def _do_http_check(config: VersionCheckConfig) -> VersionCheckResponse:
     if config.send_instance_id:
         payload["instance_id"] = resolve_instance_id(config)
 
+    from scalo._http_reply import read_reply
     from scalo.crypto import exception_from_config, ssl_context
 
     # An endpoint on a public CA chain takes version_check.tls.exception, such as signatures: public_pki.
     exception = config.tls_exception or exception_from_config(_setting("tls.exception", None))
-    resp = httpx.post(
+    with httpx2.stream(
+        "POST",
         api_url,
         json=payload,
         timeout=config.timeout,
         verify=ssl_context(exception=exception, connection=api_url),
-    )
+    ) as resp:
+        read_reply(resp, _MAX_RESPONSE_BYTES)
     resp.raise_for_status()
 
     data = resp.json()

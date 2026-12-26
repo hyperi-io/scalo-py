@@ -8,7 +8,7 @@
 
 """Unit tests for OpenBao Tier 1 + Tier 2 provider methods.
 
-Uses pytest-httpx to fake KV v2 endpoints at the httpx transport level --
+Uses pytest-httpx to fake KV v2 endpoints at the httpx2 transport level --
 no mocks, no real Vault required.
 """
 
@@ -16,7 +16,7 @@ import asyncio
 import base64
 import ssl
 
-import httpx
+import httpx2
 import pytest
 from common.fake_secret_backends import running_fake_vault
 
@@ -31,7 +31,7 @@ from scalo.secrets.exceptions import (
 from scalo.secrets.providers.openbao import HTTPX_AVAILABLE, OpenBaoProvider
 from scalo.secrets.types import OpenBaoConfig, SecretFilter
 
-pytestmark = pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
+pytestmark = pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed")
 
 VAULT_ADDR = "http://vault.test:8200"
 VAULT_TOKEN = "test-token-42"
@@ -80,7 +80,7 @@ async def test_a_403_is_classified_by_the_token_lookup(httpx_mock, mode, lookup,
         httpx_mock.add_response(method="POST", url=APPROLE_LOGIN_URL, json={"auth": {"client_token": "t-1"}})
     httpx_mock.add_response(method="GET", url=KV_DATA_URL, status_code=403)
     if lookup is None:
-        httpx_mock.add_exception(httpx.ConnectError("refused"), method="GET", url=LOOKUP_URL)
+        httpx_mock.add_exception(httpx2.ConnectError("refused"), method="GET", url=LOOKUP_URL)
     else:
         httpx_mock.add_response(method="GET", url=LOOKUP_URL, status_code=lookup)
     with pytest.raises(raised) as exc:
@@ -89,7 +89,7 @@ async def test_a_403_is_classified_by_the_token_lookup(httpx_mock, mode, lookup,
         else:
             await provider.get_async("secret/myapp")
     assert type(exc.value) is raised
-    assert isinstance(exc.value.__cause__, httpx.HTTPStatusError)
+    assert isinstance(exc.value.__cause__, httpx2.HTTPStatusError)
     assert exc.value.__cause__.response.status_code == 403  # the store answered, and refused
     assert (provider._token is None) is (dropped and auth_method == "approle")
 
@@ -176,7 +176,7 @@ class TestListSync:
         assert exc.value.operation == "list"
         assert exc.value.path == "secret/myapp"
         assert "Vault policy" in (exc.value.hint or "")
-        assert isinstance(exc.value.__cause__, httpx.HTTPStatusError)
+        assert isinstance(exc.value.__cause__, httpx2.HTTPStatusError)
         assert exc.value.__cause__.response.status_code == 403
 
     def test_500_raises_provider_error(self, provider, httpx_mock):
