@@ -23,13 +23,12 @@ timestamps/random ids) so golden snapshots and CI drift-diffs are stable.
 """
 
 import json
-from pathlib import Path
 
 from scalo.deployment.addon import ADDON_ARCHES
 
 from .contract import DeploymentContract, ImageProfile, OciLabels, PortContract, condition_holds, condition_text
 from .contract_identity import ContractIdentity
-from .native_deps import NativeDepsContract
+from .native_deps import NativeDepsContract, sources_list_stem
 from .registry import DEFAULT_UV_IMAGE
 
 # ============================================================================
@@ -250,11 +249,10 @@ def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
     parts.append(f"    {' '.join(base_pkgs)} \\\n")
 
     for repo in deps.apt_repos:
-        keyring_stem = Path(repo.keyring).stem or "custom-repo"
         parts.append(
             f'    && echo "deb [signed-by={repo.keyring}] \\\n'
             f'       {repo.url} {repo.codename or deps.distro_codename} main" \\\n'
-            f"       > /etc/apt/sources.list.d/{keyring_stem}.list \\\n"
+            f"       > /etc/apt/sources.list.d/{sources_list_stem(repo)}.list \\\n"
         )
 
     parts.append("    && apt-get update")
