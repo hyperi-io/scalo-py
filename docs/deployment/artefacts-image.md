@@ -11,7 +11,7 @@ stays in the builder stage, and the runtime stage copies `/opt/python` and `/app
 
 A `# License` and a `# Copyright` header line appear only when `oci_labels.licenses` and `oci_labels.copyright` are set.
 
-The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. Ubuntu's image has an `ubuntu` user at uid 1000, which the stage removes first. It exposes the metrics port plus every `extra_ports` entry, and, unless `emit_healthcheck` is off, adds an inline `HEALTHCHECK` on `health.liveness_path`. Each `addons` entry adds fetch stages ahead of it and copies its binary and licences in before `useradd` (see [addons.md](addons.md)).
+The runtime stage writes `LABEL io.scalo.profile=...` under `oci_labels.label_namespace`, the APT block (see [native-deps.md](native-deps.md)), and an `appuser` (uid 1000) created with `useradd` and selected with `USER 1000`. Ubuntu's image has an `ubuntu` user at uid 1000, which the stage removes first. It exposes the metrics port and every `extra_ports` entry with no `when`, and lists the rest in a comment. Unless `emit_healthcheck` is off it adds an inline `HEALTHCHECK` on `health.liveness_path`. Each `addons` entry adds fetch stages ahead of it and copies its binary and licences in before `useradd` (see [addons.md](addons.md)).
 
 `ENTRYPOINT` is `["<binary>"]`, and `entrypoint_args` becomes the trailing `CMD [...]` line when non-empty. Both are exec-form, so PID 1 receives `SIGTERM`.
 
@@ -58,13 +58,13 @@ The apt packages it installs have no version pins, so hadolint's DL3008 is off i
 
 A `HEALTHCHECK` is emitted by default. Kubernetes ignores it (it uses the pod spec's probes) but Compose honours it, so set `emit_healthcheck=False` for an image that only ever runs in a cluster. The check uses bash builtins, and any 2xx or 3xx status is healthy.
 
-A production image installs `ca-certificates` and has no `curl`, `netcat` or `ping`. Importing an APT repo's key installs `curl` and `gnupg`. The same layer removes them, unless the contract lists one or an installed package needs it. Debug a running container from another one on its network, or build with `ImageProfile.DEVELOPMENT`, which has the tools.
+scalo installs no `curl`, `netcat` or `ping` in a production image, but the base image or `apt_packages` can add one. Importing an APT repo's key installs `curl` and `gnupg`. The same layer removes them unless the contract lists one or an installed package needs it. Debug a running container from another one on its network or build with `ImageProfile.DEVELOPMENT`, which has the tools.
 
 ## `generate_dockerignore`
 
-Returns a `.dockerignore` string for the build context. The builder copies explicit paths rather than `COPY . .`, so stray files can't land in an image layer. The file still matters for build time, because the whole context is sent to the daemon on every build and a local `.venv` or `.git` dwarfs the files copied. It excludes `.git`, local virtualenvs and caches, build outputs, editor files, `docs` and `*.md` (but `README.md`), and the secret files `.env`, `.env.*` (but `.env.example` and `.env.sample`), `*.pem` and `*.key` in any directory. A secret under any other name is still sent to the daemon.
+Returns a `.dockerignore` string for the build context. The builder copies named paths rather than `COPY . .`, so a stray file outside them can't land in an image layer. It copies all of `src/`, so a file there is in the image unless this file excludes it. The legacy builder sends the whole context to the daemon on every build, `.venv` and `.git` included. BuildKit sends what a `COPY` reads. The file excludes `.git`, local virtualenvs and caches, build outputs, editor files, `docs` and `*.md` (but `README*.md`, `LICENSE*.md`, `COPYING*.md` and `NOTICE*.md`), and the secret files `.env`, `.env.*` (but `.env.example` and `.env.sample`), `*.pem` and `*.key` in any directory. A secret in `src/` under any other name is in the image.
 
-`generate-artefacts` overwrites the file. To ship a certificate as package data, copy the file to the Dockerfile's name plus `.dockerignore`, such as `Dockerfile.dockerignore`, and add `!src/my_app/certs/ca.pem` at its end. BuildKit reads that copy instead.
+`generate-artefacts` writes the file to its output directory (`docs` by default). Copy it to the root of the build context, where Docker reads it. To ship a certificate as package data, copy the file beside the Dockerfile under that file's name plus `.dockerignore`, such as `Dockerfile.dockerignore`, and add `!src/my_app/certs/ca.pem` at its end. BuildKit reads that copy instead.
 
 ## `generate_container_manifest`
 

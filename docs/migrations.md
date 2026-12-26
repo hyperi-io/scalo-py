@@ -12,6 +12,12 @@ The runtime stage installs `ca-certificates` and the packages the contract lists
 
 **Consumer adjustment** -- run `generate-artefacts` and copy its `.dockerignore` to the root of the build context. A `Dockerfile.dockerignore` needs the same lines. Rotate any secret that was under `src/`. Call `generate_compose_fragment` again for a Compose file. To keep `curl`, list it in `apt_packages`. For a certificate the app ships, add an exception as [generate_dockerignore](deployment/artefacts-image.md#generate_dockerignore) describes.
 
+## 2.32.57 -- Compose passes `entrypoint_args` as written (BEHAVIOUR CHANGE)
+
+The compose fragment writes `$` as `$$`. Compose replaced `$NAME` in an argument with the host's variable or with nothing. An argument with a quote or a backslash no longer breaks the fragment or the image's `CMD`. With no `config_mount_path` the fragment has no `volumes`.
+
+**Consumer adjustment** -- call `generate_compose_fragment` again, and run `generate-artefacts` for the image's `CMD`. An app that relied on the host's variable sets `command` in its compose file.
+
 ## 2.32.57 -- An empty `LOG_COLOR`, `NO_COLOR` or `LOG_CALLER` counts as unset (BEHAVIOUR CHANGE)
 
 An empty value leaves the choice to what comes next, such as the config. An empty `LOG_COLOR` or `NO_COLOR` turned colour off, and an empty `LOG_CALLER` set `caller` to false in `get_logging_config()`.
