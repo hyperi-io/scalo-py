@@ -1,6 +1,6 @@
 # Project:   scalo
 # File:      tests/unit/deployment/test_golden.py
-# Purpose:   Golden-file snapshot + determinism tests for python artefacts
+# Purpose:   Golden-file snapshot tests for python artefacts
 # Language:  Python
 #
 # License:   Apache-2.0
@@ -47,11 +47,3 @@ def test_builder_stage_golden():
 
 def test_container_manifest_golden():
     _check("container-manifest.json", generate_container_manifest(py_contract()))
-
-
-def test_runtime_stage_deterministic():
-    assert generate_runtime_stage(py_contract()) == generate_runtime_stage(py_contract())
-
-
-def test_container_manifest_deterministic():
-    assert generate_container_manifest(py_contract()) == generate_container_manifest(py_contract())

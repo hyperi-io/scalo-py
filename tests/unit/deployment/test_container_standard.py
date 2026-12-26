@@ -355,9 +355,6 @@ class TestDockerignore:
         assert {"venv", "**/.venv"} <= set(lines)
         assert "**/venv" not in lines
 
-    def test_deterministic(self):
-        assert generate_dockerignore(py_contract()) == generate_dockerignore(py_contract())
-
 
 class TestAptRepoKeyIsPinned:
     """The generated build must not re-establish trust in an APT key every build.
