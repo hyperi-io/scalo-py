@@ -62,10 +62,17 @@ _SPAN_PUNCTUATION = 13
 _TYPE_ENDS = ("type", "kind", "scheme", "category", "method", "brand", "object", "class")
 _NAME_ENDS = ("name", "key", "field", "header", "label", *_TYPE_ENDS)
 _VALUE_ENDS = ("val", "value", "values")
-# Fewer digits than any card number has, or a part of one worth hiding.
+# Fewer digits than any card number has, or a part of one worth hiding, in a number or in JSON.
 _CARD_DIGITS = 6
-# A whole card number in any spacing the scrubber reads, or part of one. An IP address is neither.
-_DIGIT_RUN = re.compile(rf"\d(?:[\s._\-\u2010-\u2015]{{0,3}}\d){{12,}}|\d(?:[ -]?\d){{{_CARD_DIGITS - 1},}}")
+# In other text a run is at least as long as ``<elided>``, so no text grows.
+_RUN = len(ELIDED) - 1
+# A whole card number in any spacing the scrubber reads, or part of one.
+_DIGIT_RUN = re.compile(rf"\d(?:[\s._\-\u2010-\u2015]{{0,3}}\d){{12,}}|\d(?:[\s\-\u2010-\u2015]?\d){{{_RUN},}}")
+# What no digit run starts in or crosses: an IPv4 address, and a token `hash_redaction` wrote.
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+_NOT_A_CARD = re.compile(
+    rf"((?<!\d)(?<!\d\.)(?:{_OCTET}\.){{3}}{_OCTET}(?!\.?\d)|\[(?:[A-Z]+_)+(?![0-9]{{32}})[0-9a-f]{{32}}\])"
+)
 
 _NOT_TEXT = (dict, list, tuple, int, float, type(None))
 
@@ -104,10 +111,10 @@ class CappedRecord:
 class Cutter:
     """Cuts the strings of one record, up to ``_WINDOWS`` of them."""
 
-    __slots__ = ("_left", "_probe", "_scrub")
+    __slots__ = ("_left", "_probe", "scrub")
 
     def __init__(self, scrub: _Scrub, probe: _Scrub | None = None) -> None:
-        self._scrub = scrub
+        self.scrub = scrub
         self._probe = probe or scrub
         self._left = _WINDOWS
 
@@ -130,7 +137,7 @@ class Cutter:
         text = escape_surrogates(text[: room + _WINDOW])
         start = _before_open_key(cut_written(text, room))
         # A mask can be longer than what it hides.
-        kept = cut_written(_agreed(self._scrub(start), self._probe(text[: len(start) + _WINDOW])), room)
+        kept = cut_written(_agreed(self.scrub(start), self._probe(text[: len(start) + _WINDOW])), room)
         end = max(kept.rfind(space) for space in " \t\n\r")
         return kept[: max(end, 0)].rstrip() or ELIDED
 
@@ -349,12 +356,11 @@ def cap_record(
         kept = kept_fields if entry.span is None else kept_spans[entry.span][1]
         kept[entry.key] = entry.capped(cutter)
     if truncated:
-        kept_fields = _without_unnamed_values(fields, kept_fields)
-        if _DIGIT_RUN.search(message) and _lost_names(fields, kept_fields, _TYPE_ENDS):
-            # Scrubbed first, because a token with its digits gone matches no rule.
-            message = ELIDED if _looks_json(message) else _DIGIT_RUN.sub(ELIDED, scrub(message))
+        kept_fields = _without_unnamed_values(fields, kept_fields, scrub)
+        if _has_card_digits(message) and _lost_names(fields, kept_fields, _TYPE_ENDS):
+            message = _without_digits(message, scrub)
         kept_spans = tuple(
-            (name, _without_unnamed_values(span_fields, kept))
+            (name, _without_unnamed_values(span_fields, kept, scrub))
             for (name, span_fields), (_name, kept) in zip(spans, kept_spans, strict=True)
         )
         used = written_size(message, limit) + _part_size(traceback, limit, indent)
@@ -528,7 +534,7 @@ def _cut_strings(value: Any, positions: Iterator[int], rooms: Mapping[int, int],
         return ELIDED if _looks_json(value) else cutter.cut(value, rooms[at])
     if isinstance(value, dict):
         kept = {key: _cut_strings(item, positions, rooms, cutter) for key, item in value.items()}
-        return _without_unnamed_values(value, kept)
+        return _without_unnamed_values(value, kept, cutter.scrub)
     if isinstance(value, (list, tuple)):
         items = [_cut_strings(item, positions, rooms, cutter) for item in value]
         # The scrubber reads two items as a name and its value.
@@ -544,18 +550,26 @@ def _looks_json(text: str) -> bool:
     return text[:1] in ("{", "[") and text[-1:] in ("}", "]")
 
 
-def _without_unnamed_values(whole: Mapping[Any, Any], kept: dict[Any, Any]) -> dict[Any, Any]:
-    """Return ``kept`` with ``<elided>`` for each value masked by a name in ``whole`` that was cut or left out."""
+def _without_unnamed_values(whole: Mapping[Any, Any], kept: dict[Any, Any], scrub: _Scrub) -> dict[Any, Any]:
+    """Return ``kept`` without what a name in ``whole`` masks, for each name that was cut or left out.
+
+    A value reads ``<elided>``. Beside a lost type, so do the digits that may be a card number.
+    """
     lost = _lost_names(whole, kept, _NAME_ENDS)
     labelled: set[str] = set()
     typed = False
     while lost:
         labelled |= {_folded(_folded(key).removesuffix("label")) for key in lost if _ends_in(key, ("label",))}
         typed = typed or any(_ends_in(key, _TYPE_ENDS) for key in lost)
-        unsafe = {key for key, item in kept.items() if item != ELIDED and _needs_name(key, item, labelled, typed)}
-        kept = {key: ELIDED if key in unsafe else item for key, item in kept.items()}
+        changed: dict[Any, Any] = {}
+        for key, item in kept.items():
+            named = _ends_in(key, _VALUE_ENDS) or _folded(key) in labelled
+            safe = ELIDED if named else _without_digits(item, scrub) if typed else item
+            if safe is not item and safe != item:
+                changed[key] = safe
+        kept = kept | changed
         # A value just elided can be the name of another.
-        lost = {key for key in unsafe if _ends_in(key, _NAME_ENDS) and not isinstance(whole[key], _NOT_TEXT)}
+        lost = {key for key in changed if _ends_in(key, _NAME_ENDS) and not isinstance(whole[key], _NOT_TEXT)}
     return kept
 
 
@@ -565,11 +579,24 @@ def _lost_names(whole: Mapping[Any, Any], kept: Mapping[Any, Any], ends: tuple[s
     return {key for key, item in names.items() if key not in kept or kept[key] != _as_text(item)}
 
 
-def _needs_name(key: Any, item: Any, labelled: set[str], typed: bool) -> bool:
-    """Return whether a lost name may be what masks ``item``, given the keys lost labels name and if a type was lost."""
-    if _ends_in(key, _VALUE_ENDS) or _folded(key) in labelled:
-        return True
-    return typed and sum(map(str.isdigit, _as_text(item))) >= _CARD_DIGITS
+def _without_digits(item: Any, scrub: _Scrub) -> Any:
+    """Return ``item`` with ``<elided>`` for each run of digits that may be a card number.
+
+    Anything but plain text reads ``<elided>`` whole.
+    """
+    if isinstance(item, str) and not _looks_json(item):
+        # Scrubbed first, because a token with its digits gone matches no rule.
+        return item if _elide_digits(item) == item else _elide_digits(scrub(item))
+    return ELIDED if _has_card_digits(item) else item
+
+
+def _has_card_digits(item: Any) -> bool:
+    return sum(map(str.isdigit, _as_text(item))) >= _CARD_DIGITS
+
+
+def _elide_digits(text: str) -> str:
+    parts = _NOT_A_CARD.split(text)
+    return "".join(part if at % 2 else _DIGIT_RUN.sub(ELIDED, part) for at, part in enumerate(parts))
 
 
 def _folded(key: Any) -> str:
