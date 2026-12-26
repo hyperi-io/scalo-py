@@ -11,7 +11,7 @@ scalo-py is the control plane half. For the hot path there is a Rust sister libr
 Config, logging, TLS and the service CLI are in the core package, and the rest are extras you install.
 
 - Reads config in seven layers, secrets from files, OpenBao, Vault, AWS, GCP, Azure or Kubernetes.
-- Writes logs that mask the secrets and PII it recognises, and serves Prometheus and OTLP metrics.
+- Writes logs that mask the secrets and PII it recognises, and gives metrics to both Prometheus and OpenTelemetry out of the box, with OTLP traces.
 - Applies CNSA 2.0 post-quantum TLS as standard to every client and listener it builds.
 - Gives a service `run`, `config-check` and `generate-artefacts` commands, their flags layered over the config cascade.
 - Generates the Dockerfile and Helm chart input from a deployment contract you declare.
@@ -56,7 +56,7 @@ Each extra adds one capability:
 | `cli` | A whole CLI generated from an OpenAPI spec |
 | `mcp` | MCP tools generated from a `scalo.api` app's spec |
 | `http` | An httpx2 client with jittered retry |
-| `metrics` | Prometheus and OpenTelemetry both on by default, process and container gauges |
+| `metrics` | Prometheus and OpenTelemetry by default, OTLP traces |
 | `opentelemetry` | The four OpenTelemetry packages of `metrics` |
 | `expression` | CEL expressions |
 | `kafka` | Produce, consume and schema inference |

@@ -8,11 +8,10 @@
 
 """OpenTelemetry span export.
 
-Enabling metrics composes the exporters in: Prometheus scrape, OTLP metric push
-and OTLP span export, pointed at localhost by default. An app that calls
-:func:`scalo.logger.setup` and nothing else gets distributed tracing; opting out
-is a config line (``otel_tracing.enabled: false`` or a blank endpoint), not a
-feature you had to know about.
+:func:`scalo.logger.setup` exports the spans an app opens with
+:func:`scalo.logger.span` or the OpenTelemetry API, to a collector on localhost by
+default, where the OTel SDK is installed. Opting out is a config line
+(``otel_tracing.enabled: false`` or a blank endpoint).
 
 Configuration (settings.yaml), all env-overridable::
 
