@@ -4,6 +4,23 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.59 -- The HTTP client is httpx2, and it limits a response's size (API CHANGE)
+
+`HttpClient`, `AsyncHttpClient` and `in_cluster_client()` return `httpx2` responses and raise `httpx2` errors. httpx through 0.29.0 unpacks a small compressed reply into any amount of memory ([GHSA-f8mw-528c-5fc8](https://github.com/advisories/GHSA-f8mw-528c-5fc8)) and has no fix. The `http`, `secrets-vault` and `secrets-kubernetes` extras install `httpx2` 2.18.0 or later and no longer install `httpx`, and nor does `dev`. The `mcp` extra needs 2.18.0 too, up from 2.13.1.
+
+`HttpClient` and `AsyncHttpClient` raise `scalo.http.ResponseTooLargeError` for a response body over 100 MiB, unpacked. The OpenAPI CLI's `ScaloHttpTransport` has the same limit, and reports it as `reply_too_large`, not to be retried. `in_cluster_client()` and the secrets providers have no limit. The version check reads at most 64 KiB.
+
+**Consumer adjustment** -- check each of these. The `__cause__`, version check and logger ones raise no error.
+
+- Change `except httpx.X` around a scalo call to `except httpx2.X`, and pass scalo an `httpx2` transport, timeout, limits or `auth`. An `httpx` one doesn't work. `ServiceAccountAuth` goes on an `httpx2` client.
+- Event hooks get `httpx2` requests and responses. A response hook runs once the body is read, so it uses `response.content`, and `iter_raw()` fails.
+- A secrets error's `__cause__` is an `httpx2` error, so an `isinstance` check against `httpx` is False.
+- The version check needs `httpx2`. An app that installed `httpx` for it installs `scalo[http]`, or the check is skipped.
+- An app that set the `httpx` or `httpcore` logger to INFO or DEBUG to see scalo's requests sets `httpx2` or `httpcore2`.
+- With `crypto_profile=None`, `httpx2` checks certificates against the operating system's CA store. `httpx` used certifi's.
+- For a larger reply, set `max_response_bytes` on the client or `http_client.max_response_bytes` in the cascade.
+- An app that imports `httpx` itself lists it in its own dependencies, and tests on `httpx_mock` need pytest-httpx 1.0.0.
+
 ## 2.32.59 -- `merge_files` no longer changes a second key that shares a YAML anchor (BEHAVIOUR CHANGE)
 
 Merging into a nested list or mapping behind a YAML anchor also changed the other keys on that anchor. Only the key the source sets changes.

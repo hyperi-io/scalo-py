@@ -40,7 +40,7 @@ from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.types import AWSConfig, OpenBaoConfig, SecretValue
 
 if TYPE_CHECKING:
-    # Importing it loads httpx, which a lookup of any other scheme does not need.
+    # Importing it loads httpx2, which a lookup of any other scheme does not need.
     from scalo.secrets.providers.openbao import OpenBaoProvider
 
 logger = logging.getLogger(__name__)

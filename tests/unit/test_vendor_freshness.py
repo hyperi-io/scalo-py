@@ -17,7 +17,7 @@ unreachable GitHub API fails the release.
 import os
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 import yaml
 
@@ -36,12 +36,12 @@ def _pinned_ref() -> str:
     return refs[0]
 
 
-def _client() -> httpx.Client:
+def _client() -> httpx2.Client:
     headers = {"Accept": "application/vnd.github+json"}
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    return httpx.Client(base_url=_API, headers=headers, timeout=20.0)
+    return httpx2.Client(base_url=_API, headers=headers, timeout=20.0)
 
 
 def test_vendored_scalo_rs_is_at_or_after_its_latest_release():
@@ -54,7 +54,7 @@ def test_vendored_scalo_rs_is_at_or_after_its_latest_release():
             compare = client.get(f"/repos/{_REPO}/compare/{tag}...{pin}")
             compare.raise_for_status()
             status = compare.json()["status"]
-    except httpx.HTTPError as error:
+    except httpx2.HTTPError as error:
         pytest.skip(f"vendor freshness unknown, GitHub API unreachable: {error}")
     assert status in ("identical", "ahead"), (
         f"vendored {_REPO} pin {pin[:12]} is {status} its latest release {tag}: "

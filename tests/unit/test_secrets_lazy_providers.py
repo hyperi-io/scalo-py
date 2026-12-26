@@ -31,13 +31,14 @@ import sys
 
 SDKS = [
     "boto3", "botocore", "aiobotocore", "google.cloud.secretmanager", "azure.keyvault.secrets",
-    "azure.identity", "httpx", "stamina",
+    "azure.identity", "httpx2", "stamina",
 ]
 
 
 def report(**extra):
     print(json.dumps({
-        "sdks": sorted(name for name in SDKS if name in sys.modules),
+        # aiobotocore imports httpx2 wherever it is installed.
+        "sdks": sorted(n for n in SDKS if n in sys.modules and not (n == "httpx2" and "aiobotocore" in sys.modules)),
         "providers": sorted(m.rsplit(".", 1)[1] for m in sys.modules if m.startswith("scalo.secrets.providers.")),
         **extra,
     }))
@@ -61,13 +62,15 @@ _PROVIDER_NAMES = {
     "KubernetesProvider": "kubernetes",
 }
 
+_AWS_SDKS = {"boto3", "botocore", "aiobotocore"}
+
 # config key, provider config, provider module, the SDK modules that provider alone brings in
 _CONFIGURED = [
-    ("aws", {"region": "ap-southeast-2"}, "aws", {"boto3", "botocore", "aiobotocore"}),
+    ("aws", {"region": "ap-southeast-2"}, "aws", _AWS_SDKS),
     ("gcp", {"project_id": "demo"}, "gcp", {"google.cloud.secretmanager"}),
     ("azure", {"vault_url": "https://demo.vault.azure.net/"}, "azure", {"azure.keyvault.secrets", "azure.identity"}),
-    ("openbao", {"address": "https://vault:8200"}, "openbao", {"httpx"}),
-    ("kubernetes", {"secret_name": "demo"}, "kubernetes", {"httpx", "stamina"}),
+    ("openbao", {"address": "https://vault:8200"}, "openbao", {"httpx2"}),
+    ("kubernetes", {"secret_name": "demo"}, "kubernetes", {"httpx2", "stamina"}),
 ]
 
 
@@ -165,11 +168,11 @@ class TestProviderLoadsOnUse:
     @pytest.mark.parametrize(
         ("name", "module", "sdks"),
         [
-            ("AWSProvider", "aws", {"boto3", "botocore", "aiobotocore"}),
+            ("AWSProvider", "aws", _AWS_SDKS),
             ("GCP_AVAILABLE", "gcp", {"google.cloud.secretmanager"}),
             ("AzureProvider", "azure", {"azure.keyvault.secrets", "azure.identity"}),
-            ("OpenBaoProvider", "openbao", {"httpx"}),
-            ("KubernetesProvider", "kubernetes", {"httpx", "stamina"}),
+            ("OpenBaoProvider", "openbao", {"httpx2"}),
+            ("KubernetesProvider", "kubernetes", {"httpx2", "stamina"}),
         ],
         ids=["AWSProvider", "GCP_AVAILABLE", "AzureProvider", "OpenBaoProvider", "KubernetesProvider"],
     )

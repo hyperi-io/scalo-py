@@ -8,7 +8,7 @@
 
 """Unit tests for scalo.http module."""
 
-import httpx
+import httpx2
 import pytest
 import stamina
 
@@ -66,7 +66,7 @@ class TestHttpClient:
         from scalo.http import HttpClient
 
         client = HttpClient(base_url="https://api.example.com")
-        assert client._client.base_url == httpx.URL("https://api.example.com")
+        assert client._client.base_url == httpx2.URL("https://api.example.com")
         client.close()
 
     def test_context_manager(self):
@@ -222,7 +222,7 @@ class TestAsyncHttpClient:
         from scalo.http import AsyncHttpClient
 
         client = AsyncHttpClient(base_url="https://api.example.com")
-        assert client._client.base_url == httpx.URL("https://api.example.com")
+        assert client._client.base_url == httpx2.URL("https://api.example.com")
 
     @pytest.mark.asyncio
     async def test_async_context_manager(self):
@@ -320,6 +320,7 @@ class TestFromCascade:
                 "max_retry_interval_ms": 2000,
                 "retry_non_idempotent": True,
                 "user_agent": "probe/1",
+                "max_response_bytes": "2000",
             },
         )
         try:
@@ -329,6 +330,7 @@ class TestFromCascade:
             assert client._retries == 5
             assert (client._min_retry_interval, client._max_retry_interval) == (0.05, 2.0)
             assert client._retry_non_idempotent is True
+            assert client._reply_limit.max_bytes == 2000
             assert client._client.headers["User-Agent"] == "probe/1"
             client.close()
         finally:

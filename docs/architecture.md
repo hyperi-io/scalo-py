@@ -61,7 +61,7 @@ flowchart LR
 
 *Figure 2. L4 Detail -- scalo-py module tiers.* Up: [L3 Components -- scalo-py layers](#components).
 
-An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The last box is the base tier: `config`, `logger`, `concurrency`, `crypto` and `scaling`. The table has every edge, counting imports at module level and inside a function. Private helpers (`_aliases`, `_bools`, `_env_compat`, `_loguru`, `_openapi`, `_retry_after`, `_text`, `_yaml`, `otel_backoff`, `otel_tracing`) are left out.
+An arrow means some module in the box imports one in the next box, and a module may import from any box to its right. The last box is the base tier: `config`, `logger`, `concurrency`, `crypto` and `scaling`. The table has every edge, counting imports at module level and inside a function. Private helpers (`_aliases`, `_bools`, `_env_compat`, `_http_reply`, `_loguru`, `_openapi`, `_retry_after`, `_text`, `_yaml`, `otel_backoff`, `otel_tracing`) are left out.
 
 <details>
 <summary>Every import edge, by module</summary>
@@ -139,7 +139,7 @@ scalo-rs has pieces scalo-py does not, by design. It has a transport layer, with
 | Concept | scalo-rs | scalo-py |
 | --- | --- | --- |
 | Runtime entry point | `ServiceApp` trait + `ServiceRuntime` | `ServiceApp` base class |
-| HTTP client | `reqwest` + `backon` retry | `httpx` + stamina retry |
+| HTTP client | `reqwest` + `backon` retry | `httpx2` + stamina retry |
 | Circuit breaker | hand-rolled `tiered_sink::CircuitBreaker` | hand-rolled `resilience.CircuitBreaker` |
 | Config | `figment` 7-layer | `dynaconf` 7-layer |
 | Logger | `tracing` | `loguru` |

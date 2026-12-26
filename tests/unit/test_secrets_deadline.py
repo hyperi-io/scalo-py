@@ -117,7 +117,7 @@ def _gcp(port: int):
 
 
 def _openbao(port: int):
-    pytest.importorskip("httpx")
+    pytest.importorskip("httpx2")
     from scalo.secrets.providers.openbao import OpenBaoProvider
 
     return OpenBaoProvider(
@@ -140,7 +140,7 @@ def _openbao_approle(port: int):
 
 
 def _kubernetes(port: int):
-    pytest.importorskip("httpx")
+    pytest.importorskip("httpx2")
     from scalo.secrets.providers.kubernetes import KubernetesProvider
 
     folder = tempfile.TemporaryDirectory()

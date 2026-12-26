@@ -26,14 +26,14 @@ from an OPEN breaker eats a retry slot, which is wasteful and slow.
 
 **Distributed tracing** -- callers can pass ``traceparent=<header>``
 to inject a W3C trace-context header on a single request, or wire it
-globally via httpx event hooks at construction time (see
+globally via httpx2 event hooks at construction time (see
 ``HttpClient.__init__`` extras).
 
 **Retry policy** -- the one scalo-rs's client uses: 408, 429, 500, 502, 503 and
 504 retry, ``Retry-After`` is honoured up to the ceiling, and the wait doubles
 from 100 ms to 30 s with 20% jitter either side. ``retries`` counts the
 retries after the first attempt. On a status that is still failing when the
-retries run out, scalo-py raises ``httpx.HTTPStatusError`` where scalo-rs
+retries run out, scalo-py raises ``httpx2.HTTPStatusError`` where scalo-rs
 returns the response.
 
 **Idempotent retries** -- only GET, HEAD, PUT, DELETE and OPTIONS are
@@ -49,10 +49,11 @@ import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import httpx
+import httpx2
 import stamina
 
 from scalo._bools import read_bool
+from scalo._http_reply import DEFAULT_MAX_RESPONSE_BYTES, ReplyLimit
 from scalo._retry_after import retry_after_seconds
 from scalo.backoff import Backoff
 from scalo.crypto import CryptoProfile, TlsException, exception_from_config, ssl_context
@@ -78,12 +79,12 @@ def _apply_crypto_posture(
     tls_exception: TlsException | None,
     base_url: str | None,
 ) -> None:
-    """Bake the scalo crypto TLS posture into httpx kwargs as ``verify``.
+    """Bake the scalo crypto TLS posture into httpx2 kwargs as ``verify``.
 
     Every scalo HTTP client inherits its profile's posture (TLS 1.3, AES-256-GCM,
     post-quantum key exchange first, verified certificates) with no per-call
     config, widened by ``tls_exception``. Skipped when the caller passes its own
-    context as ``verify=`` or opts out with ``crypto_profile=None`` (plain httpx
+    context as ``verify=`` or opts out with ``crypto_profile=None`` (plain httpx2
     defaults).
 
     Raises:
@@ -130,26 +131,26 @@ def _bind_origins(
     client_kwargs["event_hooks"] = hooks
 
 
-def _describe(error: httpx.HTTPError) -> str:
+def _describe(error: httpx2.HTTPError) -> str:
     """Name an HTTP error by class, and status where there is one, because its own repr carries the request URL."""
     name = type(error).__name__
-    if isinstance(error, httpx.HTTPStatusError):
+    if isinstance(error, httpx2.HTTPStatusError):
         return f"{name}(status={error.response.status_code})"
     return name
 
 
 class _RetriedHTTPError(Exception):
-    """Carries an httpx error through stamina, so retry instrumentation logs only ``_describe`` of it.
+    """Carries an httpx2 error through stamina, so retry instrumentation logs only ``_describe`` of it.
 
-    stamina's logging and structlog hooks record ``repr(caused_by)``, and an httpx
+    stamina's logging and structlog hooks record ``repr(caused_by)``, and an httpx2
     error's repr includes the request URL, which can hold user ids. The client
-    unwraps this before returning, so callers only ever see the httpx error.
+    unwraps this before returning, so callers only ever see the httpx2 error.
 
     Attributes:
-        error: The httpx error being retried.
+        error: The httpx2 error being retried.
     """
 
-    def __init__(self, error: httpx.HTTPError) -> None:
+    def __init__(self, error: httpx2.HTTPError) -> None:
         """Wrap ``error``, with the class-and-status description as the message."""
         super().__init__(_describe(error))
         self.error = error
@@ -160,20 +161,20 @@ class _RetriedHTTPError(Exception):
 
 
 def _is_retryable(exc: BaseException) -> bool:
-    """Retry on transport errors and a 408, 429, 500, 502, 503 or 504, never on a request httpx refused to send."""
+    """Retry on transport errors and a 408, 429, 500, 502, 503 or 504, never on a request httpx2 refused to send."""
     if isinstance(exc, _RetriedHTTPError):
         exc = exc.error
-    # httpx refused to send the request, for a header value holding a line break or a URL with no http scheme, so every attempt fails the same way.
-    if isinstance(exc, (httpx.LocalProtocolError, httpx.UnsupportedProtocol)):
+    # httpx2 refused to send the request, for a header value holding a line break or a URL with no http scheme, so every attempt fails the same way.
+    if isinstance(exc, (httpx2.LocalProtocolError, httpx2.UnsupportedProtocol)):
         return False
-    if isinstance(exc, httpx.TransportError):
+    if isinstance(exc, httpx2.TransportError):
         return True
-    if isinstance(exc, httpx.HTTPStatusError):
+    if isinstance(exc, httpx2.HTTPStatusError):
         return exc.response.status_code in _RETRY_STATUSES
     return False
 
 
-def _retry_after(response: httpx.Response) -> float | None:
+def _retry_after(response: httpx2.Response) -> float | None:
     """Return the wait a ``Retry-After`` header asks for, in seconds, or None without a readable one."""
     return retry_after_seconds(response.headers.get("retry-after", ""))
 
@@ -189,18 +190,20 @@ def _backoff(replayable: bool, min_wait: float, max_wait: float) -> Callable[[Ba
             return False
         failures += 1
         error = exc.error if isinstance(exc, _RetriedHTTPError) else exc
-        hint = _retry_after(error.response) if isinstance(error, httpx.HTTPStatusError) else None
+        hint = _retry_after(error.response) if isinstance(error, httpx2.HTTPStatusError) else None
         return schedule.next_delay(failures, retry_after=hint)
 
     return hook
 
 
-def _replayable(method: str, kwargs: dict[str, Any], retry_non_idempotent: bool, client_headers: httpx.Headers) -> bool:
+def _replayable(
+    method: str, kwargs: dict[str, Any], retry_non_idempotent: bool, client_headers: httpx2.Headers
+) -> bool:
     """Return True when resending the request cannot apply it twice."""
     if retry_non_idempotent or method.upper() in _IDEMPOTENT_METHODS:
         return True
     # A key set on the client is sent with every request, so it counts as much as a per-request one.
-    return "idempotency-key" in client_headers or "idempotency-key" in httpx.Headers(kwargs.get("headers"))
+    return "idempotency-key" in client_headers or "idempotency-key" in httpx2.Headers(kwargs.get("headers"))
 
 
 def _apply_request_headers(
@@ -211,8 +214,8 @@ def _apply_request_headers(
     """Inject W3C traceparent + Idempotency-Key headers if provided."""
     if traceparent is None and idempotency_key is None:
         return
-    # httpx.Headers replaces a name whatever its case, where a dict would send both spellings.
-    headers = httpx.Headers(kwargs.get("headers"))
+    # httpx2.Headers replaces a name whatever its case, where a dict would send both spellings.
+    headers = httpx2.Headers(kwargs.get("headers"))
     if traceparent is not None:
         headers["traceparent"] = traceparent
     if idempotency_key is not None:
@@ -234,6 +237,8 @@ def _cascade_kwargs() -> dict[str, Any]:
     for key, name in millis.items():
         if section.get(key) is not None:
             kwargs[name] = float(section[key]) / 1000
+    if section.get("max_response_bytes") is not None:
+        kwargs["max_response_bytes"] = section["max_response_bytes"]
     if section.get("max_retries") is not None:
         kwargs["retries"] = int(section["max_retries"])
     if section.get("retry_non_idempotent") is not None:
@@ -297,6 +302,7 @@ class HttpClient:
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         min_retry_interval: float = MIN_RETRY_INTERVAL,
         max_retry_interval: float = MAX_RETRY_INTERVAL,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         **client_kwargs: Any,
     ) -> None:
         """Initialise HTTP client.
@@ -305,7 +311,7 @@ class HttpClient:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
             retries: Retries after the first attempt (default: 3, so 4 attempts)
-            crypto_profile: TLS posture to bake in (default cnsa2). ``None`` opts out (plain httpx
+            crypto_profile: TLS posture to bake in (default cnsa2). ``None`` opts out (plain httpx2
                 defaults). See :func:`scalo.crypto.ssl_context`.
             cafile: PEM CA file for verifying an internal-CA peer (optional).
             capath: OpenSSL CA directory (optional).
@@ -319,7 +325,9 @@ class HttpClient:
             connect_timeout: Seconds to wait for a connection (default: 10.0).
             min_retry_interval: First retry's wait in seconds, doubled each retry (default: 0.1).
             max_retry_interval: Longest wait between retries in seconds, ``Retry-After`` included (default: 30.0).
-            **client_kwargs: Additional arguments passed to httpx.Client. A
+            max_response_bytes: Largest decoded body to read (default: 100 MiB). A larger one raises
+                :class:`scalo.http.ResponseTooLargeError` and is not retried. 0 sets no limit.
+            **client_kwargs: Additional arguments passed to httpx2.Client. A
                 ``verify=`` context replaces the posture. ``verify=False`` raises
                 ``ValueError``.
         """
@@ -328,11 +336,13 @@ class HttpClient:
         self._retry_non_idempotent = retry_non_idempotent
         self._min_retry_interval = min_retry_interval
         self._max_retry_interval = max_retry_interval
+        self._reply_limit = ReplyLimit(max_response_bytes)
         _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath, tls_exception, base_url)
         _bind_origins(client_kwargs, origins, tls_exception, asynchronous=False)
-        self._client = httpx.Client(
+        self._reply_limit.hook(client_kwargs, asynchronous=False)
+        self._client = httpx2.Client(
             base_url=base_url or "",
-            timeout=httpx.Timeout(timeout, connect=connect_timeout),
+            timeout=httpx2.Timeout(timeout, connect=connect_timeout),
             **client_kwargs,
         )
         logger.debug(
@@ -348,7 +358,7 @@ class HttpClient:
 
         Keys, as scalo-rs reads them: ``timeout_secs`` (30), ``connect_timeout_secs`` (10),
         ``max_retries`` (3), ``min_retry_interval_ms`` (100), ``max_retry_interval_ms`` (30000),
-        ``retry_non_idempotent`` (false), ``user_agent``, ``origins``, and ``tls.profile`` and ``tls.exception``.
+        ``retry_non_idempotent`` (false), ``max_response_bytes`` (100 MiB), ``user_agent``, ``origins``, and ``tls.profile`` and ``tls.exception``.
 
         Raises:
             ValueError: An unknown ``tls.profile``, a malformed ``tls.exception``, or one without ``origins``.
@@ -375,7 +385,7 @@ class HttpClient:
         traceparent: str | None = None,
         idempotency_key: str | None = None,
         **kwargs: Any,
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         """Execute HTTP request with stamina-driven retries.
 
         Retries on transport errors and a 408, 429, 500, 502, 503 or 504, as the
@@ -394,13 +404,13 @@ class HttpClient:
                 retry-safe POST/PATCH. Use :func:`new_idempotency_key` to
                 generate one. The same key is sent on every retry, so
                 downstream services that honour the pattern deduplicate.
-            **kwargs: Additional arguments passed to httpx request
+            **kwargs: Additional arguments passed to httpx2 request
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
 
         Raises:
-            httpx.HTTPError: On non-retryable errors or after retries exhausted
+            httpx2.HTTPError: On non-retryable errors or after retries exhausted
         """
         _apply_request_headers(kwargs, traceparent, idempotency_key)
         retry_on = _backoff(
@@ -416,9 +426,10 @@ class HttpClient:
             ):
                 with attempt:
                     try:
-                        response = self._client.request(method, url, **kwargs)
+                        with self._reply_limit.call():
+                            response = self._client.request(method, url, **kwargs)
                         response.raise_for_status()
-                    except httpx.HTTPError as e:
+                    except httpx2.HTTPError as e:
                         raise _RetriedHTTPError(e) from e
                     return response
         except _RetriedHTTPError as retried:
@@ -427,7 +438,7 @@ class HttpClient:
         # Unreachable: stamina.retry_context always raises on exhaustion
         raise RuntimeError("retry context exhausted without raising")  # pragma: no cover
 
-    def get(self, url: str, **kwargs: Any) -> httpx.Response:
+    def get(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send GET request.
 
         Args:
@@ -435,11 +446,11 @@ class HttpClient:
             **kwargs: Additional arguments (params, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return self._request("GET", url, **kwargs)
 
-    def post(self, url: str, **kwargs: Any) -> httpx.Response:
+    def post(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send POST request.
 
         Args:
@@ -447,11 +458,11 @@ class HttpClient:
             **kwargs: Additional arguments (json, data, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return self._request("POST", url, **kwargs)
 
-    def put(self, url: str, **kwargs: Any) -> httpx.Response:
+    def put(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send PUT request.
 
         Args:
@@ -459,11 +470,11 @@ class HttpClient:
             **kwargs: Additional arguments (json, data, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return self._request("PUT", url, **kwargs)
 
-    def patch(self, url: str, **kwargs: Any) -> httpx.Response:
+    def patch(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send PATCH request.
 
         Args:
@@ -471,11 +482,11 @@ class HttpClient:
             **kwargs: Additional arguments (json, data, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return self._request("PATCH", url, **kwargs)
 
-    def delete(self, url: str, **kwargs: Any) -> httpx.Response:
+    def delete(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send DELETE request.
 
         Args:
@@ -483,11 +494,11 @@ class HttpClient:
             **kwargs: Additional arguments (headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return self._request("DELETE", url, **kwargs)
 
-    def head(self, url: str, **kwargs: Any) -> httpx.Response:
+    def head(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send HEAD request.
 
         Args:
@@ -495,11 +506,11 @@ class HttpClient:
             **kwargs: Additional arguments (headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return self._request("HEAD", url, **kwargs)
 
-    def options(self, url: str, **kwargs: Any) -> httpx.Response:
+    def options(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send OPTIONS request.
 
         Args:
@@ -507,7 +518,7 @@ class HttpClient:
             **kwargs: Additional arguments (headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return self._request("OPTIONS", url, **kwargs)
 
@@ -553,6 +564,7 @@ class AsyncHttpClient:
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         min_retry_interval: float = MIN_RETRY_INTERVAL,
         max_retry_interval: float = MAX_RETRY_INTERVAL,
+        max_response_bytes: int = DEFAULT_MAX_RESPONSE_BYTES,
         **client_kwargs: Any,
     ) -> None:
         """Initialise async HTTP client.
@@ -561,7 +573,7 @@ class AsyncHttpClient:
             base_url: Base URL for all requests (optional)
             timeout: Request timeout in seconds (default: 30.0)
             retries: Retries after the first attempt (default: 3, so 4 attempts)
-            crypto_profile: TLS posture to bake in (default cnsa2). ``None`` opts out (plain httpx
+            crypto_profile: TLS posture to bake in (default cnsa2). ``None`` opts out (plain httpx2
                 defaults). See :func:`scalo.crypto.ssl_context`.
             cafile: PEM CA file for verifying an internal-CA peer (optional).
             capath: OpenSSL CA directory (optional).
@@ -575,7 +587,9 @@ class AsyncHttpClient:
             connect_timeout: Seconds to wait for a connection (default: 10.0).
             min_retry_interval: First retry's wait in seconds, doubled each retry (default: 0.1).
             max_retry_interval: Longest wait between retries in seconds, ``Retry-After`` included (default: 30.0).
-            **client_kwargs: Additional arguments passed to httpx.AsyncClient. A
+            max_response_bytes: Largest decoded body to read (default: 100 MiB). A larger one raises
+                :class:`scalo.http.ResponseTooLargeError` and is not retried. 0 sets no limit.
+            **client_kwargs: Additional arguments passed to httpx2.AsyncClient. A
                 ``verify=`` context replaces the posture. ``verify=False`` raises
                 ``ValueError``.
         """
@@ -584,11 +598,13 @@ class AsyncHttpClient:
         self._retry_non_idempotent = retry_non_idempotent
         self._min_retry_interval = min_retry_interval
         self._max_retry_interval = max_retry_interval
+        self._reply_limit = ReplyLimit(max_response_bytes)
         _apply_crypto_posture(client_kwargs, crypto_profile, cafile, capath, tls_exception, base_url)
         _bind_origins(client_kwargs, origins, tls_exception, asynchronous=True)
-        self._client = httpx.AsyncClient(
+        self._reply_limit.hook(client_kwargs, asynchronous=True)
+        self._client = httpx2.AsyncClient(
             base_url=base_url or "",
-            timeout=httpx.Timeout(timeout, connect=connect_timeout),
+            timeout=httpx2.Timeout(timeout, connect=connect_timeout),
             **client_kwargs,
         )
         logger.debug(
@@ -626,7 +642,7 @@ class AsyncHttpClient:
         traceparent: str | None = None,
         idempotency_key: str | None = None,
         **kwargs: Any,
-    ) -> httpx.Response:
+    ) -> httpx2.Response:
         """Execute async HTTP request with stamina-driven retries.
 
         See ``HttpClient._request`` for retry policy + traceparent /
@@ -646,9 +662,10 @@ class AsyncHttpClient:
             ):
                 with attempt:
                     try:
-                        response = await self._client.request(method, url, **kwargs)
+                        with self._reply_limit.call():
+                            response = await self._client.request(method, url, **kwargs)
                         response.raise_for_status()
-                    except httpx.HTTPError as e:
+                    except httpx2.HTTPError as e:
                         raise _RetriedHTTPError(e) from e
                     return response
         except _RetriedHTTPError as retried:
@@ -656,7 +673,7 @@ class AsyncHttpClient:
             raise retried.error from retried.error.__cause__
         raise RuntimeError("retry context exhausted without raising")  # pragma: no cover
 
-    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+    async def get(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send async GET request.
 
         Args:
@@ -664,11 +681,11 @@ class AsyncHttpClient:
             **kwargs: Additional arguments (params, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return await self._request("GET", url, **kwargs)
 
-    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+    async def post(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send async POST request.
 
         Args:
@@ -676,11 +693,11 @@ class AsyncHttpClient:
             **kwargs: Additional arguments (json, data, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return await self._request("POST", url, **kwargs)
 
-    async def put(self, url: str, **kwargs: Any) -> httpx.Response:
+    async def put(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send async PUT request.
 
         Args:
@@ -688,11 +705,11 @@ class AsyncHttpClient:
             **kwargs: Additional arguments (json, data, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return await self._request("PUT", url, **kwargs)
 
-    async def patch(self, url: str, **kwargs: Any) -> httpx.Response:
+    async def patch(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send async PATCH request.
 
         Args:
@@ -700,11 +717,11 @@ class AsyncHttpClient:
             **kwargs: Additional arguments (json, data, headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return await self._request("PATCH", url, **kwargs)
 
-    async def delete(self, url: str, **kwargs: Any) -> httpx.Response:
+    async def delete(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send async DELETE request.
 
         Args:
@@ -712,11 +729,11 @@ class AsyncHttpClient:
             **kwargs: Additional arguments (headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return await self._request("DELETE", url, **kwargs)
 
-    async def head(self, url: str, **kwargs: Any) -> httpx.Response:
+    async def head(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send async HEAD request.
 
         Args:
@@ -724,11 +741,11 @@ class AsyncHttpClient:
             **kwargs: Additional arguments (headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return await self._request("HEAD", url, **kwargs)
 
-    async def options(self, url: str, **kwargs: Any) -> httpx.Response:
+    async def options(self, url: str, **kwargs: Any) -> httpx2.Response:
         """Send async OPTIONS request.
 
         Args:
@@ -736,6 +753,6 @@ class AsyncHttpClient:
             **kwargs: Additional arguments (headers, etc.)
 
         Returns:
-            httpx.Response object
+            httpx2.Response object
         """
         return await self._request("OPTIONS", url, **kwargs)

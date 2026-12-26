@@ -57,7 +57,7 @@ def _closed_port() -> int:
         return sock.getsockname()[1]
 
 
-@pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
+@pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed")
 class TestOpenBao:
     @staticmethod
     def _provider(address: str) -> OpenBaoProvider:

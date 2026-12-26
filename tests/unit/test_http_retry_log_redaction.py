@@ -20,7 +20,7 @@ import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import httpx
+import httpx2
 import pytest
 import stamina
 from stamina.instrumentation import LoggingOnRetryHook, set_on_retry_hooks
@@ -72,7 +72,7 @@ def _closed_port() -> int:
         return sock.getsockname()[1]
 
 
-async def _get(base_url: str, path: str, *, use_async: bool, **kwargs: object) -> httpx.Response:
+async def _get(base_url: str, path: str, *, use_async: bool, **kwargs: object) -> httpx2.Response:
     if use_async:
         async with AsyncHttpClient(base_url=base_url, retries=2, crypto_profile=None) as client:
             return await client.get(path, **kwargs)
@@ -88,7 +88,7 @@ def _retry_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
 async def test_a_retried_5xx_logs_class_and_status_only(server, caplog, use_async):
     caplog.set_level(logging.WARNING, logger="stamina")
 
-    with pytest.raises(httpx.HTTPStatusError) as caught:
+    with pytest.raises(httpx2.HTTPStatusError) as caught:
         await _get(server, f"/users/{USER_ID}/manager", use_async=use_async)
 
     assert caught.value.response.status_code == 503
@@ -101,7 +101,7 @@ async def test_a_retried_5xx_logs_class_and_status_only(server, caplog, use_asyn
 async def test_a_retried_transport_error_logs_class_only(caplog, use_async):
     caplog.set_level(logging.WARNING, logger="stamina")
 
-    with pytest.raises(httpx.ConnectError):
+    with pytest.raises(httpx2.ConnectError):
         await _get(f"http://127.0.0.1:{_closed_port()}", f"/users/{USER_ID}/manager", use_async=use_async)
 
     [record] = _retry_records(caplog)
@@ -120,7 +120,7 @@ def _cause_chain(exc: BaseException) -> list[type[BaseException]]:
 @both_paths
 async def test_a_transport_error_keeps_the_socket_error_under_it(use_async):
     """Callers say why a call got no answer from the socket error's class, never its message."""
-    with pytest.raises(httpx.ConnectError) as caught:
+    with pytest.raises(httpx2.ConnectError) as caught:
         await _get(f"http://127.0.0.1:{_closed_port()}", "/health", use_async=use_async)
 
     assert caught.value.__cause__ is not None
@@ -131,7 +131,7 @@ async def test_a_transport_error_keeps_the_socket_error_under_it(use_async):
 async def test_a_4xx_is_raised_at_once_without_a_retry(server, caplog, use_async):
     caplog.set_level(logging.WARNING, logger="stamina")
 
-    with pytest.raises(httpx.HTTPStatusError) as caught:
+    with pytest.raises(httpx2.HTTPStatusError) as caught:
         await _get(server, "/missing", use_async=use_async)
 
     assert caught.value.response.status_code == 404
@@ -143,7 +143,7 @@ async def test_a_request_the_client_refuses_to_send_is_raised_at_once(server, ca
     """A header value with a line break is refused the same way on every attempt."""
     caplog.set_level(logging.WARNING, logger="stamina")
 
-    with pytest.raises(httpx.LocalProtocolError):
+    with pytest.raises(httpx2.LocalProtocolError):
         await _get(server, "/health", use_async=use_async, headers=REFUSED_HEADERS)
 
     assert _retry_records(caplog) == []
@@ -151,12 +151,12 @@ async def test_a_request_the_client_refuses_to_send_is_raised_at_once(server, ca
 
 @both_paths
 async def test_a_refused_authorization_value_reaches_no_log_record(server, caplog, use_async):
-    """Stdlib records are read at WARNING, the floor scalo's logger setup puts httpx and httpcore at."""
+    """Stdlib records are read at WARNING, the floor scalo's logger setup puts httpx2 and httpcore at."""
     caplog.set_level(logging.WARNING)
     scalo_lines: list[str] = []
     sink_id = logger.add(lambda message: scalo_lines.append(f"{message} {message.record['extra']}"), level="DEBUG")
     try:
-        with pytest.raises(httpx.LocalProtocolError) as caught:
+        with pytest.raises(httpx2.LocalProtocolError) as caught:
             await _get(server, "/health", use_async=use_async, headers=REFUSED_HEADERS)
     finally:
         logger.remove(sink_id)
@@ -184,12 +184,12 @@ async def test_a_caller_logging_the_refused_error_writes_no_credential(server, u
         diagnose=False,
     )
     try:
-        with pytest.raises(httpx.LocalProtocolError) as caught:
+        with pytest.raises(httpx2.LocalProtocolError) as caught:
             await _get(server, "/health", use_async=use_async, headers={"Authorization": f"{scheme} {secret}\nX: 1"})
         assert secret in str(caught.value)
         try:
             raise caught.value
-        except httpx.LocalProtocolError as error:
+        except httpx2.LocalProtocolError as error:
             logger.bind(error=str(error)).exception(f"call failed: {error}")
     finally:
         logger.remove(sink_id)
@@ -201,10 +201,10 @@ async def test_a_caller_logging_the_refused_error_writes_no_credential(server, u
 
 @both_paths
 async def test_a_url_with_no_http_scheme_is_raised_at_once(caplog, use_async):
-    """httpx has no transport for the scheme, so every attempt fails the same way."""
+    """httpx2 has no transport for the scheme, so every attempt fails the same way."""
     caplog.set_level(logging.WARNING, logger="stamina")
 
-    with pytest.raises(httpx.UnsupportedProtocol):
+    with pytest.raises(httpx2.UnsupportedProtocol):
         await _get("ftp://127.0.0.1", "/health", use_async=use_async)
 
     assert _retry_records(caplog) == []

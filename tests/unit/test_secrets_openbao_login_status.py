@@ -22,9 +22,9 @@ from scalo.secrets.exceptions import AuthenticationError, ProviderError
 from scalo.secrets.providers.openbao import HTTPX_AVAILABLE, OpenBaoProvider
 from scalo.secrets.types import OpenBaoConfig
 
-pytestmark = pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
+pytestmark = pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed")
 
-httpx = pytest.importorskip("httpx")
+httpx2 = pytest.importorskip("httpx2")
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -75,6 +75,6 @@ async def test_login_status_classification(server, status, refused, use_async):
             provider._authenticate_sync()
 
     assert isinstance(caught.value, AuthenticationError) is refused
-    assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
+    assert isinstance(caught.value.__cause__, httpx2.HTTPStatusError)
     assert caught.value.__cause__.response.status_code == status
     await provider.close()

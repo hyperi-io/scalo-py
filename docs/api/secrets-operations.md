@@ -124,4 +124,4 @@ await sm.start_refresh()      # at startup
 await sm.close()              # on SIGTERM (closes providers + stops refresh)
 ```
 
-`close()` stops the refresh task, then closes every provider: the OpenBao and Kubernetes `httpx` clients, the GCP async gRPC transport and the Azure sync `SecretClient`.
+`close()` stops the refresh task, then closes every provider: the OpenBao and Kubernetes `httpx2` clients, the GCP async gRPC transport and the Azure sync `SecretClient`.

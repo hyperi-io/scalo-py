@@ -28,8 +28,8 @@ Quick Start:
     >>> check_on_startup(product="my-service", version="1.2.0")
 
 Dependencies:
-    - httpx (optional, from scalo[http])
-    - Falls back gracefully if httpx is not installed
+    - httpx2 (optional, from scalo[http])
+    - Falls back gracefully if httpx2 is not installed
 """
 
 from .checker import VersionCheckConfig, VersionCheckResponse, check_on_startup

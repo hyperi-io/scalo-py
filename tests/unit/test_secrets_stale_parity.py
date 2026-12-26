@@ -15,7 +15,7 @@ manager treats as authoritative. test_secrets_cache_isolation.py checks the mana
 import json
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 
 from scalo.secrets.exceptions import ProviderError
@@ -39,17 +39,17 @@ def _outcome(error: BaseException) -> str:
     return "stale"
 
 
-@pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx not installed")
+@pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed")
 @pytest.mark.parametrize("row", FIXTURE["openbao"], ids=lambda row: f"read-{row['read']}-lookup-{row['lookup_self']}")
 def test_an_openbao_read_failure_gives_scalo_rs_outcome(httpx_mock, row):
     provider = OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token="t-1"))
     if row["read"] is None:
-        httpx_mock.add_exception(httpx.ConnectError("refused"), method="GET", url=READ_URL)
+        httpx_mock.add_exception(httpx2.ConnectError("refused"), method="GET", url=READ_URL)
     else:
         httpx_mock.add_response(method="GET", url=READ_URL, status_code=row["read"])
     if row["read"] == 403:
         if row["lookup_self"] is None:
-            httpx_mock.add_exception(httpx.ConnectError("refused"), method="GET", url=LOOKUP_URL)
+            httpx_mock.add_exception(httpx2.ConnectError("refused"), method="GET", url=LOOKUP_URL)
         else:
             httpx_mock.add_response(method="GET", url=LOOKUP_URL, status_code=row["lookup_self"])
 

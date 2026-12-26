@@ -7,7 +7,7 @@
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 """The in-cluster Kubernetes client: when there is one, its URL, and a token read on every request."""
 
-import httpx
+import httpx2
 import pytest
 
 from scalo.http.kubernetes import (
@@ -86,15 +86,15 @@ def test_no_client_off_a_cluster_or_without_a_token(monkeypatch, tmp_path, missi
 def test_the_token_is_read_fresh_for_each_request(account):
     seen: list[str] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         seen.append(request.headers["Authorization"])
-        return httpx.Response(200, json={"kind": "Status"})
+        return httpx2.Response(200, json={"kind": "Status"})
 
     client = in_cluster_client(
         api_server="https://k8s.example:6443",
         service_account=account,
         headers={"Content-Type": "application/merge-patch+json"},
-        transport=httpx.MockTransport(answer),
+        transport=httpx2.MockTransport(answer),
     )
     assert client is not None
     with client:

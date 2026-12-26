@@ -33,11 +33,14 @@ Configuration:
     - timeout: Request timeout in seconds (default: 30.0)
     - retries: Number of retry attempts (default: 3)
     - base_url: Optional base URL for all requests
+    - max_response_bytes: Largest decoded body to read (default: 100 MiB)
 
 Dependencies:
-    - httpx>=0.27
+    - httpx2>=2.18
     - stamina>=25.1
 """
+
+from scalo._http_reply import ResponseTooLargeError
 
 from .client import AsyncHttpClient, HttpClient, new_idempotency_key
 from .origins import OriginError
@@ -46,5 +49,6 @@ __all__ = [
     "AsyncHttpClient",
     "HttpClient",
     "OriginError",
+    "ResponseTooLargeError",
     "new_idempotency_key",
 ]

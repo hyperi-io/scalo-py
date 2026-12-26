@@ -92,13 +92,13 @@ class TestProviderNotAvailableError:
 
     def test_create_error(self):
         """Test creating not available error."""
-        error = ProviderNotAvailableError("openbao", "httpx", "pip install httpx")
+        error = ProviderNotAvailableError("openbao", "httpx2", "pip install httpx2")
 
         assert error.provider == "openbao"
-        assert error.package == "httpx"
-        assert error.install_hint == "pip install httpx"
-        assert "httpx" in str(error)
-        assert "pip install httpx" in str(error)
+        assert error.package == "httpx2"
+        assert error.install_hint == "pip install httpx2"
+        assert "httpx2" in str(error)
+        assert "pip install httpx2" in str(error)
 
     def test_inheritance(self):
         """Test inheritance chain."""

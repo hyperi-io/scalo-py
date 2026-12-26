@@ -20,7 +20,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from common.fake_kube_api import FakeKubeApi, running_fake_kube_api
 from common.fake_secrets import opaque_secret
@@ -275,7 +275,7 @@ def test_retry_after_reads_seconds_and_dates_capped(value, wait):
     from scalo.secrets.providers.kubernetes import _retry_after
 
     headers = {"Retry-After": value} if value else {}
-    assert _retry_after(httpx.Response(429, headers=headers)) == wait
+    assert _retry_after(httpx2.Response(429, headers=headers)) == wait
 
 
 class TestReadRetry:

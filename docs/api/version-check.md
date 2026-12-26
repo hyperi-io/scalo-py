@@ -1,6 +1,6 @@
 # Version check
 
-Non-blocking startup probe that asks a configured releases endpoint whether a newer version of your service is available, and logs the result. It runs fire-and-forget on a daemon thread and swallows every error, so startup is never delayed or failed and the exit code is unchanged. It ships in the base package and needs `httpx` to make the call, otherwise it is skipped with a DEBUG line.
+Non-blocking startup probe that asks a configured releases endpoint whether a newer version of your service is available, and logs the result. It runs fire-and-forget on a daemon thread and swallows every error, so startup is never delayed or failed and the exit code is unchanged. It ships in the base package and needs `httpx2` to make the call, otherwise it is skipped with a DEBUG line.
 
 The check is OPT-OUT: wiring it into an app is the opt-in, so `enabled` defaults true, and it stays inert until an `api_url` is supplied, so nothing is sent unless the app (or config) names an endpoint. An explicit `version_check.enabled: false` (or `no`, `off`, `0`) is the opt-out and always wins. A value that is none of those warns and keeps the default. Don't want a check at all? Don't call it.
 
@@ -101,7 +101,7 @@ The check is auto-skipped when:
 
 - `enabled` resolves false, or no `api_url` is set
 - `product` or `version` is empty
-- `httpx` is not installed (logged at DEBUG)
+- `httpx2` is not installed (logged at DEBUG)
 
 ## Wire it into `ServiceApp`
 
@@ -175,7 +175,7 @@ export MY_SVC_VERSION_CHECK__ENABLED=false
 
 The explicit `false` wins even when the app ships the check on by default. Air-gapped sites typically block the endpoint at the egress layer, and without the config opt-out that costs one WARN line and one connect timeout per restart, nothing more.
 
-Anything that goes wrong in the check thread -- DNS failure, TCP timeout, HTTP 5xx, malformed JSON -- is caught and logged at WARN as `version check failed (non-fatal): <reason>`. The thread exits cleanly, and your service never sees the failure.
+Anything that goes wrong in the check thread -- DNS failure, TCP timeout, HTTP 5xx, malformed JSON, a reply over 64 KiB -- is caught and logged at WARN as `version check failed (non-fatal): <reason>`. The thread exits cleanly, and your service never sees the failure.
 
 ## Testing
 

@@ -1,6 +1,6 @@
 # Project:   scalo
 # File:      http/kubernetes.py
-# Purpose:   An httpx client for the Kubernetes API, with the pod's service account token and CA
+# Purpose:   An httpx2 client for the Kubernetes API, with the pod's service account token and CA
 # Language:  Python
 #
 # License:   Apache-2.0
@@ -18,7 +18,7 @@ import ssl
 from collections.abc import Generator
 from pathlib import Path
 
-import httpx
+import httpx2
 
 from scalo.crypto import TlsException, ssl_context
 
@@ -71,19 +71,19 @@ def read_service_account_token(path: Path | str) -> str:
     if not token:
         raise ServiceAccountTokenError(f"service account token at {path} is empty")
     if not _TOKEN68.fullmatch(token):
-        # httpx would quote a control character into its error, or raise on non-ASCII, either way the token.
+        # httpx2 would quote a control character into its error, or raise on non-ASCII, either way the token.
         raise ServiceAccountTokenError(f"service account token at {path} holds characters a bearer token cannot")
     return token
 
 
-class ServiceAccountAuth(httpx.Auth):
+class ServiceAccountAuth(httpx2.Auth):
     """Send the service account token, read fresh for each request."""
 
     def __init__(self, token_path: Path | str) -> None:
         """Read the token from ``token_path`` on each request."""
         self._path = Path(token_path)
 
-    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response]:
+    def auth_flow(self, request: httpx2.Request) -> Generator[httpx2.Request, httpx2.Response]:
         """Add ``Authorization: Bearer <token>`` to ``request``."""
         request.headers["Authorization"] = f"Bearer {read_service_account_token(self._path)}"
         yield request
@@ -96,8 +96,8 @@ def in_cluster_client(
     tls_exception: TlsException | None = None,
     timeout: float = 5.0,
     headers: dict[str, str] | None = None,
-    transport: httpx.BaseTransport | None = None,
-) -> httpx.Client | None:
+    transport: httpx2.BaseTransport | None = None,
+) -> httpx2.Client | None:
     """Return a client for the Kubernetes API, or None off a cluster or with no token mounted.
 
     Args:
@@ -106,7 +106,7 @@ def in_cluster_client(
         tls_exception: What the API server needs beyond the cnsa2 profile.
         timeout: Seconds a request may take.
         headers: Headers sent on every request, such as a merge-patch ``Content-Type``.
-        transport: An httpx transport in place of the network, for tests.
+        transport: An httpx2 transport in place of the network, for tests.
 
     Raises:
         ssl.SSLError: The service account CA can't be loaded.
@@ -120,7 +120,7 @@ def in_cluster_client(
         verify = ssl_context(cafile=str(ca) if ca.is_file() else None, exception=tls_exception, connection=base_url)
     except OSError as e:
         raise ssl.SSLError(f"cannot load the Kubernetes CA {ca}: {e}") from e
-    return httpx.Client(
+    return httpx2.Client(
         base_url=base_url,
         auth=ServiceAccountAuth(token_path),
         verify=verify,

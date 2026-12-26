@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from common.fake_kube_api import running_fake_kube_api
 from common.fake_secrets import opaque_secret
@@ -101,11 +101,11 @@ def _watch_puts(provider: KubernetesProvider, before_put: Callable[[], None]) ->
     """Run ``before_put`` ahead of each PUT the provider sends, and collect the PUT answers' status codes."""
     statuses: list[int] = []
 
-    def on_request(request: httpx.Request) -> None:
+    def on_request(request: httpx2.Request) -> None:
         if request.method == "PUT":
             before_put()
 
-    def on_response(response: httpx.Response) -> None:
+    def on_response(response: httpx2.Response) -> None:
         if response.request.method == "PUT":
             statuses.append(response.status_code)
 
@@ -198,8 +198,8 @@ class TestRefusals:
         assert namespace.data(SECRET) == {"http": b"a"}
 
 
-def _put_mutated(change: Callable[[dict[str, Any]], None]) -> Callable[[httpx.Client, str], int]:
-    def send(client: httpx.Client, ns: str) -> int:
+def _put_mutated(change: Callable[[dict[str, Any]], None]) -> Callable[[httpx2.Client, str], int]:
+    def send(client: httpx2.Client, ns: str) -> int:
         secret = client.get(f"/api/v1/namespaces/{ns}/secrets/{SECRET}").json()
         change(secret)
         return client.put(f"/api/v1/namespaces/{ns}/secrets/{SECRET}", json=secret).status_code
@@ -219,7 +219,7 @@ def _stale(secret: dict[str, Any]) -> None:
     secret["metadata"]["resourceVersion"] = "1"
 
 
-_CASES: dict[str, Callable[[httpx.Client, str], int]] = {
+_CASES: dict[str, Callable[[httpx2.Client, str], int]] = {
     "value-not-base64": _put_mutated(_bad_value),
     "invalid-key": _put_mutated(_bad_key),
     "stale-resource-version": _put_mutated(_stale),
@@ -251,7 +251,7 @@ class TestTheFakeAnswersAsTheApiServerDoes:
         namespace.create_secret(OTHER, {"http": b"a"})
         verify = ssl.create_default_context(cafile=str(cluster.ca_file))
         headers = {"Authorization": f"Bearer {token_file.read_text(encoding='utf-8').strip()}"}
-        with httpx.Client(base_url=cluster.api, verify=verify, headers=headers, timeout=30) as client:
+        with httpx2.Client(base_url=cluster.api, verify=verify, headers=headers, timeout=30) as client:
             real = _CASES[case](client, namespace.name)
 
         fake_token = opaque_secret("fake-sa-token")
@@ -264,7 +264,7 @@ class TestTheFakeAnswersAsTheApiServerDoes:
             fake.writable.add(("dfe", ABSENT))
             fake_verify = ssl.create_default_context(cafile=fake.ca_file)
             fake_headers = {"Authorization": f"Bearer {fake_token}"}
-            with httpx.Client(base_url=fake.url, verify=fake_verify, headers=fake_headers, timeout=30) as client:
+            with httpx2.Client(base_url=fake.url, verify=fake_verify, headers=fake_headers, timeout=30) as client:
                 imitated = _CASES[case](client, "dfe")
 
         assert real == _EXPECTED[case]
@@ -274,14 +274,14 @@ class TestTheFakeAnswersAsTheApiServerDoes:
         namespace.create_secret(SECRET, {"http": b"a"})
         verify = ssl.create_default_context(cafile=str(cluster.ca_file))
         headers = {"Authorization": f"Bearer {token_file.read_text(encoding='utf-8').strip()}"}
-        with httpx.Client(base_url=cluster.api, verify=verify, headers=headers, timeout=30) as client:
+        with httpx2.Client(base_url=cluster.api, verify=verify, headers=headers, timeout=30) as client:
             real = _replace_unchanged(client, namespace.name)
 
         fake_token = opaque_secret("fake-sa-token")
         with running_fake_kube_api(tmp_path, fake_token) as fake:
             fake.add_secret("dfe", SECRET, {"http": b"a"})
             fake_verify = ssl.create_default_context(cafile=fake.ca_file)
-            with httpx.Client(
+            with httpx2.Client(
                 base_url=fake.url, verify=fake_verify, headers={"Authorization": f"Bearer {fake_token}"}, timeout=30
             ) as client:
                 imitated = _replace_unchanged(client, "dfe")
@@ -290,7 +290,7 @@ class TestTheFakeAnswersAsTheApiServerDoes:
         assert imitated == real
 
 
-def _replace_unchanged(client: httpx.Client, ns: str) -> tuple[int, bool]:
+def _replace_unchanged(client: httpx2.Client, ns: str) -> tuple[int, bool]:
     """Replace a Secret with what was read. Returns the status and whether the resourceVersion stayed put."""
     path = f"/api/v1/namespaces/{ns}/secrets/{SECRET}"
     secret = client.get(path).json()

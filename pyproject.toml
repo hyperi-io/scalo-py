@@ -45,7 +45,7 @@ keywords = [
     "kafka",
     "cel",
     "asyncio",
-    "httpx",
+    "httpx2",
     "fastapi",
     "kubernetes",
     "docker",
@@ -86,7 +86,7 @@ cli = [
 mcp = [
     "scalo[api]",
     "mcp>=2.3.0",
-    "httpx2>=2.13.1",
+    "httpx2>=2.18.0",
     "jsonschema>=4.26.0",
 ]
 # stamina is the retry engine behind scalo.http, and the http extra has it as well.
@@ -94,7 +94,7 @@ resilience = [
     "stamina>=26.1.0",
 ]
 http = [
-    "httpx>=0.28.0",
+    "httpx2>=2.18.0",
     "stamina>=26.1.0",
 ]
 # Has the OTel SDK because the default backend is "opentelemetry" (OTLP push + Prometheus scrape).
@@ -123,7 +123,7 @@ kafka = [
     "genson>=1.3.0",
 ]
 secrets-vault = [
-    "httpx>=0.28.0",
+    "httpx2>=2.18.0",
 ]
 secrets-aws = [
     "boto3>=1.43.0",
@@ -138,7 +138,7 @@ secrets-azure = [
     "azure-identity>=1.25.1",
 ]
 secrets-kubernetes = [
-    "httpx>=0.28.0",
+    "httpx2>=2.18.0",
     "stamina>=26.1.0",
 ]
 secrets = [
@@ -151,8 +151,8 @@ dev = [
     "pytest>=9.1.1",
     "pytest-cov>=7.0.0",
     "pytest-asyncio>=1.4.0",
-    "pytest-httpx>=0.36.0",
-    "httpx>=0.28.0",
+    "pytest-httpx>=1.0.0",
+    "httpx2>=2.18.0",
     "stamina>=26.1.0",
     "boto3>=1.43.0",
     "botocore>=1.43.0",
@@ -359,7 +359,7 @@ index-strategy = "unsafe-best-match"
 # Pinned to a fixed cut-off so the lock holds still over the Christmas freeze. Restore "7 days" after it.
 exclude-newer = "2026-12-08T21:30:00Z"  # nosemgrep: package_managers.uv.uv-missing-dependency-cooldown.uv-missing-dependency-cooldown -- risk accepted to #278
 # grippo is our own package, so its releases skip the cooldown.
-exclude-newer-package = { grippo = false }
+exclude-newer-package = { grippo = false, pytest-httpx = "2026-12-26T00:00:00Z" }
 # Security floors on transitive packages, over what their dependents declare.
 override-dependencies = [
     # Security fixes are exempt from the release-age cooldown.
@@ -385,8 +385,8 @@ dev = [
     "fastapi>=0.165.2",
     "google-cloud-secret-manager>=2.28.0",
     "mcp>=2.3.0",
-    # starlette's TestClient uses httpx2 and warns when it has to fall back to httpx.
-    "httpx2>=2.13.1",
+    # starlette's TestClient uses httpx2.
+    "httpx2>=2.18.0",
     "pytest-xdist>=3.8.0",
     # The real ClickHouse client the DDL engine-selection tests drive.
     "clickhouse-connect>=1.11.0",

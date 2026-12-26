@@ -1,6 +1,6 @@
 #  Project:   scalo
 #  File:      tests/unit/test_crypto.py
-#  Purpose:   TLS profiles and exceptions: names, scalo-rs parity, and real handshakes through httpx
+#  Purpose:   TLS profiles and exceptions: names, scalo-rs parity, and real handshakes through httpx2
 #  Language:  Python
 #
 #  License:   Apache-2.0
@@ -8,7 +8,7 @@
 
 """The TLS profiles and exceptions, checked against scalo-rs's crypto_profiles_parity.json and exercised
 with REAL TLS handshakes (no mocks): P-384 self-signed HTTPS servers, one with TLS 1.3 and 1.2 and one
-with TLS 1.2 alone, and httpx consuming the scalo-minted ssl.SSLContext (object form) and the CA-path
+with TLS 1.2 alone, and httpx2 consuming the scalo-minted ssl.SSLContext (object form) and the CA-path
 primitive."""
 
 import datetime
@@ -19,7 +19,7 @@ import socket
 import ssl
 import threading
 
-import httpx
+import httpx2
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -370,7 +370,7 @@ def test_verification_and_the_floor_have_no_off_switch(argument, reader):
 
 def test_httpx_consumes_ssl_context_object(https_server):
     url, ca = https_server
-    r = httpx.get(url, verify=ssl_context(cafile=ca))  # object form, AS-IS
+    r = httpx2.get(url, verify=ssl_context(cafile=ca))  # object form, AS-IS
     assert r.status_code == 200
     assert r.text == "ok"
 
@@ -378,8 +378,8 @@ def test_httpx_consumes_ssl_context_object(https_server):
 def test_httpx_consumes_ca_path_primitive(https_server):
     url, ca = https_server
     parts = tls_parts(ca_paths=[ca])
-    # httpx deprecated verify=<path>, so the primitive path goes through the stdlib constructor.
-    r = httpx.get(url, verify=ssl.create_default_context(cafile=parts.ca_paths[0]))
+    # httpx2 deprecated verify=<path>, so the primitive path goes through the stdlib constructor.
+    r = httpx2.get(url, verify=ssl.create_default_context(cafile=parts.ca_paths[0]))
     assert r.status_code == 200
 
 
@@ -711,7 +711,7 @@ def test_server_context_refuses_client_auth_it_cannot_check(certs, ca_files, cli
 
 @pytest.mark.parametrize(("profile", "cert"), [(CNSA2, "p384"), (CNSA2_STRICT, "mldsa87")])
 def test_uvicorn_serves_tls_from_server_ssl_context(certs, profile, cert):
-    """uvicorn takes the context through ssl_context_factory, and an httpx client on the same profile reads from it."""
+    """uvicorn takes the context through ssl_context_factory, and an httpx2 client on the same profile reads from it."""
     import time
 
     import uvicorn
@@ -744,7 +744,7 @@ def test_uvicorn_serves_tls_from_server_ssl_context(certs, profile, cert):
         time.sleep(0.01)
     try:
         port = server.servers[0].sockets[0].getsockname()[1]
-        response = httpx.get(f"https://localhost:{port}/", verify=ssl_context(profile, cafile=cert_file))
+        response = httpx2.get(f"https://localhost:{port}/", verify=ssl_context(profile, cafile=cert_file))
         assert (response.status_code, response.text) == (200, "ok")
     finally:
         server.should_exit = True
@@ -820,7 +820,7 @@ def test_http_client_takes_a_tls_exception(tls12_server):
     from scalo.http import HttpClient
 
     url, ca = tls12_server
-    with HttpClient(cafile=ca, retries=0) as client, pytest.raises(httpx.ConnectError):
+    with HttpClient(cafile=ca, retries=0) as client, pytest.raises(httpx2.ConnectError):
         client.get(url)
     with HttpClient(cafile=ca, retries=0, tls_exception=TLS12, origins=[url]) as client:
         assert client.get(url).status_code == 200
@@ -847,7 +847,7 @@ def test_version_check_uses_the_scalo_tls_posture(https_server):
     url, _ = https_server
     config = VersionCheckConfig(product="scalo", current_version="1.0.0", api_url=url, send_instance_id=False)
     # The server's certificate is self-signed, so the scalo context refuses it before any request.
-    with pytest.raises(httpx.ConnectError):
+    with pytest.raises(httpx2.ConnectError):
         _do_http_check(config)
 
 
@@ -857,11 +857,11 @@ def test_version_check_reads_its_tls_exception(clean_tls, tls12_server):
 
     url, _ = tls12_server
     config = VersionCheckConfig(product="scalo", current_version="1.0.0", api_url=url, send_instance_id=False)
-    with pytest.raises(httpx.ConnectError, match="(?i)version|protocol"):
+    with pytest.raises(httpx2.ConnectError, match="(?i)version|protocol"):
         _do_http_check(config)
     clean_tls.set("version_check", {"tls": {"exception": {"name": "old", "reason": "TLS 1.2", "versions": "tls12"}}})
     # Past the version check, the self-signed chain is what fails.
-    with pytest.raises(httpx.ConnectError, match="(?i)certificate"):
+    with pytest.raises(httpx2.ConnectError, match="(?i)certificate"):
         _do_http_check(config)
 
 
@@ -871,5 +871,5 @@ def test_http_client_default_posture_rejects_untrusted(https_server):
     url, _ = https_server
     # default posture really verifies: an untrusted self-signed cert is rejected
     # (retries=1 -> fail fast, no stamina backoff).
-    with HttpClient(retries=1) as client, pytest.raises(httpx.ConnectError):
+    with HttpClient(retries=1) as client, pytest.raises(httpx2.ConnectError):
         client.get(url)

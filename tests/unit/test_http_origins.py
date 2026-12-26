@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 
-import httpx
+import httpx2
 import pytest
 
 from scalo.config import settings
@@ -29,7 +29,7 @@ VECTORS = json.loads(data_text("crypto_profiles_parity.json"))["http_origins"]
 @pytest.mark.parametrize("case", VECTORS["cases"], ids=[c["url"] for c in VECTORS["cases"]])
 def test_a_url_is_admitted_on_its_origin_as_scalo_rs_admits_it(case):
     assert origin(case["url"]) == case["origin"]
-    request = httpx.Request("GET", case["url"])
+    request = httpx2.Request("GET", case["url"])
     if case["admitted"]:
         Origins(case["origins"]).check(request)
         return
@@ -143,9 +143,9 @@ def test_a_comma_separated_origins_setting_names_each_origin(http_client_section
     with HttpClient.from_cascade() as client:
         hook = client._client.event_hooks["request"][0]
         for allowed in ("https://a.example/x", "https://b.example/y"):
-            hook(httpx.Request("GET", allowed))
+            hook(httpx2.Request("GET", allowed))
         with pytest.raises(OriginError):
-            hook(httpx.Request("GET", "https://c.example/"))
+            hook(httpx2.Request("GET", "https://c.example/"))
 
 
 def test_an_origins_setting_of_separators_alone_fails_the_load(http_client_section):

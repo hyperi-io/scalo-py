@@ -411,7 +411,7 @@ class ServiceApp(ABC):
     async def run_service_async(self, config: Any) -> None:
         """Run the main service (async).
 
-        Override this for asynchronous services (FastAPI, httpx, etc.).
+        Override this for asynchronous services (FastAPI, httpx2, etc.).
         The default implementation delegates to ``run_service()``.
 
         Args:

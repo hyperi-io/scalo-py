@@ -235,7 +235,7 @@ class TestProbeLoops:
         assert "ValueError: broken handler" in capfd.readouterr().err
 
     def test_a_pooled_async_client_survives_from_probe_to_probe(self):
-        httpx = pytest.importorskip("httpx")
+        httpx2 = pytest.importorskip("httpx2")
 
         class _Dependency(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -251,7 +251,7 @@ class TestProbeLoops:
         dependency = ThreadingHTTPServer(("127.0.0.1", 0), _Dependency)
         dependency.daemon_threads = True
         threading.Thread(target=dependency.serve_forever, daemon=True).start()
-        client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{dependency.server_port}", trust_env=False)
+        client = httpx2.AsyncClient(base_url=f"http://127.0.0.1:{dependency.server_port}", trust_env=False)
 
         async def reachable() -> bool:
             return (await client.get("/")).status_code == 200

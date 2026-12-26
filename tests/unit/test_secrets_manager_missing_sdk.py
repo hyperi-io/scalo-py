@@ -31,7 +31,8 @@ _PROVIDERS = [
     ("aws", "boto3", {"region": "ap-southeast-2"}, "secrets-aws"),
     ("gcp", "google.cloud.secretmanager", {"project_id": "demo"}, "secrets-gcp"),
     ("azure", "azure.keyvault.secrets", {"vault_url": "https://demo.vault.azure.net/"}, "secrets-azure"),
-    ("openbao", "httpx", {"address": "https://vault:8200"}, "secrets-vault"),
+    ("openbao", "httpx2", {"address": "https://vault:8200"}, "secrets-vault"),
+    ("kubernetes", "httpx2", {"secret_name": "demo"}, "secrets-kubernetes"),
 ]
 
 _SCRIPT = """
@@ -125,7 +126,7 @@ class TestOtherProviderFailuresStillRaise:
 
     @pytest.fixture(autouse=True)
     def _kubernetes_sdk(self):
-        pytest.importorskip("httpx")
+        pytest.importorskip("httpx2")
         pytest.importorskip("stamina")
 
     def test_a_bad_api_server_raises(self):

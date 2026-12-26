@@ -64,6 +64,10 @@ class TransportError(Exception):
     """The request got no HTTP answer: refused, unresolved, timed out or failed TLS."""
 
 
+class ReplyTooLargeError(TransportError):
+    """The API answered with a body over the client's limit, so sending the request again could apply it twice."""
+
+
 class Transport(Protocol):
     """Sends one request and returns the response, whatever its status."""
 
@@ -102,7 +106,8 @@ def _lower(headers: Any) -> dict[str, str]:
 
 def _origin(url: str) -> str:
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}"
+    # A URL can hold a user and password ahead of the host.
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
 
 
 class UrllibTransport:
@@ -167,13 +172,14 @@ class ScaloHttpTransport:
 
     def __init__(self, *, retries: int = 3, **client_kwargs: Any) -> None:
         try:
-            import httpx
+            import httpx2
 
-            from scalo.http import HttpClient
+            from scalo.http import HttpClient, ResponseTooLargeError
         except ImportError as exc:
             raise ImportError("ScaloHttpTransport needs the 'http' extra: pip install 'scalo[http]'") from exc
-        self._httpx = httpx
+        self._httpx = httpx2
         self._client_class = HttpClient
+        self._too_large = ResponseTooLargeError
         self._retries = retries
         self._client_kwargs = client_kwargs
 
@@ -190,14 +196,16 @@ class ScaloHttpTransport:
         """See :meth:`Transport.send`."""
         verb = method.upper()
         attempts = self._retries if verb in _IDEMPOTENT else 1
-        httpx = self._httpx
+        httpx2 = self._httpx
         # HttpClient counts the retries after the first attempt, and resends a PUT or DELETE if it has any.
         with self._client_class(timeout=timeout, retries=max(attempts - 1, 0), **self._client_kwargs) as client:
             send = getattr(client, verb.lower())
             try:
                 reply = send(url, headers={**headers, **credentials}, content=content)
-            except httpx.HTTPStatusError as error:
+            except httpx2.HTTPStatusError as error:
                 reply = error.response
-            except httpx.TransportError as error:
+            except self._too_large as error:
+                raise ReplyTooLargeError(f"{_origin(url)} sent a {error}") from error
+            except httpx2.TransportError as error:
                 raise TransportError(f"could not reach {_origin(url)}: {type(error).__name__}") from error
         return Response(reply.status_code, _lower(reply.headers), reply.content, reply.reason_phrase)
