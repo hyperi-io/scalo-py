@@ -23,7 +23,14 @@ import pytest
 from scalo.crypto import CryptoProfile
 from scalo.crypto.iana import data_text
 from scalo.kafka.config import merge_config
-from scalo.kafka.openssl_floor import Floor, Offer, admission, config_text, parse_client_hello, probe_refusal
+from scalo.kafka.openssl_floor import (
+    Floor,
+    Offer,
+    admission,
+    config_text,
+    parse_client_hello,
+    probe_refusal,
+)
 
 _SRC = Path(__file__).parents[2] / "src"
 _PARITY = json.loads(data_text("crypto_profiles_parity.json"))
@@ -152,11 +159,28 @@ def python_reaches_an_rsa_tls13_server():
 result = {}
 if scenario == "plaintext-first":
     client(first, "PLAINTEXT")
+gettempdir = tempfile.gettempdir
+if scenario == "no-temp":
+    def none():
+        raise FileNotFoundError("No usable temporary directory found")
+    tempfile.gettempdir = none
+if scenario == "full":
+    import resource
+    # tempfile picks its directory by writing to it, so it picks before the limit.
+    gettempdir()
+    size, most = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, most))
 try:
     client(first)
     result["first"] = "built"
 except ProfileUnavailableError as e:
     result["first"] = str(e)
+tempfile.gettempdir = gettempdir
+if scenario == "full":
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, most))
+result["left"] = [path.name for path in Path(gettempdir()).glob("scalo-openssl-*")]
+if named := os.environ.get("OPENSSL_CONF"):
+    result["left"] += [path.name for path in Path(named).parent.glob("*") if path.name != Path(named).name]
 result["later"] = []
 for profile in later:
     try:
@@ -204,9 +228,11 @@ def _operator_file(tmp_path: Path, mode: int = 0o600, text: str = OPERATOR_TEXT)
 
 
 @pytest.mark.parametrize("profile", ["cnsa2", "cnsa2-strict"])
-def test_the_first_tls_client_sets_the_floor_and_python_tls_is_untouched(tmp_path, profile):
+def test_the_first_tls_client_sets_the_floor_and_python_tls_is_untouched(tmp_path, monkeypatch, profile):
     """The self-test passes, the variable is gone again, and Python's own TLS still reaches an RSA server."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
     seen = _run(tmp_path, "floored", profile)
+    assert seen["left"] == []
     assert seen["first"] == "built"
     assert seen["openssl_conf"] is None
     assert seen["python_rsa_tls13"] == "TLSv1.3"
@@ -416,6 +442,83 @@ def test_an_unwritable_scalo_openssl_conf_fails_closed(tmp_path):
     seen = _run(tmp_path, "floored", "cnsa2", openssl_conf=str(tmp_path / "missing-dir" / "openssl.cnf"))
     assert seen["first"].startswith("kafka: OPENSSL_CONF names a TLS floor file scalo can't use (")
     assert "No such file or directory" in seen["first"]
+
+
+_NEEDS_FILE_SIZE_LIMIT = pytest.mark.skipif(sys.platform == "win32", reason="Windows has no file size limit")
+
+
+@pytest.mark.parametrize(
+    ("scenario", "why"),
+    [
+        ("no-temp", "No usable temporary directory found"),
+        pytest.param("full", "[Errno 27] File too large", marks=_NEEDS_FILE_SIZE_LIMIT),
+    ],
+)
+def test_a_temp_directory_that_cant_take_the_floor_refuses_that_client_only(tmp_path, monkeypatch, scenario, why):
+    """The next client tries again, so a temp directory that comes back needs no restart."""
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    seen = _run(tmp_path, scenario, "cnsa2", "cnsa2")
+    assert seen["first"].startswith(f"kafka: scalo can't write a TLS floor file ({why})")
+    assert seen["first"].endswith("point OPENSSL_CONF at a path scalo can write, or at an OpenSSL config of your own")
+    assert seen["left"] == []
+    assert seen["later"] == ["built"]
+    assert seen["openssl_conf"] is None
+
+
+@_NEEDS_FILE_SIZE_LIMIT
+def test_a_full_disk_at_openssl_conf_refuses_that_client_only(tmp_path):
+    path = tmp_path / "floor" / "openssl.cnf"
+    path.parent.mkdir()
+    seen = _run(tmp_path, "full", "cnsa2", "cnsa2", openssl_conf=str(path))
+    assert seen["first"].startswith(f"kafka: OPENSSL_CONF names a TLS floor file scalo can't use ({path}: [Errno 27]")
+    assert seen["left"] == []
+    assert seen["later"] == ["built"]
+    assert path.read_text(encoding="utf-8") == config_text(CNSA2)
+
+
+_WRITER = """
+import sys
+from pathlib import Path
+from scalo.crypto import CryptoProfile
+from scalo.kafka.openssl_floor import _write_whole, config_text
+text = config_text(CryptoProfile.CNSA2)
+print("ready", flush=True)
+sys.stdin.readline()
+for _ in range(300):
+    _write_whole(Path(sys.argv[1]), text)
+"""
+
+
+def test_processes_sharing_openssl_conf_write_it_together(tmp_path):
+    """Each write lands, and a reader never sees part of the file."""
+    # The longest name a file can have, which leaves a staged name no room to add to it.
+    path = tmp_path / f"{'o' * 251}.cnf"
+    text = config_text(CNSA2)
+    path.write_text(text, encoding="utf-8")
+    command = [sys.executable, "-c", _WRITER, str(path)]
+    env = {**os.environ, "PYTHONPATH": str(_SRC)}
+    pipe = subprocess.PIPE
+    writers = [
+        subprocess.Popen(command, encoding="utf-8", env=env, stdin=pipe, stdout=pipe, stderr=pipe) for _ in range(4)
+    ]
+    try:
+        for writer in writers:
+            assert writer.stdout is not None
+            assert writer.stdout.readline() == "ready\n"
+        for writer in writers:
+            assert writer.stdin is not None
+            writer.stdin.write("\n")
+            writer.stdin.flush()
+        read = {text}
+        while any(writer.poll() is None for writer in writers):
+            read.add(path.read_text(encoding="utf-8"))
+        assert [writer.communicate()[1] for writer in writers] == [""] * 4
+    finally:
+        for writer in writers:
+            writer.kill()
+            writer.communicate()
+    assert read == {text}
+    assert list(tmp_path.iterdir()) == [path]
 
 
 # what the operator's file holds, the client's profile, the outcome or None for built, the TLS 1.2 line logged
