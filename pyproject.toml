@@ -56,7 +56,6 @@ dependencies = [
     "loguru>=0.8.0",
     "python-dotenv>=1.0.0",
     "pyyaml>=6.0.4",
-    "mergedeep>=1.3.4",
     "tomli-w>=1.0.0",
     "typer>=0.29.3",
     # scalo.cli.output prints through rich.

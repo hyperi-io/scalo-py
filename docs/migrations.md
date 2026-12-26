@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.59 -- `merge_files` no longer changes a second key that shares a YAML anchor (BEHAVIOUR CHANGE)
+
+Merging into a nested list or mapping behind a YAML anchor also changed the other keys on that anchor. Only the key the source sets changes.
+
+A JSON or YAML file with a list, text, number or boolean at its top level raises `ValueError` naming the file. YAML `[]`, `false`, `0` and `""` and JSON `[]` and `""` used to merge as empty. `merge_files` names the file a syntax error is in, where it always named the source. A list of sources merged into a file with no extension keeps every source, where it could keep only the last. scalo no longer depends on `mergedeep`.
+
+**Consumer adjustment** -- a config file with nothing in it holds `{}`, or nothing at all for YAML. An app that imports `mergedeep` lists it in its own dependencies.
+
 ## 2.32.58 -- A Kafka consumer checks a full queue again after 50 ms (BEHAVIOUR CHANGE)
 
 `CONSUMER_DEFAULTS` sets `fetch.queue.backoff.ms: 50`. librdkafka's default is 1000, so an app that emptied the queue sooner had nothing to read for up to a second.

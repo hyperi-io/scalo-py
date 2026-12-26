@@ -12,6 +12,7 @@ import copy
 import errno
 import json
 import os
+import re
 import resource
 import signal
 import stat
@@ -200,7 +201,7 @@ class TestMergeTOML:
         source.write_text("[unclosed\nkey = value")
         target.write_text("key = 'value'")
 
-        with pytest.raises(Exception):  # tomllib.TOMLDecodeError
+        with pytest.raises(tomllib.TOMLDecodeError):
             merge_toml(source, target)
 
 
@@ -365,7 +366,7 @@ class TestMergeFilesHighLevel:
         broken.write_text("{{{{ not yaml")
         target.write_text("z: 0")
 
-        with pytest.raises(ValueError, match="Invalid YAML"):
+        with pytest.raises(ValueError, match="^" + re.escape(f"Invalid YAML in {broken}")):
             merge_files([good, broken], target)
 
         assert target.read_text() == "z: 0"
@@ -405,35 +406,29 @@ class TestMergeFilesHighLevel:
 class TestErrorHandling:
     """Test error handling for invalid data and I/O errors."""
 
-    def test_invalid_json_in_source(self, tmp_path):
-        """Test error for malformed JSON in source."""
-        source = tmp_path / "source.json"
-        target = tmp_path / "target.json"
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+    @pytest.mark.parametrize("side", ["source", "target"])
+    def test_a_file_we_may_not_read_is_named(self, tmp_path, side):
+        files = {name: tmp_path / f"{name}.json" for name in ("source", "target")}
+        for path in files.values():
+            path.write_text("{}", encoding="utf-8")
+        files[side].chmod(0o000)
 
-        source.write_text("{invalid json}")
-        target.write_text('{"key": "value"}')
+        with pytest.raises(PermissionError, match=re.escape(f"Cannot read {side} file {files[side]}")):
+            merge_files(files["source"], files["target"])
 
-        with pytest.raises(ValueError, match="Invalid JSON"):
-            merge_files(source, target)
+    @pytest.mark.parametrize("side", ["source", "target"])
+    @pytest.mark.parametrize("kind", ["json", "yaml", "toml"])
+    def test_a_file_that_is_not_utf_8_is_named(self, tmp_path, side, kind):
+        files = {name: tmp_path / f"{name}.{kind}" for name in ("source", "target")}
+        for path in files.values():
+            path.write_text({"json": "{}", "yaml": "a: 1", "toml": "a = 1"}[kind], encoding="utf-8")
+        files[side].write_bytes(b"\xff")
 
-    def test_permission_error_on_source_read(self, tmp_path):
-        """Test PermissionError when cannot read source file."""
-        source = tmp_path / "source.json"
-        target = tmp_path / "target.json"
+        with pytest.raises(UnicodeDecodeError, match=re.escape(f"Encoding error in {files[side]}")):
+            merge_files(files["source"], files["target"])
 
-        source.write_text('{"key": "value"}')
-        target.write_text("{}")
-
-        # Make source unreadable
-        source.chmod(0o000)
-
-        try:
-            with pytest.raises(PermissionError, match="Cannot read source file"):
-                merge_files(source, target)
-        finally:
-            # Restore permissions for cleanup
-            source.chmod(0o644)
-
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root writes to any directory")
     def test_permission_error_on_target_write(self, tmp_path):
         """Test PermissionError when cannot write to target."""
         source = tmp_path / "source.json"
@@ -452,39 +447,6 @@ class TestErrorHandling:
         finally:
             # Restore permissions for cleanup
             target_dir.chmod(0o755)
-
-    def test_invalid_json_in_target(self, tmp_path):
-        """Test error for malformed JSON in target."""
-        source = tmp_path / "source.json"
-        target = tmp_path / "target.json"
-
-        source.write_text('{"key": "value"}')
-        target.write_text("{broken json")
-
-        with pytest.raises(ValueError, match="Invalid JSON"):
-            merge_files(source, target)
-
-    def test_invalid_yaml_syntax(self, tmp_path):
-        """Test error for invalid YAML syntax."""
-        source = tmp_path / "source.yaml"
-        target = tmp_path / "target.yaml"
-
-        source.write_text("key: [unclosed")
-        target.write_text("other: value")
-
-        with pytest.raises(ValueError, match="Invalid YAML"):
-            merge_files(source, target)
-
-    def test_invalid_toml_syntax(self, tmp_path):
-        """Test error for invalid TOML syntax."""
-        source = tmp_path / "source.toml"
-        target = tmp_path / "target.toml"
-
-        source.write_text("[unclosed")
-        target.write_text("key = 'value'")
-
-        with pytest.raises(ValueError):
-            merge_files(source, target)
 
     def test_deep_merge_on_unsupported_type(self, tmp_path):
         """Test error for deep merge on unsupported file type."""
@@ -539,32 +501,6 @@ class TestMergeStrategies:
         merge_files(source, target, strategy="overwrite")
 
         assert target.read_text() == "new content"
-
-    def test_strategy_auto_selects_deep_for_json(self, tmp_path):
-        """Test auto strategy selects deep for JSON."""
-        source = tmp_path / "source.json"
-        target = tmp_path / "target.json"
-
-        source.write_text('{"new": 1}')
-        target.write_text('{"old": 2}')
-
-        merge_files(source, target, strategy="auto")
-
-        result = json.loads(target.read_text())
-        assert result == {"old": 2, "new": 1}
-
-    def test_strategy_auto_selects_append_for_gitignore(self, tmp_path):
-        """Test auto strategy selects append for .gitignore."""
-        source = tmp_path / "add"
-        target = tmp_path / ".gitignore"
-
-        source.write_text("*.new")
-        target.write_text("*.old")
-
-        merge_files(source, target, strategy="auto")
-
-        lines = target.read_text().splitlines()
-        assert len([l for l in lines if l.strip()]) == 2
 
 
 def _token(text):
@@ -830,6 +766,173 @@ def test_a_merge_keeps_the_targets_mode_and_symlink(tmp_path):
     assert link.is_symlink()
     assert stat.S_IMODE(real.stat().st_mode) == 0o600
     assert real.read_text(encoding="utf-8") == "A=1\nB=2\n"
+
+
+@pytest.mark.parametrize(
+    ("target", "source", "expected"),
+    [
+        ("t: {a: &x [1], b: *x}\n", "t: {a: [2]}\n", {"t": {"a": [1, 2], "b": [1]}}),
+        ("t: {a: &x {k: 1}, b: *x}\n", "t: {a: {n: 2}}\n", {"t": {"a": {"k": 1, "n": 2}, "b": {"k": 1}}}),
+        ("t: {a: &x !!set {x}, b: *x}\n", "t: {a: !!set {y}}\n", {"t": {"a": {"x", "y"}, "b": {"x"}}}),
+        ("a: [1]\n", "a: {b: 1}\n", {"a": {"b": 1}}),
+        ("a: {b: 1}\n", "a: [1]\n", {"a": [1]}),
+        ("a: !!set {x}\n", "a: [1]\n", {"a": [1]}),
+        ("a: {b: 1}\n", "a: null\n", {"a": None}),
+        ("a: 1\nb: 2\n", "c: 3\na: 4\n", {"a": 4, "b": 2, "c": 3}),
+        ("", "a: 1\n", {"a": 1}),
+        ("a: 1\n", "", {"a": 1}),
+    ],
+    ids=[
+        "anchored-list",
+        "anchored-mapping",
+        "anchored-set",
+        "list-to-mapping",
+        "mapping-to-list",
+        "set-to-list",
+        "null",
+        "key-order",
+        "empty-target",
+        "empty-source",
+    ],
+)
+def test_a_yaml_merge_changes_only_the_keys_the_source_sets(tmp_path, target, source, expected):
+    ours, theirs = tmp_path / "target.yaml", tmp_path / "source.yaml"
+    ours.write_text(target, encoding="utf-8")
+    theirs.write_text(source, encoding="utf-8")
+
+    merged = merge_yaml(theirs, ours)
+
+    assert merged == expected
+    assert list(merged) == list(expected)
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "expected"),
+    [
+        ("a: &x [1]\nb: *x\n", "c: 2\n", {"a": [1], "b": [1], "c": 2}),
+        ("t: {z: 1}\n", "t: {a: &x [1], b: *x}\n", {"t": {"z": 1, "a": [1], "b": [1]}}),
+        ("t: {a: [0], b: [0]}\n", "t: {a: &x [{k: 1}], b: *x}\n", {"t": {"a": [0, {"k": 1}], "b": [0, {"k": 1}]}}),
+        ("", "a: &x [1]\nb: *x\n", {"a": [1], "b": [1]}),
+    ],
+    ids=["target", "nested-source", "joined-lists", "empty-target"],
+)
+def test_keys_that_shared_an_anchor_are_written_out_apart(tmp_path, ours, theirs, expected):
+    target, source = tmp_path / "target.yaml", tmp_path / "source.yaml"
+    target.write_text(ours, encoding="utf-8")
+    source.write_text(theirs, encoding="utf-8")
+
+    merge_files(source, target)
+
+    text = target.read_text(encoding="utf-8")
+    assert yaml.safe_load(text) == expected
+    assert "&" not in text
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["one-source", "batch"])
+@pytest.mark.parametrize("side", ["source", "target"])
+@pytest.mark.parametrize("other", ["json", "yaml", "toml"])
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("list.json", "[1]"),
+        ("empty-list.json", "[]"),
+        ("null.json", "null"),
+        ("broken.json", "{broken"),
+        ("list.yaml", "- 1\n"),
+        ("empty-list.yaml", "[]\n"),
+        ("false.yaml", "false\n"),
+        ("text.yaml", "words\n"),
+        ("broken.yaml", "key: [unclosed"),
+        ("bad-tag.yaml", "a: !!bool maybe\n"),
+        ("broken.toml", "[unclosed"),
+        ("lone-cr.toml", "a = 1\rb = 2"),
+    ],
+)
+def test_a_file_that_is_broken_or_no_mapping_is_an_error_naming_it(tmp_path, name, text, other, side, batch):
+    odd, good = tmp_path / name, tmp_path / f"good.{other}"
+    odd.write_text(text, encoding="utf-8", newline="")
+    good.write_text("a = 1" if other == "toml" else '{"a": 1}', encoding="utf-8")
+    source, target = (odd, good) if side == "source" else (good, odd)
+    before = target.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match=re.escape(str(odd))):
+        merge_files([source] if batch else source, target)
+
+    assert target.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("merge", [merge_json, merge_yaml])
+@pytest.mark.parametrize("side", ["source", "target"])
+def test_a_direct_merge_rejects_a_file_with_no_mapping_at_the_top(tmp_path, merge, side):
+    odd, good = tmp_path / "odd", tmp_path / "good"
+    odd.write_text("[]", encoding="utf-8")
+    good.write_text('{"a": 1}', encoding="utf-8")
+
+    with pytest.raises(ValueError, match=re.escape(f"{odd} holds a list at its top level")):
+        merge(*((odd, good) if side == "source" else (good, odd)))
+
+
+def test_a_batch_into_a_new_file_with_no_extension_keeps_the_first_format(tmp_path):
+    first, second, target = tmp_path / "a.yaml", tmp_path / "b.json", tmp_path / "settings"
+    first.write_text("a:\n- 1\n", encoding="utf-8")
+    second.write_text('{"a": [2]}', encoding="utf-8")
+
+    merge_files([first, second], target)
+
+    text = target.read_text(encoding="utf-8")
+    assert yaml.safe_load(text) == {"a": [1, 2]}
+    assert not text.startswith("{")
+
+
+@pytest.mark.parametrize(
+    ("name", "existing", "sources", "strategy", "expected"),
+    [
+        (".gitignore", None, {".gitignore.tmpl": "*.a\n", "python.ignore": "*.b\n"}, "auto", "*.a\n*.b\n"),
+        ("requirements.txt", None, {"base.txt": "a\n", "dev.txt": "b\n"}, "auto", "a\nb\n"),
+        (".env", None, {"env.base": "A=1\n", "env.prod": "B=2\n"}, "auto", "A=1\nB=2\n"),
+        ("settings", "", {"a.json": '{"a": 1}', "b.json": '{"b": 2}'}, "auto", {"a": 1, "b": 2}),
+        ("settings", "", {"a.yaml": "a:\n- 1\n", "b.yaml": "a:\n- 2\n"}, "auto", {"a": [1, 2]}),
+        ("settings", "old", {"a.json": '{"a": 1}', "b.json": '{"b": 2}'}, "auto", {"a": 1, "b": 2}),
+        ("settings", "", {"a.yaml": "a: 1\n", "b.json": '{"b": 2}'}, "deep", {"a": 1, "b": 2}),
+        ("t.yaml", None, {"a.json": '{"a": 1}', "b.json": '{"b": 2}'}, "auto", "a: 1\nb: 2\n"),
+    ],
+    ids=["gitignore", "requirements", "env", "empty", "empty-list", "other-text", "deep-mixed", "json-into-yaml"],
+)
+def test_a_batch_keeps_every_source(tmp_path, name, existing, sources, strategy, expected):
+    target = tmp_path / name
+    if existing is not None:
+        target.write_text(existing, encoding="utf-8")
+    for source, text in sources.items():
+        (tmp_path / source).write_text(text, encoding="utf-8")
+
+    merge_files([tmp_path / source for source in sources], target, strategy=strategy)
+
+    merged = target.read_text(encoding="utf-8")
+    assert (merged if isinstance(expected, str) else yaml.safe_load(merged)) == expected
+
+
+def test_a_batch_error_names_the_target_and_not_the_scratch_copy(tmp_path):
+    first, second, target = tmp_path / "a.json", tmp_path / "b.yaml", tmp_path / "t.toml"
+    first.write_text('{"a": 1}', encoding="utf-8")
+    second.write_text("b: 2\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="^" + re.escape(f"Invalid TOML in {target}: ")):
+        merge_files([first, second], target)
+
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(("dry_run", "returned"), [(True, "a: 1\n"), (False, None)])
+def test_a_batch_of_no_sources_leaves_the_target_as_it_was(tmp_path, dry_run, returned):
+    target = tmp_path / "target.yaml"
+    assert merge_files([], target, dry_run=dry_run) is None
+    assert not target.exists()
+
+    target.write_text("a: 1\n", encoding="utf-8")
+    before = target.stat()
+
+    assert merge_files([], target, dry_run=dry_run) == returned
+    assert (target.stat().st_ino, target.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes to any directory")
