@@ -9,6 +9,8 @@
 """Two SecretsManager instances must not share cached secrets."""
 
 import json
+import os
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -383,6 +385,42 @@ def test_a_salt_that_cannot_be_used_leaves_the_provider_readable(tmp_path, salt)
     manager.update_sync(str(secret), b"changed")
     assert manager.get_sync(str(secret)).data == b"changed"
     assert not list(cache_dir.glob("*.cache"))
+
+
+def test_a_cache_directory_that_cannot_be_made_leaves_the_provider_readable(tmp_path, caplog):
+    """A read-only filesystem gives the same error."""
+    caplog.set_level("DEBUG")
+    secret = tmp_path / "db"
+    _write(secret, b"made-up")
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    manager = SecretsManager(cache_config=_disk_cached(tmp_path / "file" / "cache"))
+
+    assert manager._cache._disk_enabled is False
+    assert manager.get_sync(str(secret)).data == b"made-up"
+    assert "its directory cannot be created" in caplog.text
+    assert "no encryption_key" not in caplog.text
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root removes any file")
+@pytest.mark.parametrize("disk_enabled", [True, False], ids=["disk-on", "disk-off"])
+def test_an_entry_that_cannot_be_removed_fails_a_write_only_where_the_disk_is_read(tmp_path, caplog, disk_enabled):
+    """With the disk tier off this process never serves the entry, and the write itself went through."""
+    secret = tmp_path / "db"
+    _write(secret, b"made-up")
+    cache_dir = tmp_path / "cache"
+    manager = SecretsManager(cache_config=_disk_cached(cache_dir))
+    manager.get_sync(str(secret))
+    assert list(cache_dir.glob("*.cache"))
+    manager._cache._disk_enabled = disk_enabled
+    cache_dir.chmod(0o500)
+    try:
+        with pytest.raises(PermissionError) if disk_enabled else nullcontext():
+            manager.update_sync(str(secret), b"changed")
+    finally:
+        cache_dir.chmod(0o700)
+    assert secret.read_bytes() == b"changed"
+    assert manager.get_sync(str(secret)).data == (b"made-up" if disk_enabled else b"changed")
+    assert ("An old secrets cache entry cannot be removed" in caplog.text) is not disk_enabled
 
 
 _IDENTITY = json.loads(

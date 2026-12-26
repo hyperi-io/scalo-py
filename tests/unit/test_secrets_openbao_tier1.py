@@ -756,3 +756,22 @@ def test_a_ca_that_cannot_be_loaded_is_a_provider_error(tmp_path, mode):
     )
     with pytest.raises(ProviderError, match="cannot load the CA"):
         provider.get_sync("secret/app") if mode == "sync" else asyncio.run(provider.get_async("secret/app"))
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_a_403_is_checked_with_the_token_it_was_sent_with(httpx_mock, mode):
+    """A login on another thread would make an expired token look like a policy denial, which empties the cache."""
+    config = OpenBaoConfig(address=VAULT_ADDR, auth_method="approle", role_id="made-up", secret_id="made-up")
+    provider = OpenBaoProvider(config)
+    provider._token = "expired"
+
+    def refuse_as_another_thread_logs_in(request):
+        provider._set_token_from_auth({"auth": {"client_token": "renewed"}})
+        return httpx2.Response(403)
+
+    httpx_mock.add_callback(refuse_as_another_thread_logs_in, method="GET", url=f"{VAULT_ADDR}/v1/secret/data/app")
+    httpx_mock.add_response(url=LOOKUP_URL, match_headers={"X-Vault-Token": "expired"}, status_code=403)
+    with pytest.raises(AuthenticationError, match="expired or revoked"):
+        await provider.get_async("secret/data/app") if mode == "async" else provider.get_sync("secret/data/app")
+    assert provider._token == "renewed", "the new token is kept"
+    await provider.close()

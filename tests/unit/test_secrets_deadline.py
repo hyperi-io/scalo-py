@@ -18,11 +18,12 @@ import weakref
 from collections.abc import Generator
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from scalo.secrets.manager import SecretsManager
-from scalo.secrets.providers.base import NoAnswerError
+from scalo.secrets.providers.base import NoAnswerError, deadline
 from scalo.secrets.types import AWSConfig, AzureConfig, CacheConfig, GCPConfig, KubernetesConfig, OpenBaoConfig
 
 
@@ -108,7 +109,7 @@ def _gcp(port: int):
     from scalo.secrets.providers.gcp import GCPProvider
 
     provider = GCPProvider(GCPConfig(project_id="made-up", timeout_secs=1))
-    provider._sync_client = secretmanager.SecretManagerServiceClient(
+    provider._sync_client.held = secretmanager.SecretManagerServiceClient(
         credentials=AnonymousCredentials(),
         transport="rest",
         client_options={"api_endpoint": f"http://127.0.0.1:{port}"},
@@ -126,6 +127,7 @@ def _openbao(port: int):
 
 
 def _openbao_approle(port: int):
+    pytest.importorskip("httpx2")
     from scalo.secrets.providers.openbao import OpenBaoProvider
 
     return OpenBaoProvider(
@@ -141,6 +143,7 @@ def _openbao_approle(port: int):
 
 def _kubernetes(port: int):
     pytest.importorskip("httpx2")
+    pytest.importorskip("stamina")
     from scalo.secrets.providers.kubernetes import KubernetesProvider
 
     folder = tempfile.TemporaryDirectory()
@@ -204,6 +207,37 @@ def test_a_batch_from_a_silent_server_stops_early(silent_server, build):
 
     # Each of the 15 rounds would take a second.
     assert 1 <= time.monotonic() - started < 10
+
+
+async def test_only_the_deadline_running_out_is_reported_as_no_answer():
+    """A cancelled caller and an SDK's own timeout each keep their error."""
+
+    class Provider:
+        name = "made-up"
+        _config = SimpleNamespace(timeout_secs=30)
+
+        @deadline
+        async def call(self, waiting: asyncio.Event | None) -> None:
+            if waiting is None:
+                raise TimeoutError("the SDK's own")
+            waiting.set()
+            await asyncio.Event().wait()
+
+        @deadline
+        def call_sync(self) -> None:
+            raise TimeoutError("the SDK's own")
+
+    with pytest.raises(TimeoutError, match="the SDK's own"):
+        await Provider().call(None)
+    with pytest.raises(TimeoutError, match="the SDK's own"):
+        Provider().call_sync()
+
+    waiting = asyncio.Event()
+    task = asyncio.create_task(Provider().call(waiting))
+    await waiting.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 def test_a_sync_write_slower_than_timeout_secs_reports_what_it_did():

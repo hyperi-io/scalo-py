@@ -61,10 +61,12 @@ def deadline[F: Callable[..., Any]](method: F) -> F:
             try:
                 async with asyncio.timeout(limit) as scope:
                     return await method(self, *args, **kwargs)
-            except TimeoutError:
+            except TimeoutError as e:
                 if not scope.expired():
                     raise
-                raise NoAnswerError(self.name, f"no answer within {limit}s") from None
+                # The cancellation carries what a write had done by then.
+                notes = getattr(e.__cause__, "__notes__", [])
+                raise NoAnswerError(self.name, ": ".join([f"no answer within {limit}s", *notes])) from None
 
         return cast("F", run_async)
 
@@ -129,6 +131,49 @@ class LoopClients[C]:
                 await self._aclose(client)
             elif loop.is_running():
                 asyncio.run_coroutine_threadsafe(self._aclose(client), loop)
+
+
+class SharedClient[C]:
+    """One sync client for every thread, built outside the lock so a stuck build holds up no other call or close.
+
+    Attributes:
+        held: The client in use, None before the first call and after ``close``.
+    """
+
+    def __init__(self, build: Callable[[], C], close: Callable[[C], object]) -> None:
+        """Take how to build the client, and how to close it."""
+        self._build = build
+        self._close = close
+        # Reentrant, because a signal handler can ask for the client on the thread holding the lock.
+        self._lock = threading.RLock()
+        self._closes = 0
+        self.held: C | None = None
+
+    def get(self) -> C:
+        """Return the client, building it on first use. Threads that race to build one all get the first."""
+        with self._lock:
+            if self.held is not None:
+                return self.held
+            closes = self._closes
+        built = self._build()
+        with self._lock:
+            # Closed during the build: the client serves this call alone, and nothing keeps it open after.
+            if self._closes != closes:
+                return built
+            if self.held is None:
+                self.held = built
+                return built
+        self._close(built)
+        # Asked for again, because a close meanwhile may have closed the first.
+        return self.get()
+
+    def close(self) -> None:
+        """Close the client held. The next ``get`` builds another."""
+        with self._lock:
+            client, self.held = self.held, None
+            self._closes += 1
+        if client is not None:
+            self._close(client)
 
 
 def json_key(data: bytes | str, path: str, key: str, provider: str) -> bytes:

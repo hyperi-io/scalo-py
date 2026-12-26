@@ -21,6 +21,23 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 - For a larger reply, set `max_response_bytes` on the client or `http_client.max_response_bytes` in the cascade.
 - An app that imports `httpx` itself lists it in its own dependencies, and tests on `httpx_mock` need pytest-httpx 1.0.0.
 
+## 2.32.59 -- Secrets providers list, update and fail more exactly (BEHAVIOUR CHANGE)
+
+- AWS: a tag filter lists only secrets with that key and value on one tag. It listed a secret with the two on different tags, and `env=production` for `env=prod`.
+- GCP: `prefix` matches the start of a name. It matched anywhere in it.
+- GCP: rejected credentials raise `ProviderError` from every call, as `get` already did. The others raised its subclass `SecretPermissionError`.
+- GCP: an `update()` that writes the value and can't read the secret back succeeds, with no tags in its metadata. It raised, and each retry added a version.
+- GCP: an async call works on each event loop. Calls after a second `asyncio.run` failed.
+- Azure: `update()` keeps the secret's tags.
+- File: listing, updating or deleting under a directory this process may not reach raises `SecretPermissionError`. `list` raised `PermissionError` or returned nothing, and the other two raised `SecretNotFoundError`.
+- OpenBao: a service account token file this process can't read raises `AuthenticationError`, where it raised `OSError`.
+- Kubernetes: a write an admission webhook denies with 403 raises `ProviderError` naming the webhook, where it raised `SecretPermissionError` with a Role hint.
+- Kubernetes: the error for an invalid write leaves out the API server's message, which can quote the Secret's data.
+- Kubernetes: with no `namespace` or `api_server` set, a disk cache entry is keyed by the pod's own. Two pods sharing a cache directory could read each other's Secret. The first read after the upgrade goes to the API server, so it has to be reachable.
+- A disk cache directory that cannot be created logs a warning and turns the disk cache off. It raised `OSError`.
+
+**Consumer adjustment** -- code that catches `SecretNotFoundError` from a file delete or update catches `SecretPermissionError` too. Code that catches `SecretPermissionError` for rejected GCP credentials catches `ProviderError`.
+
 ## 2.32.59 -- `merge_files` no longer changes a second key that shares a YAML anchor (BEHAVIOUR CHANGE)
 
 Merging into a nested list or mapping behind a YAML anchor also changed the other keys on that anchor. Only the key the source sets changes.

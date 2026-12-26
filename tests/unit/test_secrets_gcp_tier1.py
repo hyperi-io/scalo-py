@@ -8,25 +8,25 @@
 
 """Unit tests for GCP Secret Manager Tier 1 + Tier 2 helpers.
 
-GCP Secret Manager has no official emulator and uses gRPC, so per-method
-unit tests against fake responses are out of scope (would require a fake
-gRPC server). Coverage strategy:
+GCP Secret Manager has no official emulator. Coverage strategy:
 
 - **Pure-logic helpers** are tested here (resource-name builders, filter
   translation, metadata mapping, datetime conversion).
+- **Calls** go through the real SDK clients to a gRPC fake
+  (tests/common/fake_gcp_secrets.py).
 - **Live behaviour** is exercised by ``tests/integration/test_secrets_cloud_providers.py``
   with the existing ``@requires_gcp`` skip marker -- runs against real GCP
   when ADC creds are present.
 """
 
-from __future__ import annotations
-
+import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 
-from scalo.secrets.exceptions import ProviderError, SecretPermissionError
+from scalo.secrets.exceptions import ProviderError, SecretAlreadyExistsError, SecretPermissionError
+from scalo.secrets.providers.base import LoopClients
 from scalo.secrets.providers.gcp import GCP_AVAILABLE, GCPProvider
 from scalo.secrets.types import GCPConfig, SecretFilter
 
@@ -119,6 +119,11 @@ class TestPostFilter:
     def test_pattern_filters_and_sorts(self, provider):
         names = ["api_key", "api_secret", "password"]
         assert provider._post_filter(names, SecretFilter(pattern="api*")) == ["api_key", "api_secret"]
+
+    @pytest.mark.parametrize("prefix", ["db-", f"projects/{PROJECT}/secrets/db-"], ids=["short", "full"])
+    def test_a_prefix_matches_only_the_start(self, provider, prefix):
+        names = ["old-db-password", "db-password"]
+        assert provider._post_filter(names, SecretFilter(prefix=prefix)) == ["db-password"]
 
     def test_no_pattern_sorts(self, provider):
         assert provider._post_filter(["b", "a"], SecretFilter()) == ["a", "b"]
@@ -251,15 +256,11 @@ class TestParsePayload:
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-@pytest.mark.parametrize(
-    ("error", "refused"),
-    [("PermissionDenied", True), ("Unauthenticated", False), ("ServiceUnavailable", False)],
-)
-async def test_a_denied_read_is_a_permission_error_and_an_outage_is_not(provider, mode, error, refused):
+async def test_an_outage_is_not_a_permission_error(provider, mode):
     """The manager drops a cached value on a permission error and serves it stale on any other failure."""
-    from google.api_core import exceptions
+    from google.api_core.exceptions import ServiceUnavailable
 
-    raised = getattr(exceptions, error)("made up")
+    raised = ServiceUnavailable("made up")
 
     class Client:
         def access_secret_version(self, request):
@@ -269,11 +270,11 @@ async def test_a_denied_read_is_a_permission_error_and_an_outage_is_not(provider
         async def access_secret_version(self, request):
             raise raised
 
-    provider._sync_client = Client()
-    provider._async_client = AsyncClient()
+    provider._sync_client.held = Client()
+    provider._clients = LoopClients(AsyncClient, provider._close_async_client)
     with pytest.raises(ProviderError) as caught:
         provider.get_sync("app") if mode == "sync" else await provider.get_async("app")
-    assert isinstance(caught.value, SecretPermissionError) is refused
+    assert type(caught.value) is ProviderError
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -306,7 +307,194 @@ async def test_metadata_names_the_newest_enabled_version(provider, mode):
 
             return pages()
 
-    provider._sync_client = Client()
-    provider._async_client = AsyncClient()
+    provider._sync_client.held = Client()
+    provider._clients = LoopClients(AsyncClient, provider._close_async_client)
     meta = provider.get_metadata_sync("app") if mode == "sync" else await provider.get_metadata_async("app")
     assert (meta.version, meta.version_count) == ("2", 3)
+
+
+# -------------------------------------------------------------------------
+# Calls to a gRPC fake, through the real SDK clients
+# -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake():
+    from common.fake_gcp_secrets import running_fake_secret_manager
+
+    with running_fake_secret_manager() as running:
+        yield running
+
+
+def _call(provider, mode: str, method: str, *args):
+    """Call ``method`` on ``provider``, an async one on an event loop of its own."""
+    if mode == "sync":
+        return getattr(provider, f"{method}_sync")(*args)
+
+    async def call_then_close():
+        try:
+            return await getattr(provider, f"{method}_async")(*args)
+        finally:
+            await provider._clients.close()
+
+    return asyncio.run(call_then_close())
+
+
+_MODES = pytest.mark.parametrize("mode", ["sync", "async"])
+_OPERATIONS = [
+    ("list", ()),
+    ("get", ("app",)),
+    ("get_metadata", ("app",)),
+    ("create", ("app", b"made-up")),
+    ("update", ("app", b"made-up")),
+    ("delete", ("app",)),
+    ("get_version", ("app", "1")),
+    ("list_versions", ("app",)),
+]
+
+
+@_MODES
+def test_each_operation_reaches_secret_manager(fake, mode):
+    """Each async call runs on a loop of its own, which one client shared by every loop could not serve."""
+    from common.fake_gcp_secrets import provider_for
+
+    provider = provider_for(fake)
+    created = _call(provider, mode, "create", "app", b"one", {"env": "prod"})
+    updated = _call(provider, mode, "update", "app", b"two")
+    assert (created.version, created.tags) == ("1", {"env": "prod"})
+    assert (updated.version, updated.tags) == ("2", {"env": "prod"})
+    assert _call(provider, mode, "get", "app").data == b"two"
+    assert _call(provider, mode, "get_version", "app", "1").data == b"one"
+    assert _call(provider, mode, "get_metadata", "app").version_count == 2
+    assert len(_call(provider, mode, "list_versions", "app")) == 2
+    fake.values["projects/made-up/secrets/old-app"] = [b"other"]
+    assert _call(provider, mode, "list", SecretFilter(prefix="app")) == ["app"]
+    _call(provider, mode, "delete", "app")
+    assert _call(provider, mode, "list") == ["old-app"]
+
+
+@_MODES
+@pytest.mark.parametrize(("method", "args"), _OPERATIONS, ids=[name for name, _ in _OPERATIONS])
+@pytest.mark.parametrize(("status", "denied"), [("PERMISSION_DENIED", True), ("UNAUTHENTICATED", False)])
+def test_only_an_iam_refusal_is_a_permission_error(fake, mode, method, args, status, denied):
+    """An IAM hint is no help to a caller whose credentials expired."""
+    import grpc
+    from common.fake_gcp_secrets import _RPCS, provider_for
+
+    fake.fail = dict.fromkeys(_RPCS, getattr(grpc.StatusCode, status))
+    with pytest.raises(ProviderError) as caught:
+        _call(provider_for(fake), mode, method, *args)
+    assert isinstance(caught.value, SecretPermissionError) is denied
+    assert ("authentication error" in str(caught.value)) is not denied
+
+
+@_MODES
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        ("INVALID_ARGUMENT", ProviderError),
+        ("UNAUTHENTICATED", ProviderError),
+        ("PERMISSION_DENIED", SecretPermissionError),
+    ],
+)
+def test_a_create_that_writes_no_value_says_the_secret_exists(fake, mode, status, error):
+    import grpc
+    from common.fake_gcp_secrets import provider_for
+
+    provider = provider_for(fake)
+    fake.fail = {"AddSecretVersion": getattr(grpc.StatusCode, status)}
+    with pytest.raises(error, match="the secret now exists and may hold no value, so set it with update") as caught:
+        _call(provider, mode, "create", "app", b"made-up")
+    assert type(caught.value) is error
+
+    fake.fail = {}
+    with pytest.raises(SecretAlreadyExistsError):
+        _call(provider, mode, "create", "app", b"made-up")
+    _call(provider, mode, "update", "app", b"made-up")
+    assert _call(provider, mode, "get", "app").data == b"made-up"
+
+
+@pytest.mark.parametrize(
+    ("method", "stuck", "says"),
+    [
+        ("create", "CreateSecret", "no answer within 60s$"),
+        ("create", "AddSecretVersion", "the secret now exists and may hold no value, so set it with update"),
+        ("update", "GetSecret", "the new value is written"),
+        ("update", "AddSecretVersion", "no answer within 60s$"),
+    ],
+    ids=["create-unknown", "create-no-value", "update-written", "update-unknown"],
+)
+async def test_a_write_out_of_time_says_what_it_had_done(fake, monkeypatch, method, stuck, says):
+    """The sync writes have no deadline of their own."""
+    from common.fake_gcp_secrets import provider_for
+
+    from scalo.secrets.providers.base import NoAnswerError
+
+    if method == "update":
+        fake.values["projects/made-up/secrets/app"] = [b"one"]
+    fake.stuck = {stuck}
+    provider = provider_for(fake)
+    timeout, limits = asyncio.timeout, []
+
+    def remembered(delay):
+        limits.append(timeout(delay))
+        return limits[-1]
+
+    monkeypatch.setattr(asyncio, "timeout", remembered)
+    write = asyncio.create_task(getattr(provider, f"{method}_async")("app", b"made-up"))
+    # The deadline ends once the stuck call has arrived, however long the call before it took.
+    assert await asyncio.to_thread(fake.arrived.wait, 30)
+    limits[0].reschedule(asyncio.get_running_loop().time())
+    with pytest.raises(NoAnswerError, match=says):
+        await write
+    await provider.close()
+
+
+@_MODES
+@pytest.mark.parametrize("status", ["PERMISSION_DENIED", "INTERNAL"])
+def test_an_update_that_cannot_read_the_secret_back_still_succeeds(fake, mode, status):
+    """A retry of an update reported as failed adds one more version."""
+    import grpc
+    from common.fake_gcp_secrets import provider_for
+
+    fake.values["projects/made-up/secrets/app"] = [b"one"]
+    fake.fail = {"GetSecret": getattr(grpc.StatusCode, status)}
+    meta = _call(provider_for(fake), mode, "update", "app", b"two")
+    assert (meta.name, meta.version, meta.tags) == ("app", "2", None)
+    assert fake.values["projects/made-up/secrets/app"] == [b"one", b"two"]
+
+
+def test_an_async_call_works_on_each_event_loop_with_no_close_between(fake):
+    from common.fake_gcp_secrets import provider_for
+
+    fake.values["projects/made-up/secrets/app"] = [b"made-up"]
+    provider = provider_for(fake)
+    for _ in range(3):
+        assert asyncio.run(provider.get_async("app")).data == b"made-up"
+    assert len(provider._clients.live()) == 1
+
+
+def test_close_closes_both_grpc_channels(fake):
+    from common.fake_gcp_secrets import provider_for
+
+    fake.values["projects/made-up/secrets/app"] = [b"made-up"]
+    provider = provider_for(fake)
+    request = {"name": "projects/made-up/secrets/app"}
+
+    async def use_then_close():
+        assert (await provider.get_async("app")).data == b"made-up"
+        [client] = provider._clients.live()
+        await provider.close()
+        with pytest.raises(UsageError, match="closed"):
+            await client.transport.access_secret_version(service.AccessSecretVersionRequest(request), metadata=())
+
+    from google.cloud.secretmanager_v1.types import service
+    from grpc.aio import UsageError
+
+    assert provider.get_sync("app").data == b"made-up"
+    channel = provider._get_sync_client().transport
+    asyncio.run(use_then_close())
+    assert provider._sync_client.held is None
+    assert provider._clients.live() == []
+    with pytest.raises(ValueError, match="closed channel"):
+        channel.access_secret_version(service.AccessSecretVersionRequest(request), metadata=())

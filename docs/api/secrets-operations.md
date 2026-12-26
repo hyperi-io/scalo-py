@@ -27,7 +27,7 @@ An entry is envelope version 2, the format scalo-rs writes. The two name their e
 
 Every manager on a host shares the disk directory, so each entry is keyed by the provider's backend and principal (`cache_identity`: address, namespace, mount, role, region, profile, project or vault, with a token, key id, role id or client secret as a scrypt digest salted from the directory's 0600 `.salt` file) as well as the path and sub-key. Two apps on an EC2 instance role or temporary AWS keys, with no `AWS_ROLE_ARN` or profile set, look the same to it, so give each its own `directory`. An `update` or `delete` through the manager drops the path and its sub-keys from both tiers, and a read that began before it caches nothing. A change made outside the manager is served from cache until `ttl_secs`.
 
-The disk directory is `directory`, else `SECRETS_CACHE_DIR`, else `<user cache dir>/scalo/secrets`, the directory scalo-rs uses: `$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. For migration, the cache also reads, and deletes from, the old default (`$XDG_CACHE_HOME/hs-secrets`, else `scalo/secrets-cache` under `~/.cache` or `%LOCALAPPDATA%`), and a new directory takes its `.salt`, so entries written there still serve. A salt file there that cannot be read or created logs a warning and leaves that manager's disk tier off, and reads go on.
+The disk directory is `directory`, else `SECRETS_CACHE_DIR`, else `<user cache dir>/scalo/secrets`, the directory scalo-rs uses: `$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. For migration, the cache also reads, and deletes from, the old default (`$XDG_CACHE_HOME/hs-secrets`, else `scalo/secrets-cache` under `~/.cache` or `%LOCALAPPDATA%`), and a new directory takes its `.salt`, so entries written there still serve. A directory that cannot be created, or a salt file there that cannot be read or created, logs a warning and leaves that manager's disk tier off, and reads go on.
 
 `scalo.metrics.groups.SecretsMetrics` registers `secrets_cache_hits_total`, `secrets_cache_misses_total` and `secrets_fetch_total`, the counters scalo-rs emits. Pass a metrics manager as `SecretsManager(metrics=...)` and it counts a read either cache tier serves, a read neither does, and each value fetched from a backend.
 
@@ -124,4 +124,4 @@ await sm.start_refresh()      # at startup
 await sm.close()              # on SIGTERM (closes providers + stops refresh)
 ```
 
-`close()` stops the refresh task, then closes every provider: the OpenBao and Kubernetes `httpx2` clients, the GCP async gRPC transport and the Azure sync `SecretClient`.
+`close()` stops the refresh task, then closes every provider: the OpenBao and Kubernetes `httpx2` clients, the GCP gRPC channels, and the AWS and Azure sync clients.

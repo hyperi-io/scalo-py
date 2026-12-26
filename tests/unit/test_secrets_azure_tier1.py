@@ -25,6 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 from scalo.secrets.exceptions import ProviderError, SecretNotFoundError, SecretPermissionError
+from scalo.secrets.providers import azure as azure_module
 from scalo.secrets.providers.azure import AZURE_AVAILABLE, AzureProvider
 from scalo.secrets.types import AzureConfig, SecretFilter
 
@@ -259,7 +260,52 @@ def _answering(status: int) -> SecretClient:
 @pytest.mark.parametrize(("status", "refused"), [(403, True), (500, False)])
 def test_a_denied_read_is_a_permission_error_and_an_outage_is_not(provider, status, refused):
     """The manager drops a cached value on a permission error and serves it stale on any other failure."""
-    provider._sync_client = _answering(status)
+    provider._sync_client.held = _answering(status)
     with pytest.raises(ProviderError) as caught:
         provider.get_sync("app")
     assert isinstance(caught.value, SecretPermissionError) is refused
+
+
+@pytest.mark.parametrize("mode", ["sync", "async"])
+@pytest.mark.parametrize("tags", [{"env": "prod"}, None], ids=["tagged", "untagged"])
+async def test_an_update_keeps_the_secrets_tags(provider, monkeypatch, mode, tags):
+    """Key Vault keeps tags on each version, so a version written without them drops them."""
+    written = []
+
+    class Client:
+        def get_secret(self, path):
+            return SimpleNamespace(properties=_fake_props(path, tags=tags))
+
+        def set_secret(self, path, value, *, tags):
+            written.append((path, value, tags))
+            return SimpleNamespace(properties=_fake_props(path, tags=tags))
+
+    class AsyncClient:
+        def __init__(self, **_):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def close(self):
+            pass
+
+        async def get_secret(self, path):
+            return Client().get_secret(path)
+
+        async def set_secret(self, path, value, *, tags):
+            return Client().set_secret(path, value, tags=tags)
+
+    if mode == "sync":
+        provider._sync_client.held = Client()
+        meta = provider.update_sync("app", b"two")
+    else:
+        monkeypatch.setattr(azure_module, "AZURE_ASYNC_AVAILABLE", True)
+        monkeypatch.setattr(azure_module, "AsyncSecretClient", AsyncClient)
+        provider._async_credential = AsyncClient
+        meta = await provider.update_async("app", b"two")
+    assert written == [("app", "two", tags)]
+    assert meta.tags == tags

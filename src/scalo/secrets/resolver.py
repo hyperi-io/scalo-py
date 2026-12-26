@@ -35,12 +35,12 @@ from scalo.secrets.exceptions import (
     VaultUnsupportedError,
 )
 from scalo.secrets.manager import SecretsManager, _deprecated, _openbao_config, _openbao_config_from_env
-from scalo.secrets.providers.base import SecretProvider
 from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.types import AWSConfig, OpenBaoConfig, SecretValue
 
 if TYPE_CHECKING:
-    # Importing it loads httpx2, which a lookup of any other scheme does not need.
+    # Importing them loads httpx2 and boto3, which a lookup of any other scheme does not need.
+    from scalo.secrets.providers.aws import AWSProvider
     from scalo.secrets.providers.openbao import OpenBaoProvider
 
 logger = logging.getLogger(__name__)
@@ -58,11 +58,12 @@ _NO_OPENBAO = (
 
 # The current connection's provider, so it logs in once and later lookups reuse its client.
 _vault_providers: dict[bytes, OpenBaoProvider] = {}
+_aws_providers: dict[bytes, AWSProvider] = {}
 # Lookups using each provider, so a replaced one is closed only once none is.
-_vault_lookups: dict[OpenBaoProvider, int] = {}
-_aws_providers: dict[bytes, SecretProvider] = {}
-# Held across a provider build, so concurrent first lookups build it once.
-_providers_lock = threading.Lock()
+_lookups: dict[OpenBaoProvider | AWSProvider, int] = {}
+# Held across a provider build, so concurrent first lookups build it once. Reentrant, because a config reload in
+# a signal handler can resolve a credential on the thread holding it.
+_providers_lock = threading.RLock()
 
 
 def resolve_sync(spec: str) -> str:
@@ -192,7 +193,8 @@ def _resolve_vault(path: str, key: str) -> str:
 
     if not HTTPX_AVAILABLE:
         raise VaultUnsupportedError()
-    with _shared_vault_provider(_vault_lookup_config()) as provider:
+    config = _vault_lookup_config()
+    with _shared(_vault_providers, _connection_digest(config), lambda: _vault_provider(config)) as provider:
         try:
             value = provider.get_sync(path, key)
         except SecretsError as exc:
@@ -208,12 +210,14 @@ def _resolve_aws(secret_id: str, key: str | None) -> str:
 
     if not BOTO3_AVAILABLE:
         raise AwsUnsupportedError()
-    provider = _shared_aws_provider(_aws_lookup_config())
-    try:
-        value = provider.get_sync(secret_id, key)
-    except Exception as exc:
-        # botocore raises its own errors from building a client, outside the provider's mapping.
-        raise AwsCredentialError(f"lookup failed for {secret_id}: {exc}") from exc
+    config = _aws_lookup_config()
+    digest = hashlib.sha256(repr(astuple(config)).encode("utf-8")).digest()
+    with _shared(_aws_providers, digest, lambda: _aws_provider(config)) as provider:
+        try:
+            value = provider.get_sync(secret_id, key)
+        except Exception as exc:
+            # botocore raises its own errors from building a client, outside the provider's mapping.
+            raise AwsCredentialError(f"lookup failed for {secret_id}: {exc}") from exc
     text = _text(value, lambda reason: AwsCredentialError(f"aws secret not valid UTF-8: {reason}"))
     logger.debug("Resolved aws credential", extra={"secret_id": secret_id})
     return text
@@ -292,56 +296,58 @@ def _connection_digest(config: OpenBaoConfig) -> bytes:
         config.mount or "",
         config.role or "",
         config.token_path,
+        repr(config.tls_exception),
     ):
         digest.update(field.encode())
         digest.update(b"\0")
     return digest.digest()
 
 
-@contextmanager
-def _shared_vault_provider(config: OpenBaoConfig) -> Generator[OpenBaoProvider]:
-    """Lend the provider every lookup against this connection shares, building it on the first.
-
-    A changed connection replaces it, and the old one is closed when its last lookup returns.
-    """
+def _vault_provider(config: OpenBaoConfig) -> OpenBaoProvider:
     from scalo.secrets.providers.openbao import OpenBaoProvider
 
-    digest = _connection_digest(config)
+    try:
+        return OpenBaoProvider(config)
+    except ValueError as exc:
+        raise VaultCredentialError(f"the OpenBao connection is refused: {exc}") from exc
+
+
+def _aws_provider(config: AWSConfig) -> AWSProvider:
+    from scalo.secrets.providers.aws import AWSProvider
+
+    try:
+        return AWSProvider(config)
+    except (ProviderNotAvailableError, ValueError) as exc:
+        raise AwsCredentialError(f"failed to initialise secrets manager: {exc}") from exc
+
+
+@contextmanager
+def _shared[P: (OpenBaoProvider, AWSProvider)](
+    providers: dict[bytes, P], digest: bytes, build: Callable[[], P]
+) -> Generator[P]:
+    """Lend the provider every lookup with these settings shares, building it on the first.
+
+    Changed settings replace it, and the old one is closed when its last lookup returns.
+    """
     with _providers_lock:
-        provider = _vault_providers.get(digest)
+        provider = providers.get(digest)
         if provider is None:
-            provider = OpenBaoProvider(config)
-            for old in list(_vault_providers):
-                replaced = _vault_providers.pop(old)
-                if replaced not in _vault_lookups:
-                    replaced._close_sync()
-            _vault_providers[digest] = provider
-        _vault_lookups[provider] = _vault_lookups.get(provider, 0) + 1
+            provider = build()
+            for old in list(providers):
+                replaced = providers.pop(old)
+                if replaced not in _lookups:
+                    replaced._sync_client.close()
+            providers[digest] = provider
+        _lookups[provider] = _lookups.get(provider, 0) + 1
     try:
         yield provider
     finally:
         with _providers_lock:
-            _vault_lookups[provider] -= 1
-            if not _vault_lookups[provider]:
-                del _vault_lookups[provider]
-                if provider not in _vault_providers.values():
-                    provider._close_sync()
-
-
-def _shared_aws_provider(config: AWSConfig) -> SecretProvider:
-    """Return the provider every lookup with these settings shares, building it on the first."""
-    from scalo.secrets.providers.aws import AWSProvider
-
-    key = hashlib.sha256(repr(astuple(config)).encode("utf-8")).digest()
-    with _providers_lock:
-        provider = _aws_providers.get(key)
-        if provider is None:
-            try:
-                provider = AWSProvider(config)
-            except (ProviderNotAvailableError, ValueError) as exc:
-                raise AwsCredentialError(f"failed to initialise secrets manager: {exc}") from exc
-            _aws_providers[key] = provider
-    return provider
+            _lookups[provider] -= 1
+            if not _lookups[provider]:
+                del _lookups[provider]
+                if provider not in providers.values():
+                    provider._sync_client.close()
 
 
 __all__ = ["CREDENTIAL_SCHEMES", "resolve", "resolve_optional", "resolve_optional_sync", "resolve_sync"]

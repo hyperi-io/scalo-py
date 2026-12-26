@@ -697,3 +697,26 @@ def test_versions_are_newest_first_by_creation_and_not_by_last_read():
         "app",
     )
     assert [(item.version, item.updated_at) for item in versions] == [("v2", newer), ("v1", older)]
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_a_tag_filter_matches_the_pair_and_not_each_half(use_async):
+    """AWS's ``tag-key`` and ``tag-value`` filters both match a secret that holds the halves on two tags."""
+    listed = [
+        {"Name": "both-halves", "Tags": [{"Key": "env", "Value": "dev"}, {"Key": "tier", "Value": "prod"}]},
+        {"Name": "a-longer-value", "Tags": [{"Key": "env", "Value": "production"}, {"Key": "tier", "Value": "web"}]},
+        {"Name": "one-pair", "Tags": [{"Key": "env", "Value": "prod"}]},
+        {"Name": "both-pairs", "Tags": [{"Key": "tier", "Value": "web"}, {"Key": "env", "Value": "prod"}]},
+        {"Name": "untagged"},
+    ]
+    with running_fake_aws() as backend:
+        backend.answer = lambda *_: (200, {"SecretList": listed})
+        provider = AWSProvider(
+            AWSConfig(region=REGION, endpoint_url=backend.url, access_key_id="x", secret_access_key="x")
+        )
+        names = []
+        for tags in ({"env": "prod"}, {"env": "prod", "tier": "web"}):
+            wanted = SecretFilter(tags=tags)
+            names.append(await provider.list_async(wanted) if use_async else provider.list_sync(wanted))
+        await provider.close()
+    assert names == [["both-pairs", "one-pair"], ["both-pairs"]]

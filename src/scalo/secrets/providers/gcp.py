@@ -8,11 +8,13 @@
 
 """GCP Secret Manager provider."""
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import override
 
-from scalo.secrets.providers.base import HealthLog, VersionedProvider, deadline, json_key
+from scalo.concurrency import run_blocking
+from scalo.secrets.providers.base import HealthLog, LoopClients, SharedClient, VersionedProvider, deadline, json_key
 
 from ..exceptions import (
     ProviderError,
@@ -33,6 +35,11 @@ try:
 except ImportError:
     # The constructor raises before any use of the GCP SDK names.
     GCP_AVAILABLE = False
+
+
+# What a create or update had done when it stopped between its two calls.
+_NO_VALUE_YET = "the secret now exists and may hold no value, so set it with update"
+_VALUE_WRITTEN = "the new value is written"
 
 
 class GCPProvider(VersionedProvider):
@@ -66,8 +73,8 @@ class GCPProvider(VersionedProvider):
                 "pip install scalo[secrets-gcp]",
             )
         self._config = config
-        self._sync_client = None
-        self._async_client = None
+        self._sync_client = SharedClient(self._build_sync_client, lambda client: client.transport.close())
+        self._clients = LoopClients(self._build_async_client, self._close_async_client)
         self._health = HealthLog(logger, self.name)
 
     @property
@@ -100,31 +107,33 @@ class GCPProvider(VersionedProvider):
             scopes=["https://www.googleapis.com/auth/cloud-platform"],
         )
 
+    def _build_sync_client(self):
+        return secretmanager.SecretManagerServiceClient(**self._client_kwargs())
+
     def _get_sync_client(self):
         """Get or create sync Secret Manager client."""
-        if self._sync_client is None:
-            credentials = self._credentials()
-            kwargs = {"credentials": credentials} if credentials else {}
-            self._sync_client = secretmanager.SecretManagerServiceClient(**kwargs)
-        return self._sync_client
+        return self._sync_client.get()
+
+    def _client_kwargs(self) -> dict:
+        """Arguments both clients are built with."""
+        credentials = self._credentials()
+        return {"credentials": credentials} if credentials else {}
+
+    def _build_async_client(self):
+        return secretmanager.SecretManagerServiceAsyncClient(**self._client_kwargs())
+
+    @staticmethod
+    async def _close_async_client(client) -> None:
+        await client.transport.close()
 
     def _get_async_client(self):
-        """Get or create the cached async Secret Manager client.
-
-        Cached + closed in :meth:`close` so calls reuse one gRPC channel
-        instead of leaking a new transport per request.
-        """
-        if self._async_client is None:
-            credentials = self._credentials()
-            kwargs = {"credentials": credentials} if credentials else {}
-            self._async_client = secretmanager.SecretManagerServiceAsyncClient(**kwargs)
-        return self._async_client
+        """Get or create the running event loop's client, whose gRPC channel works on that loop alone."""
+        return self._clients.get()
 
     async def close(self) -> None:
-        """Close the cached async gRPC client to release its channel."""
-        if self._async_client is not None:
-            await self._async_client.transport.close()
-            self._async_client = None
+        """Close each client's gRPC channel."""
+        await self._clients.close()
+        await run_blocking(self._sync_client.close)
 
     def _parse_payload(self, data: bytes, path: str, key: str | None) -> bytes:
         """Extract key from JSON payload, or return raw bytes."""
@@ -156,10 +165,8 @@ class GCPProvider(VersionedProvider):
             return SecretValue(data=data, fetched_at=datetime.now(UTC), version=version, source=self.name)
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied:
-            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
-        except Unauthenticated as e:
-            raise ProviderError(self.name, f"authentication error: {e}")
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "get", path)
         except SecretNotFoundError, ProviderError:
             raise
         except Exception as e:
@@ -189,10 +196,8 @@ class GCPProvider(VersionedProvider):
             return SecretValue(data=data, fetched_at=datetime.now(UTC), version=version, source=self.name)
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied:
-            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
-        except Unauthenticated as e:
-            raise ProviderError(self.name, f"authentication error: {e}")
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "get", path)
         except SecretNotFoundError, ProviderError:
             raise
         except Exception as e:
@@ -237,6 +242,20 @@ class GCPProvider(VersionedProvider):
     def _gcp_hint(self, operation: str) -> str:
         """IAM permission hint for GCP."""
         return f"check IAM role for secretmanager.secrets.{operation}"
+
+    def _refused(self, error: Exception, operation: str, path: str) -> ProviderError:
+        """The error for a call IAM denied, or one whose credentials GCP did not accept."""
+        if isinstance(error, Unauthenticated):
+            return ProviderError(self.name, f"authentication error: {error}")
+        return SecretPermissionError(self.name, operation, path, self._gcp_hint(operation))
+
+    def _value_not_written(self, error: Exception, path: str) -> ProviderError:
+        """The error for a create that made the secret and then failed to write its value."""
+        if isinstance(error, PermissionDenied):
+            return SecretPermissionError(
+                self.name, "create", path, f"{_NO_VALUE_YET} after granting secretmanager.versions.add"
+            )
+        return ProviderError(self.name, f"create {path} failed: {_NO_VALUE_YET}: {error}")
 
     @staticmethod
     def _short_name(full_name: str) -> str:
@@ -310,9 +329,12 @@ class GCPProvider(VersionedProvider):
         return " AND ".join(parts)
 
     def _post_filter(self, names: list[str], filter: SecretFilter | None) -> list[str]:
-        """Apply client-side fnmatch on already-filtered names."""
+        """Keep the names that start with the prefix, which GCP matches anywhere, and that fit the pattern."""
         import fnmatch
 
+        if filter and filter.prefix:
+            prefix = self._short_name(filter.prefix)
+            names = [n for n in names if n.startswith(prefix)]
         if filter and filter.pattern:
             names = [n for n in names if fnmatch.fnmatch(n, filter.pattern)]
         return sorted(names)
@@ -333,10 +355,8 @@ class GCPProvider(VersionedProvider):
             async for secret in page_result:
                 names.append(self._short_name(secret.name))
             return self._post_filter(names, filter)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(
-                self.name, "list", filter.prefix if filter and filter.prefix else "*", self._gcp_hint("list")
-            )
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "list", filter.prefix if filter and filter.prefix else "*")
         except Exception as e:
             raise ProviderError(self.name, f"list failed: {e}")
 
@@ -353,10 +373,8 @@ class GCPProvider(VersionedProvider):
             for secret in client.list_secrets(request=request):
                 names.append(self._short_name(secret.name))
             return self._post_filter(names, filter)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(
-                self.name, "list", filter.prefix if filter and filter.prefix else "*", self._gcp_hint("list")
-            )
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "list", filter.prefix if filter and filter.prefix else "*")
         except Exception as e:
             raise ProviderError(self.name, f"list failed: {e}")
 
@@ -383,8 +401,8 @@ class GCPProvider(VersionedProvider):
             return meta
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "get", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
@@ -409,8 +427,8 @@ class GCPProvider(VersionedProvider):
             return meta
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "get", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
@@ -421,6 +439,11 @@ class GCPProvider(VersionedProvider):
     @override
     @deadline
     async def create_async(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
+        """Create the secret, then add its value as version 1.
+
+        GCP takes these as two calls. When the second fails or runs out of time, the secret exists with
+        no value, and ``update`` sets it.
+        """
         try:
             async_client = self._get_async_client()
 
@@ -430,15 +453,23 @@ class GCPProvider(VersionedProvider):
             secret = await async_client.create_secret(
                 request={"parent": self._parent(), "secret_id": path, "secret": secret_body}
             )
-            version = await async_client.add_secret_version(request={"parent": secret.name, "payload": {"data": value}})
+            try:
+                version = await async_client.add_secret_version(
+                    request={"parent": secret.name, "payload": {"data": value}}
+                )
+            except asyncio.CancelledError as e:
+                e.add_note(_NO_VALUE_YET)
+                raise
+            except Exception as e:
+                raise self._value_not_written(e, path) from e
             meta = self._secret_to_metadata(secret, version_count=1)
             meta.version = version.name.split("/versions/")[-1]
             return meta
         except AlreadyExists:
             raise SecretAlreadyExistsError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "create", path, self._gcp_hint("create"))
-        except SecretAlreadyExistsError, SecretPermissionError:
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "create", path)
+        except ProviderError:
             raise
         except Exception as e:
             raise ProviderError(self.name, f"create {path} failed: {e}")
@@ -451,15 +482,18 @@ class GCPProvider(VersionedProvider):
             if tags:
                 secret_body["labels"] = tags
             secret = client.create_secret(request={"parent": self._parent(), "secret_id": path, "secret": secret_body})
-            version = client.add_secret_version(request={"parent": secret.name, "payload": {"data": value}})
+            try:
+                version = client.add_secret_version(request={"parent": secret.name, "payload": {"data": value}})
+            except Exception as e:
+                raise self._value_not_written(e, path) from e
             meta = self._secret_to_metadata(secret, version_count=1)
             meta.version = version.name.split("/versions/")[-1]
             return meta
         except AlreadyExists:
             raise SecretAlreadyExistsError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "create", path, self._gcp_hint("create"))
-        except SecretAlreadyExistsError, SecretPermissionError:
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "create", path)
+        except ProviderError:
             raise
         except Exception as e:
             raise ProviderError(self.name, f"create {path} failed: {e}")
@@ -471,21 +505,28 @@ class GCPProvider(VersionedProvider):
         """Update by adding a new SecretVersion.
 
         GCP secrets are immutable per version, so ``update`` maps to
-        ``add_secret_version`` on the existing Secret resource.
+        ``add_secret_version`` on the existing Secret resource. When reading the secret back fails,
+        the metadata comes from the new version alone and has no tags.
         """
         try:
             async_client = self._get_async_client()
             version = await async_client.add_secret_version(
                 request={"parent": self._secret_name(path), "payload": {"data": value}}
             )
-            secret = await async_client.get_secret(request={"name": self._secret_name(path)})
+            try:
+                secret = await async_client.get_secret(request={"name": self._secret_name(path)})
+            except asyncio.CancelledError as e:
+                e.add_note(_VALUE_WRITTEN)
+                raise
+            except Exception:
+                return self._version_to_metadata(version, path)
             meta = self._secret_to_metadata(secret)
             meta.version = version.name.split("/versions/")[-1]
             return meta
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "update", path, self._gcp_hint("update"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "update", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
@@ -496,14 +537,17 @@ class GCPProvider(VersionedProvider):
         try:
             client = self._get_sync_client()
             version = client.add_secret_version(request={"parent": self._secret_name(path), "payload": {"data": value}})
-            secret = client.get_secret(request={"name": self._secret_name(path)})
+            try:
+                secret = client.get_secret(request={"name": self._secret_name(path)})
+            except Exception:
+                return self._version_to_metadata(version, path)
             meta = self._secret_to_metadata(secret)
             meta.version = version.name.split("/versions/")[-1]
             return meta
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "update", path, self._gcp_hint("update"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "update", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
@@ -519,8 +563,8 @@ class GCPProvider(VersionedProvider):
             await async_client.delete_secret(request={"name": self._secret_name(path)})
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "delete", path, self._gcp_hint("delete"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "delete", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
@@ -533,8 +577,8 @@ class GCPProvider(VersionedProvider):
             client.delete_secret(request={"name": self._secret_name(path)})
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "delete", path, self._gcp_hint("delete"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "delete", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
@@ -559,8 +603,8 @@ class GCPProvider(VersionedProvider):
             except SecretNotFoundError:
                 raise SecretNotFoundError(path, self.name)
             raise SecretVersionNotFoundError(path, version, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "get", path)
         except SecretNotFoundError, SecretVersionNotFoundError, SecretPermissionError, ProviderError:
             raise
         except Exception as e:
@@ -580,8 +624,8 @@ class GCPProvider(VersionedProvider):
             except SecretNotFoundError:
                 raise SecretNotFoundError(path, self.name)
             raise SecretVersionNotFoundError(path, version, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "get", path, self._gcp_hint("get"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "get", path)
         except SecretNotFoundError, SecretVersionNotFoundError, SecretPermissionError, ProviderError:
             raise
         except Exception as e:
@@ -601,8 +645,8 @@ class GCPProvider(VersionedProvider):
             return items
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "list", path, self._gcp_hint("list"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "list", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
@@ -621,8 +665,8 @@ class GCPProvider(VersionedProvider):
             return items
         except NotFound:
             raise SecretNotFoundError(path, self.name)
-        except PermissionDenied, Unauthenticated:
-            raise SecretPermissionError(self.name, "list", path, self._gcp_hint("list"))
+        except (PermissionDenied, Unauthenticated) as e:
+            raise self._refused(e, "list", path)
         except SecretNotFoundError, SecretPermissionError:
             raise
         except Exception as e:
