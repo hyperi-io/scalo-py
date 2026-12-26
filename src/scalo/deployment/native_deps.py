@@ -18,10 +18,13 @@ holds its own OpenSSL. The base packages the Dockerfile always installs include
 ``ca-certificates``, the CA store those libraries read.
 """
 
+import json
+import re
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .registry import DEFAULT_DISTRO_CODENAME
 
@@ -125,6 +128,22 @@ class AptRepoContract(BaseModel):
     an empty map is left out of the contract JSON, as scalo-rs leaves it out.
     """
 
+    @field_validator("key_fingerprint")
+    @classmethod
+    def _fingerprint_is_uppercase_hex(cls, value: str) -> str:
+        """Refuse a fingerprint gpg would never print, which fails the image build with no message."""
+        if value and not re.fullmatch("[0-9A-F]{40}|[0-9A-F]{64}", value):
+            raise ValueError(
+                f"{json.dumps(value)} is not a fingerprint: write the primary key's as uppercase hex with no spaces, "
+                "or leave it empty to skip the check. It takes 40 or 64 digits"
+            )
+        return value
+
+
+def sources_list_stem(repo: AptRepoContract) -> str:
+    """Return the name of the repo's sources list, its keyring's file name without the extension."""
+    return Path(repo.keyring).stem or "custom-repo"
+
 
 class NativeDepsContract(BaseModel):
     """Runtime native dependencies for a container image.
@@ -168,6 +187,19 @@ class NativeDepsContract(BaseModel):
     targets. Drives soname-versioned package names (e.g. libgit2). A contract
     that names ``distro`` but not this takes it from ``distro``.
     """
+
+    @model_validator(mode="after")
+    def _sources_lists_are_unique(self) -> Self:
+        """Refuse two repos whose keyrings share a file name, because one sources list would overwrite the other."""
+        seen: dict[str, int] = {}
+        for index, repo in enumerate(self.apt_repos):
+            first = seen.setdefault(sources_list_stem(repo), index)
+            if first != index:
+                raise ValueError(
+                    f"apt_repos[{index}].keyring: {json.dumps(repo.keyring)} has the file name of apt_repos[{first}]'s "
+                    "keyring, and each repo's sources list is named after it. Give each repo a keyring name of its own"
+                )
+        return self
 
     @model_validator(mode="before")
     @classmethod

@@ -22,6 +22,14 @@ The keyring held every key in the downloaded file, so APT trusted a second key b
 
 **Consumer adjustment** -- run `generate-artefacts`. Where the repository signs with another key in the file, pin that key. A `key_fingerprint` that names a subkey fails the build. Give the primary key's.
 
+## 2.32.58 -- Two APT repos can't share a keyring name, and a malformed `key_fingerprint` is refused (BEHAVIOUR CHANGE)
+
+The file name without its extension names the repository's sources list, so one list overwrote the other. With one `keyring` path for both, the image build failed.
+
+A `key_fingerprint` takes 40 or 64 uppercase hex digits with no spaces, or is empty. Any other value failed the image build.
+
+**Consumer adjustment** -- give each `AptRepoContract` a `keyring` with a file name of its own, and write its `key_fingerprint` in uppercase with no spaces.
+
 ## 2.32.57 -- scalo installs no `curl`, `netcat` or `ping` in a production image (BEHAVIOUR CHANGE)
 
 The runtime stage installs `ca-certificates` and the packages the contract lists. Its `HEALTHCHECK` and the compose fragment's use bash builtins. A development image keeps the tools.

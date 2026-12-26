@@ -418,6 +418,10 @@ def test_a_fifty_character_writable_name_is_taken() -> None:
     assert contract.writable_paths[0].name == "a" * 50
 
 
+def _apt_repos(*keyrings: str) -> list[dict[str, str]]:
+    return [{"key_url": "https://e.example/key", "keyring": k, "url": "https://e.example/deb"} for k in keyrings]
+
+
 @pytest.mark.parametrize(
     ("path", "value", "message"),
     [
@@ -426,6 +430,16 @@ def test_a_fifty_character_writable_name_is_taken() -> None:
         ("singleton", True, "KEDA must be off"),
         ("hot_paths.1", "rules", 'hot_paths[1]: "rules" is listed twice'),
         ("config_mount_path", "", "hot_paths: names config paths, but the contract mounts no config file"),
+        (
+            "native_deps.apt_repos",
+            _apt_repos("/usr/share/keyrings/vendor.gpg", "/etc/apt/keyrings/vendor.asc"),
+            'apt_repos[1].keyring: "/etc/apt/keyrings/vendor.asc" has the file name of apt_repos[0]\'s',
+        ),
+        (
+            "native_deps.apt_repos",
+            _apt_repos("/usr/share/keyrings/a.gpg", *["/usr/share/keyrings/b.gpg"] * 2),
+            'apt_repos[2].keyring: "/usr/share/keyrings/b.gpg" has the file name of apt_repos[1]\'s',
+        ),
     ],
 )
 def test_a_contract_breaking_a_cross_field_rule_is_refused(path: str, value: Any, message: str) -> None:
@@ -434,6 +448,20 @@ def test_a_contract_breaking_a_cross_field_rule_is_refused(path: str, value: Any
     errors = caught.value.errors()
     assert [err["type"] for err in errors] == ["value_error"]
     assert message in errors[0]["msg"]
+
+
+@pytest.mark.parametrize(
+    "value", ["0123 4567", " ", "ab" * 20, "G" * 40, "A" * 39, "A" * 41, "A" * 63, "A" * 65, "A" * 40 + "\n"]
+)
+def test_a_fingerprint_gpg_would_not_print_is_refused(value: str) -> None:
+    path = "native_deps.apt_repos.0.key_fingerprint"
+    assert _error_locs(_set(_raw(), path, value)) == [("value_error", path)]
+
+
+@pytest.mark.parametrize("value", ["", "AB" * 20, "AB" * 32])
+def test_a_fingerprint_or_none_is_taken(value: str) -> None:
+    contract = DeploymentContract.model_validate(_set(_raw(), "native_deps.apt_repos.0.key_fingerprint", value))
+    assert contract.native_deps.apt_repos[0].key_fingerprint == value
 
 
 def test_a_persistent_path_without_a_size_is_refused() -> None:
