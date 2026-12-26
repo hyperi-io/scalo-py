@@ -34,13 +34,13 @@ from scalo._text import control_escapes
 
 from .client import Client
 from .config import Resolved, Store, config_home, resolve
-from .errors import ApiError, CliConfigError, CliUsageError, report_for
+from .errors import CHECK_FIRST, ApiError, CliConfigError, CliUsageError, report_for, report_for_response
 from .layout import GLOBAL_HELP, Layout, OutputFormat, Slot, escape, layout_for
 from .output import apply_query, default_format, render
 from .paginate import collect, single_page
 from .skeleton import load_input, parse_option, prune, read_text_argument, skeleton
 from .spec import Operation, iter_operations, mapping, tag_descriptions
-from .transport import Transport, UrllibTransport
+from .transport import Transport, UrllibTransport, without_password
 
 # The root options that take a value, so the branch finder skips the value.
 _ROOT_VALUE_FLAGS = frozenset({"--output", "-o", "--query", "--endpoint-url", "--profile"})
@@ -133,7 +133,7 @@ class Invocation:
             )
         if resolved.credential is not None:
             profile_url = self.store.get_value("url", resolved.profile)
-            target, stored = urlsplit(resolved.url).netloc, urlsplit(profile_url).netloc if profile_url else ""
+            target, stored = (_host(at or "") for at in (resolved.url, profile_url))
             if stored and target and stored != target:
                 self.warn(
                     f"warning: sending {resolved.credential.account} credentials to {target}, not the profile's {stored}"
@@ -611,8 +611,9 @@ class SpecCli:
             data = self._call(run, client, operation, layout, request, values)
         except ApiError as exc:
             echoed = {**request["path"], **request["query"]}
-            suggestion = self._suggestion(operation, layout, exc.response.status)
-            raise ApiError(exc.response, input=echoed, suggestion=suggestion) from exc
+            retryable = report_for_response(exc.response, method=exc.method).retryable
+            suggestion = self._suggestion(operation, layout, exc.response.status, retryable)
+            raise ApiError(exc.response, input=echoed, suggestion=suggestion, method=exc.method) from exc
         if data is not None:
             run.emit(data, verb=operation.verb)
 
@@ -642,7 +643,7 @@ class SpecCli:
             return single_page(fetch, starting_token=starting)
         return collect(fetch, max_items=max_items, starting_token=starting, warn=run.warn, max_pages=self.max_pages)
 
-    def _suggestion(self, operation: Operation, layout: Layout, status: int) -> str | None:
+    def _suggestion(self, operation: Operation, layout: Layout, status: int, retryable: bool) -> str | None:
         """What to try after the API refused a call, ``None`` when nothing useful can be said."""
         flags = {
             (slot.field.location, slot.field.name.lower()): slot.flag
@@ -661,8 +662,16 @@ class SpecCli:
         if status == 428 and if_match and if_none_match:
             return f"pass {if_match} with the current ETag, or {if_none_match} '*' to create"
         if status == 429 or status >= 500:
-            return "retry later"
+            return "retry later" if retryable else CHECK_FIRST
         return None
+
+
+def _host(url: str) -> str:
+    """The host and port in ``url``, "" when it has none or can't be parsed."""
+    try:
+        return urlsplit(without_password(url)).netloc
+    except ValueError:
+        return ""
 
 
 def _value(slot: Slot | None, values: Mapping[str, Any]) -> Any:

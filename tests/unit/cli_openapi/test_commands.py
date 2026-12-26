@@ -15,11 +15,18 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from scalo.cli.openapi import Credential, SpecCli
+from scalo.cli.openapi import Credential, Response, SpecCli, TransportError, UrllibTransport
 from scalo.cli.openapi import app as app_module
 from scalo.cli.openapi.errors import ExitCode
 
 URL = ("--endpoint-url", "http://svc.test")
+
+
+class _OwnInit(TransportError):
+    """A consumer's error that never calls the base ``__init__``."""
+
+    def __init__(self) -> None:
+        return
 
 
 class TestTree:
@@ -543,6 +550,50 @@ class TestCredentials:
         assert "< 200 OK" in result.stderr
         assert "t-secret" not in result.stderr
         assert json.loads(result.stdout)["name"] == "src-01"
+
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            "http://u:hunter2@svc.test",
+            "http://u:hunter2/more@svc.test",
+            "http://u:hunter2?a#b@svc.test",
+            "http://[u:hunter2@svc.test",
+            "u:hunter2@svc.test",
+        ],
+    )
+    def test_a_password_in_the_endpoint_is_never_printed(self, run, store, transport, monkeypatch, endpoint):
+        """Sent through the default transport, which rejects each one before it connects."""
+        monkeypatch.setattr(transport, "send", UrllibTransport().send)
+        store.set_value("url", "http://profile.test")
+        monkeypatch.setenv("SVC_API_TOKEN", "t-789")
+        result = run("--endpoint-url", endpoint, "-v", "sources", "list")
+
+        assert result.exit_code != 0
+        assert "> GET" in result.stderr
+        assert "hunter2" not in result.stderr + result.stdout
+
+    @pytest.mark.parametrize(
+        ("outcome", "retryable", "says"),
+        [
+            pytest.param(Response(500), False, "check what it did", id="500"),
+            pytest.param(Response(503), True, "retry later", id="503"),
+            pytest.param(TransportError("down"), False, "check what it did", id="transport-error"),
+            pytest.param(TransportError("down", 7), False, "check what it did", id="two-arguments"),
+            pytest.param(_OwnInit(), False, "check what it did", id="own-init"),
+        ],
+    )
+    def test_a_failed_write_says_whether_to_send_it_again(self, run, transport, monkeypatch, outcome, retryable, says):
+        def send(*_args, **_kwargs):
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        monkeypatch.setattr(transport, "send", send)
+        result = run(*URL, "-o", "json", "--yes", "sources", "delete", "--source", "src-01", "--if-match", "*")
+
+        report = json.loads(result.stderr)
+        assert (result.exit_code, report["retryable"]) == (ExitCode.GENERAL, retryable)
+        assert says in report["suggestion"]
 
     def test_quiet_prints_bare_values_and_no_warnings(self, run, store, monkeypatch):
         store.set_value("url", "http://profile.test")

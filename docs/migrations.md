@@ -8,7 +8,7 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 `HttpClient`, `AsyncHttpClient` and `in_cluster_client()` return `httpx2` responses and raise `httpx2` errors. httpx through 0.29.0 unpacks a small compressed reply into any amount of memory ([GHSA-f8mw-528c-5fc8](https://github.com/advisories/GHSA-f8mw-528c-5fc8)) and has no fix. The `http`, `secrets-vault` and `secrets-kubernetes` extras install `httpx2` 2.18.0 or later and no longer install `httpx`, and nor does `dev`. The `mcp` extra needs 2.18.0 too, up from 2.13.1.
 
-`HttpClient` and `AsyncHttpClient` raise `scalo.http.ResponseTooLargeError` for a response body over 100 MiB, unpacked. The OpenAPI CLI's `ScaloHttpTransport` has the same limit, and reports it as `reply_too_large`, not to be retried. `in_cluster_client()` and the secrets providers have no limit. The version check reads at most 64 KiB.
+`HttpClient` and `AsyncHttpClient` raise `scalo.http.ResponseTooLargeError` for a response body over 100 MiB, unpacked. The OpenAPI CLI's `ScaloHttpTransport` has the same limit, and reports it as `reply_too_large`, not to be retried. A generated CLI also reports a write that may have reached the API and got no answer, or a 5xx other than 503, as not to be retried, and prints a report rather than a traceback for a request it can't send (`not_sent`, `origin_refused`) or a reply it can't use (`bad_reply`). `in_cluster_client()` and the secrets providers have no limit. The version check reads at most 64 KiB.
 
 **Consumer adjustment** -- check each of these. The `__cause__`, version check and logger ones raise no error.
 

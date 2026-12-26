@@ -25,7 +25,7 @@ from scalo._text import control_escapes
 from .config import Credential
 from .errors import ApiError, CliConfigError, CliUsageError
 from .spec import Operation
-from .transport import Response, Transport
+from .transport import Response, Transport, TransportError, without_password
 
 _CONTROL_ESCAPES = control_escapes()
 
@@ -122,15 +122,20 @@ class Client:
             content = json.dumps(body, ensure_ascii=False, default=_json_value).encode("utf-8")
             request_headers["Content-Type"] = "application/json"
         if self._trace is not None:
-            self._trace(f"> {method.upper()} {url}")
-        reply = self._transport.send(
-            method.upper(),
-            url,
-            headers=request_headers,
-            credentials=self.credentials(),
-            content=content,
-            timeout=self._timeout,
-        )
+            self._trace(f"> {method.upper()} {without_password(url)}")
+        credentials = self.credentials()
+        try:
+            reply = self._transport.send(
+                method.upper(),
+                url,
+                headers=request_headers,
+                credentials=credentials,
+                content=content,
+                timeout=self._timeout,
+            )
+        except TransportError as error:
+            error.method = error.method or method.upper()
+            raise
         if self._trace is not None:
             self._trace(f"< {reply.status} {reply.reason}".rstrip())
         return reply
@@ -173,7 +178,7 @@ class Client:
         }
         reply = self._send(operation.method, url, headers, request.get("body"))
         if not reply.ok:
-            raise ApiError(reply)
+            raise ApiError(reply, method=operation.method)
         if reply.status == 204 or not reply.content:
             return None
         try:

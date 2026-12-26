@@ -209,15 +209,34 @@ class TestErrors:
         assert report.errors == (("port", "not an int"), ("", "bad"))
 
     def test_a_body_that_is_not_json(self):
-        report = report_for_response(Response(502, {}, b"<html>bad gateway</html>", "Bad Gateway"))
+        report = report_for_response(Response(502, {}, b"<html>bad gateway</html>", "Bad Gateway"), method="GET")
 
         assert (report.message, report.retryable) == ("Bad Gateway", True)
+
+    @pytest.mark.parametrize(
+        ("status", "method", "redirected", "retryable"),
+        [
+            (500, "GET", False, True),
+            (500, "POST", False, False),
+            (504, "delete", False, False),
+            # Nothing says what the request was, so it may have been a write.
+            (500, "", False, False),
+            (503, "POST", False, True),
+            (429, "POST", False, True),
+            (503, "POST", True, False),
+            (503, "GET", True, True),
+            (404, "GET", False, False),
+        ],
+    )
+    def test_a_write_the_api_may_have_applied_is_not_retryable(self, status, method, redirected, retryable):
+        reply = Response(status, redirected=redirected)
+        assert report_for_response(reply, method=method).retryable is retryable
 
     def test_a_json_string_body(self):
         assert report_for_response(Response(500, {}, b'"exploded"')).message == "exploded"
 
     def test_reports_for_each_known_error(self):
-        reports = [report_for(ApiError(Response(404, {}, b""))), report_for(TransportError("down"))]
+        reports = [report_for(ApiError(Response(404, {}, b""))), report_for(TransportError("down", method="GET"))]
         reports.append(report_for(CliConfigError("no url")))
 
         assert [(r.exit_code, r.retryable, r.error_type) for r in reports if r is not None] == [
