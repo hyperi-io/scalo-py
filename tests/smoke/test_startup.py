@@ -153,6 +153,39 @@ class TestOptionalExtraGuardsCannotHideBreakage:
 
 
 @pytest.mark.smoke
+def test_a_service_starts_with_no_temp_directory():
+    code = textwrap.dedent(
+        """
+        import tempfile
+
+        def none():
+            raise FileNotFoundError("No usable temporary directory found")
+
+        tempfile.gettempdir = none
+
+        from scalo.cli import ServiceApp, VersionInfo
+
+        class App(ServiceApp):
+            name = "no-temp"
+            env_prefix = "NO_TEMP"
+
+            def version_info(self):
+                return VersionInfo(self.name, "0.1.0")
+
+            def run_service(self, config):
+                print("SERVING")
+
+        App().cli(["run", "--metrics-addr", "127.0.0.1:0"])
+        """
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60
+    )
+
+    assert (done.returncode, "SERVING" in done.stdout) == (0, True), done.stderr
+
+
+@pytest.mark.smoke
 class TestImportWithoutMetricsExtra:
     """`import scalo` must survive an ABSENT `[metrics]` extra (regression).
 
