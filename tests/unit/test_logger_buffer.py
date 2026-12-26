@@ -393,7 +393,7 @@ def test_flush_before_os_exit_keeps_the_last_line_of_a_loguru_queued_sink(tmp_pa
     if sink == "github-actions":
         env |= {"CI": "true", "GITHUB_ACTIONS": "true"}
     else:
-        (tmp_path / "settings.yaml").write_text(f"logging:\n  console: false\n  file: {log}\n", encoding="utf-8")
+        (tmp_path / "settings.yaml").write_text(f"logger:\n  console: false\n  file: {log}\n", encoding="utf-8")
     done = subprocess.run(
         [sys.executable, "-c", code], env=env, cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=60
     )
