@@ -52,14 +52,14 @@ A custom APT repository, for a package no distro suite has.
 | Field | Required | Notes |
 | --- | --- | --- |
 | `key_url` | yes | GPG key URL -- fetched via `curl -fsSL` |
-| `key_fingerprint` | no | Expected OpenPGP fingerprint of the key |
+| `key_fingerprint` | no | OpenPGP fingerprint of the primary key |
 | `keyring` | yes | Local path |
 | `url` | yes | Base URL after `deb` |
 | `codename` | no | The repository's suite |
 | `packages` | no | Packages installed from this specific repo |
 | `install_env` | no | Environment for this repo's `apt-get install` |
 
-`key_fingerprint` is uppercase hex with no spaces. The build fails when the downloaded key doesn't match, and an empty value skips the check. The basename of `keyring`, without the extension, names the sources-list file. `codename`, for example `noble`, falls back to the contract's `distro_codename` when empty. `install_env` applies to the `apt-get install` of this repo's packages only, never an image `ENV`, and is left out of the contract JSON when empty.
+`key_fingerprint` is the primary key's fingerprint, uppercase hex with no spaces. The build fails when the downloaded file doesn't hold that key, and trusts no other key in the file. An empty value skips the check and trusts them all. The basename of `keyring`, without the extension, names the sources-list file. `codename`, for example `noble`, falls back to the contract's `distro_codename` when empty. `install_env` applies to the `apt-get install` of this repo's packages only, never an image `ENV`, and is left out of the contract JSON when empty.
 
 A package that refuses to install until a licence is accepted takes `install_env: {"ACCEPT_EULA": "Y"}`, and its repo gets its own install line, `&& ACCEPT_EULA='Y' apt-get install -y --no-install-recommends <packages>`. Keys are sorted and values single-quoted, as scalo-rs writes them.
 
@@ -113,6 +113,6 @@ When non-empty, the block:
 4. Installs each repo with `install_env` in its own command, the variables as its prefix.
 5. Cleans `/var/lib/apt/lists/*`.
 
-A contract with a custom repository also gets the `apt-keys` stage, ahead of the runtime stage. It downloads each key with `curl`, checks it against `key_fingerprint` when one is set, and dearmors it with `gpg`. The key fetch adds neither tool to the runtime image. List one the app calls in `apt_packages`.
+A contract with a custom repository also gets the `apt-keys` stage, ahead of the runtime stage. It downloads each key file with `curl` and writes the `keyring` with `gpg`. With a `key_fingerprint` the keyring holds that key and its subkeys alone, whatever else the file holds. The key fetch adds neither tool to the runtime image. List one the app calls in `apt_packages`.
 
 The development profile also installs `curl netcat-openbsd iputils-ping bash strace tcpdump procps dnsutils net-tools less jq` in the base packages step.

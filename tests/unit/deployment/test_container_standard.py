@@ -14,6 +14,7 @@ pinned builder image, one default base image, the health check and the ignore fi
 
 import http.server
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -42,6 +43,13 @@ from scalo.deployment import (
 )
 
 from .support import VENDOR_FINGERPRINT, deps_with_repo, py_contract
+
+_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "deployment"
+
+# two-keys.asc holds all three, other-key.asc the second alone.
+_PINNED_FINGERPRINT = "8E9182F4256BED5CBEC62D21CEABA32127480BF8"
+_OTHER_FINGERPRINT = "B05685C8DB1AF67EBA5DA2EA58D1135B1E104FBD"
+_SUBKEY_FINGERPRINT = "30706322627DF5AFEA3A4DAA54F29AF3F43509EF"
 
 # Packages that do NOT exist in a given suite. Soname-versioned libraries are
 # the case where Debian's `Provides:` aliasing does not save you, so a wrong
@@ -334,10 +342,12 @@ class TestNoFetchToolsInProduction:
             "RUN apt-get update && apt-get install -y --no-install-recommends \\\n"
             "    ca-certificates curl gnupg \\\n"
             "    && curl -fsSL https://apt.vendor.example/archive.key -o /tmp/repo-key.asc \\\n"
-            "    && gpg --show-keys --with-colons --with-fingerprint /tmp/repo-key.asc \\\n"
-            "       > /tmp/repo-key.info \\\n"
-            f'    && grep -q "^fpr:::::::::{VENDOR_FINGERPRINT}:" /tmp/repo-key.info \\\n'
-            "    && gpg --dearmor -o /usr/share/keyrings/vendor.gpg /tmp/repo-key.asc \\\n"
+            '    && GNUPGHOME="$(mktemp -d)" && export GNUPGHOME \\\n'
+            "    && gpg --batch --import /tmp/repo-key.asc \\\n"
+            f"    && gpg --batch --output /usr/share/keyrings/vendor.gpg --export {VENDOR_FINGERPRINT} \\\n"
+            "    && gpg --show-keys --with-colons /usr/share/keyrings/vendor.gpg > /tmp/repo-key.info \\\n"
+            '    && test "$(awk -F: \'/^(pub|sub):/ { kind = $1 } /^fpr:/ && kind == "pub" { print $10 }\''
+            f' /tmp/repo-key.info)" = "{VENDOR_FINGERPRINT}" \\\n'
             "    && curl -fsSL https://apt.gated.example/key -o /tmp/repo-key.asc \\\n"
             "    && gpg --dearmor -o /usr/share/keyrings/gated.gpg /tmp/repo-key.asc \\\n"
             "    && rm -rf /var/lib/apt/lists/*\n\n"
@@ -392,27 +402,75 @@ class TestAptRepoKeyIsPinned:
     the attacker's repo, and the image installs the attacker's packages.
     """
 
-    @staticmethod
-    def _repo_runtime_stage() -> str:
-        contract = py_contract().model_copy(update={"native_deps": deps_with_repo(DEFAULT_BASE_IMAGE)})
-        return generate_runtime_stage(contract)
+    @pytest.mark.skipif(not (shutil.which("gpg") and shutil.which("curl")), reason="needs gpg and curl")
+    @pytest.mark.parametrize(
+        ("repos", "keyrings"),
+        [
+            pytest.param([("two-keys", _PINNED_FINGERPRINT)], [[_PINNED_FINGERPRINT]], id="pinned"),
+            pytest.param(
+                [("two-keys", _OTHER_FINGERPRINT)],
+                [[_OTHER_FINGERPRINT, _SUBKEY_FINGERPRINT]],
+                id="pinned-with-its-subkey",
+            ),
+            pytest.param([("two-keys", _SUBKEY_FINGERPRINT)], None, id="a-pin-that-names-a-subkey"),
+            # rebound-key.asc holds the pinned key, and another with the pinned one bound as its subkey.
+            pytest.param([("rebound-key", _PINNED_FINGERPRINT)], None, id="the-pinned-key-as-anothers-subkey"),
+            pytest.param(
+                [("two-keys", "")], [[_PINNED_FINGERPRINT, _OTHER_FINGERPRINT, _SUBKEY_FINGERPRINT]], id="no-pin"
+            ),
+            pytest.param([("two-keys", "F" * 40)], None, id="key-not-in-the-file"),
+            pytest.param(
+                [("two-keys", _PINNED_FINGERPRINT), ("other-key", _OTHER_FINGERPRINT)],
+                [[_PINNED_FINGERPRINT], [_OTHER_FINGERPRINT]],
+                id="a-subkey-in-another-repos-file",
+            ),
+        ],
+    )
+    def test_the_keys_each_repo_trusts(
+        self, tmp_path: Path, repos: list[tuple[str, str]], keyrings: list[list[str]] | None
+    ):
+        """Runs the stage's commands, bar the last, which would clear this machine's package lists."""
+        deps = NativeDepsContract(
+            apt_repos=[
+                AptRepoContract(
+                    key_url=(_FIXTURES / f"{file}.asc").as_uri(),
+                    key_fingerprint=fingerprint,
+                    keyring=f"{n}.gpg",
+                    url="https://apt.vendor.example/deb",
+                )
+                for n, (file, fingerprint) in enumerate(repos)
+            ]
+        )
+        stage = generate_runtime_stage(py_contract().model_copy(update={"native_deps": deps})).split("\n\n", 1)[0]
+        script = stage.split("ca-certificates curl gnupg \\\n    && ", 1)[1].replace("/tmp/repo-key", "repo-key")
+        script, cleanup = script.rsplit(" \\\n    && ", 1)
+        assert cleanup == "rm -rf /var/lib/apt/lists/*"
+        assert not re.search(r"\brm\b", script)
+        env = {**os.environ, "LC_ALL": "C", "LANGUAGE": ""}
+        env |= dict.fromkeys(("HOME", "CURL_HOME", "GNUPGHOME", "TMPDIR"), str(tmp_path))
 
-    def test_the_fingerprint_is_asserted_in_the_build(self):
-        stage = self._repo_runtime_stage()
-        assert "gpg --show-keys --with-colons --with-fingerprint" in stage
-        assert f"^fpr:::::::::{VENDOR_FINGERPRINT}:" in stage
+        def run(*command: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                command,
+                cwd=tmp_path,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
 
-    def test_the_check_runs_before_the_key_is_trusted(self):
-        stage = self._repo_runtime_stage()
-        check = stage.index("--with-fingerprint")
-        dearmor = stage.index("gpg --dearmor")
-        assert check < dearmor, "the key was dearmoured into the keyring before it was verified"
+        built = run("sh", "-c", script)
 
-    def test_the_key_is_not_piped_into_gpg(self):
-        """`sh` has no pipefail, so a failed fetch would leave an empty keyring."""
-        stage = self._repo_runtime_stage()
-        assert "| gpg" not in stage
-        assert "-o /tmp/repo-key.asc" in stage
+        if keyrings is None:
+            assert "gpg: Total number processed: 2" in built.stderr
+            assert built.returncode != 0
+            return
+        assert built.returncode == 0, built.stderr
+        for n, trusted in enumerate(keyrings):
+            shown = run("gpg", "--show-keys", "--with-colons", f"{n}.gpg")
+            assert re.findall(r"^fpr:+(\w+):", shown.stdout, re.MULTILINE) == trusted
 
     def test_the_manifest_records_the_pin(self):
         """CI reads the manifest, so the pin has to survive the round trip."""
