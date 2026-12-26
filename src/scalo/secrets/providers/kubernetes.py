@@ -20,9 +20,7 @@ import asyncio
 import base64
 import binascii
 import fnmatch
-import json
 import logging
-import os
 import random
 import re
 import ssl

@@ -8,8 +8,6 @@
 
 """Tests for basic-logging example."""
 
-import sys
-from io import StringIO
 
 import pytest
 from main import (

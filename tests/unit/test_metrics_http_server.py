@@ -1,6 +1,5 @@
 """HttpServerMetricsMiddleware against real FastAPI and Starlette apps and the Prometheus backend."""
 
-import asyncio
 import contextlib
 import time
 

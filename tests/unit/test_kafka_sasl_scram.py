@@ -10,8 +10,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from scalo.kafka import (
     CONSUMER_DEFAULTS,
     PRODUCER_DEFAULTS,

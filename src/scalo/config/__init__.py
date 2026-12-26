@@ -37,7 +37,8 @@ from .merge import (
 from .typed import load_typed
 
 if TYPE_CHECKING:
-    from . import directory_store, reloader
+    from . import directory_store as directory_store
+    from . import reloader as reloader
     from .directory_store import DirectoryConfigStore
     from .reloader import ConfigReloader, ReloaderConfig
 

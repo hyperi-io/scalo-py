@@ -1,7 +1,6 @@
 """File-based secret provider (always available)."""
 
 import fnmatch
-import json
 import logging
 import os
 from datetime import UTC, datetime

@@ -8,7 +8,6 @@
 
 """Tests for config-cascade example."""
 
-import os
 
 import pytest
 from main import (

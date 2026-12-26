@@ -7,7 +7,6 @@
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 """Each OTLP exporter sends to an HTTPS or gRPC listener on loopback, so every handshake is a real one."""
 
-import datetime
 import http.server
 import select
 import socket
@@ -22,9 +21,7 @@ import pytest
 pytest.importorskip("opentelemetry.exporter.otlp.proto.http")
 
 from common.pki import Pki, encrypted_key
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from cryptography.x509.oid import NameOID
+from cryptography.hazmat.primitives.asymmetric import rsa
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 from opentelemetry.sdk.trace import TracerProvider

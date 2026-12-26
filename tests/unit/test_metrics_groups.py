@@ -412,19 +412,23 @@ class TestGroupsReExports:
         assert CircuitBreakerMetrics is not None
         assert BackpressureMetrics is not None
 
-    def test_import_from_metrics_package(self):
-        """Metric group classes are importable from scalo.metrics."""
-        from scalo.metrics import (
-            AppMetrics,
-            BackpressureMetrics,
-            BufferMetrics,
-            CircuitBreakerMetrics,
-            ConsumerMetrics,
-            SinkMetrics,
-        )
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "AppMetrics",
+            "BackpressureMetrics",
+            "BufferMetrics",
+            "CircuitBreakerMetrics",
+            "ConsumerMetrics",
+            "SinkMetrics",
+        ],
+    )
+    def test_import_from_metrics_package(self, name):
+        """The package and its groups module give the same class."""
+        from scalo import metrics
+        from scalo.metrics import groups
 
-        assert AppMetrics is not None
-        assert BackpressureMetrics is not None
+        assert getattr(metrics, name) is getattr(groups, name)
 
 
 class TestMultipleGroupsIntegration:

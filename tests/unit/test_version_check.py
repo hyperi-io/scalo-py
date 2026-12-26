@@ -9,7 +9,6 @@
 """Unit tests for the version_check module."""
 
 import json
-import os
 import threading
 from datetime import UTC
 
@@ -352,16 +351,20 @@ class TestCheckOnStartup:
         assert not thread.is_alive()
 
     @pytest.mark.parametrize(
-        ("reply", "reason"),
+        ("reply", "error", "reason"),
         [
-            ({"status_code": 500}, "500"),
-            ({"content": b"not json"}, ""),
-            ({"json": {"latest_version": "2.0.0", "message": "x" * 65_536}}, "over 65536 bytes"),
-            (None, "Connection refused"),
+            ({"status_code": 500}, "HTTPStatusError", "500"),
+            ({"content": b"not json"}, "JSONDecodeError", ""),
+            (
+                {"json": {"latest_version": "2.0.0", "message": "x" * 65_536}},
+                "ResponseTooLargeError",
+                "over 65536 bytes",
+            ),
+            (None, "ConnectError", "Connection refused"),
         ],
         ids=["status", "not-json", "too-large", "no-connection"],
     )
-    def test_a_failed_check_is_one_warning(self, httpx_mock, caplog, reply, reason):
+    def test_a_failed_check_is_one_warning(self, httpx_mock, caplog, reply, error, reason):
         import httpx2
 
         from scalo.version_check.checker import VersionCheckConfig, check_on_startup
@@ -380,6 +383,7 @@ class TestCheckOnStartup:
         assert not thread.is_alive()
         (record,) = [r for r in caplog.records if r.name.startswith("scalo.version_check")]
         assert record.levelname == "WARNING"
+        assert [type(arg).__name__ for arg in record.args] == [error]
         message = record.getMessage()
         assert message.startswith("version check failed (non-fatal)")
         assert reason in message
@@ -471,7 +475,7 @@ class TestFormatAge:
     """Test the age formatting function."""
 
     def test_format_age_today(self):
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         from scalo.version_check.checker import _format_age
 
@@ -479,7 +483,7 @@ class TestFormatAge:
         assert _format_age(now) == "released today"
 
     def test_format_age_days(self):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from scalo.version_check.checker import _format_age
 
@@ -487,7 +491,7 @@ class TestFormatAge:
         assert _format_age(ten_days_ago) == "released 10 days ago"
 
     def test_format_age_one_day(self):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from scalo.version_check.checker import _format_age
 
@@ -495,7 +499,7 @@ class TestFormatAge:
         assert _format_age(yesterday) == "released 1 day ago"
 
     def test_format_age_months(self):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
         from scalo.version_check.checker import _format_age
 

@@ -8,7 +8,6 @@
 
 """GCP Secret Manager provider."""
 
-import json
 import logging
 from datetime import UTC, datetime
 from typing import override

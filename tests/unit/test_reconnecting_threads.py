@@ -22,7 +22,6 @@ from scalo.resilience import (
     OutageState,
     ReconnectingResilience,
     ResilienceConfig,
-    ServiceUnavailable,
 )
 
 CALLERS = 5

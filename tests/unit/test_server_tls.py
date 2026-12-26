@@ -25,7 +25,6 @@ from typing import Any, Self
 import pytest
 from common.pki import Pki, encrypted_key
 from cryptography import x509
-from cryptography.hazmat.primitives import serialization
 
 from scalo.crypto import TlsException, server_ssl_context, ssl_context
 from scalo.crypto.server_tls import ReloadingServerContext
