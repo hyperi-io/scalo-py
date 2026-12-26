@@ -27,6 +27,7 @@ file must be owned by this user or root, and so must the directory it sits in, w
 by group or others (a sticky directory excepted). Anything else there fails every Kafka TLS client.
 """
 
+import contextlib
 import logging
 import os
 import socket
@@ -293,9 +294,28 @@ def _foreign(path: Path) -> str | None:
 
 def _write_whole(path: Path, text: str) -> None:
     """Write ``text`` to ``path`` in one rename, so OpenSSL never reads half of it."""
-    staged = path.with_name(f"{path.name}.staged")
-    staged.write_text(text, encoding="utf-8", newline="\n")
-    staged.replace(path)
+    # Worker processes can share one OPENSSL_CONF and start together, so each stages under its own name.
+    staged = path.with_name(f".{os.urandom(6).hex()}.staged")
+    try:
+        staged.write_text(text, encoding="utf-8", newline="\n")
+        staged.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            staged.unlink()
+        raise
+
+
+def _write_temporary(text: str) -> Path:
+    """Write ``text`` to a new file in the temp directory, leaving none behind when it fails."""
+    handle, name = tempfile.mkstemp(prefix="scalo-openssl-", suffix=".cnf")
+    written = Path(name)
+    try:
+        with open(handle, "w", encoding="utf-8", newline="\n") as out:
+            out.write(text)
+    except OSError:
+        written.unlink(missing_ok=True)
+        raise
+    return written
 
 
 def _set_first(floor: Floor) -> tuple[bool, Offer | str, str | None]:
@@ -310,7 +330,7 @@ def _set_first(floor: Floor) -> tuple[bool, Offer | str, str | None]:
 
     Raises:
         ProfileUnavailableError: See :func:`build_client`, a TLS 1.2 exception anywhere but under an
-            operator's file, or a file at ``OPENSSL_CONF`` scalo can't use.
+            operator's file, a file at ``OPENSSL_CONF`` scalo can't use, or no temp directory it can write one in.
     """
     # Python's OpenSSL reads OPENSSL_CONF once, at its first context, so it starts before the variable changes.
     ssl.create_default_context()
@@ -341,18 +361,23 @@ def _set_first(floor: Floor) -> tuple[bool, Offer | str, str | None]:
         offer = _probed(floor)
         logger.info("kafka: OpenSSL TLS floor set to %s in %s", floor, named)
         return True, offer, None
-    handle, written = tempfile.mkstemp(prefix="scalo-openssl-", suffix=".cnf")
     try:
-        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as out:
-            out.write(text)
-        os.environ["OPENSSL_CONF"] = written
+        written = _write_temporary(text)
+    except OSError as e:
+        raise ProfileUnavailableError(
+            f"kafka: scalo can't write a TLS floor file ({e}), so librdkafka's OpenSSL would run without profile "
+            f"{floor.profile.value}'s floor: point OPENSSL_CONF at a path scalo can write, or at an OpenSSL config of "
+            "your own"
+        ) from e
+    try:
+        os.environ["OPENSSL_CONF"] = str(written)
         try:
             offer = _probed(floor)
         finally:
             # librdkafka's OpenSSL has read the file, so child processes need neither it nor the variable.
             del os.environ["OPENSSL_CONF"]
     finally:
-        Path(written).unlink(missing_ok=True)
+        written.unlink(missing_ok=True)
     logger.info("kafka: OpenSSL TLS floor set to %s", floor)
     return True, offer, None
 
