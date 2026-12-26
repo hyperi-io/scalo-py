@@ -1,0 +1,36 @@
+# Project:   scalo
+# File:      examples/greeter/pyproject.toml
+# Purpose:   Example service with probes, metrics and a generated image
+# Language:  Python
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[project]
+name = "greeter"
+version = "0.1.0"
+description = "A small HTTP service with config, logs, metrics, health probes and a generated Dockerfile"
+requires-python = ">=3.15"
+dependencies = [
+    "scalo[api,metrics]>=2.32.57",
+    "uvicorn>=0.56.0",
+]
+
+[project.scripts]
+greeter = "greeter:main"
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.0",
+    "pytest>=9.1.1",
+]
+
+[tool.pytest]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<1"]
+build-backend = "uv_build"
+
+[tool.uv]
+package = true

@@ -2099,6 +2099,7 @@ dev = [
     { name = "hypothesis" },
     { name = "mcp" },
     { name = "pytest-xdist" },
+    { name = "uvicorn" },
     { name = "uvloop", marker = "sys_platform != 'win32'" },
 ]
 
@@ -2183,6 +2184,7 @@ dev = [
     { name = "hypothesis", specifier = ">=6.170.28" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "uvicorn", specifier = ">=0.56.0" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.24.0" },
 ]
 
