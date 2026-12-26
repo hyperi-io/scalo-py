@@ -8,6 +8,8 @@
 
 """Unit tests for scalo.http module."""
 
+import json
+
 import httpx2
 import pytest
 import stamina
@@ -77,113 +79,41 @@ class TestHttpClient:
             assert client is not None
             assert client._client is not None
 
-    def test_get_request(self, httpx_mock):
-        """Test GET request."""
-        from scalo.http import HttpClient
 
-        httpx_mock.add_response(
-            method="GET",
-            url="https://api.example.com/users",
-            json={"users": []},
-        )
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    ("method", "sent", "status", "answer"),
+    [
+        ("get", None, 200, {"users": []}),
+        ("post", {"name": "Test User"}, 201, {"id": 1}),
+        ("put", {"name": "Updated"}, 200, {"id": 1}),
+        ("patch", {"name": "Patched"}, 200, {"id": 1}),
+        ("delete", None, 204, None),
+        ("head", None, 200, None),
+        ("options", None, 200, None),
+    ],
+)
+async def test_each_method_sends_what_it_is_given_and_returns_the_answer(
+    httpx_mock, asynchronous, method, sent, status, answer
+):
+    from scalo.http import AsyncHttpClient, HttpClient
 
+    content = b"" if answer is None else json.dumps(answer).encode()
+    httpx_mock.add_response(status_code=status, content=content)
+    arguments = {"headers": {"X-Trace": "t-1"}, "params": {"page": "2"}, **({"json": sent} if sent else {})}
+    url = "https://api.example.com/users"
+    if asynchronous:
+        async with AsyncHttpClient() as client:
+            response = await getattr(client, method)(url, **arguments)
+    else:
         with HttpClient() as client:
-            response = client.get("https://api.example.com/users")
-            assert response.status_code == 200
-            assert response.json() == {"users": []}
+            response = getattr(client, method)(url, **arguments)
 
-    def test_post_request(self, httpx_mock):
-        """Test POST request."""
-        from scalo.http import HttpClient
-
-        httpx_mock.add_response(
-            method="POST",
-            url="https://api.example.com/users",
-            json={"id": 1},
-            status_code=201,
-        )
-
-        with HttpClient() as client:
-            response = client.post(
-                "https://api.example.com/users",
-                json={"name": "Test User"},
-            )
-            assert response.status_code == 201
-            assert response.json() == {"id": 1}
-
-    def test_put_request(self, httpx_mock):
-        """Test PUT request."""
-        from scalo.http import HttpClient
-
-        httpx_mock.add_response(
-            method="PUT",
-            url="https://api.example.com/users/1",
-            json={"id": 1, "name": "Updated"},
-        )
-
-        with HttpClient() as client:
-            response = client.put(
-                "https://api.example.com/users/1",
-                json={"name": "Updated"},
-            )
-            assert response.status_code == 200
-
-    def test_patch_request(self, httpx_mock):
-        """Test PATCH request."""
-        from scalo.http import HttpClient
-
-        httpx_mock.add_response(
-            method="PATCH",
-            url="https://api.example.com/users/1",
-            json={"id": 1, "name": "Patched"},
-        )
-
-        with HttpClient() as client:
-            response = client.patch(
-                "https://api.example.com/users/1",
-                json={"name": "Patched"},
-            )
-            assert response.status_code == 200
-
-    def test_delete_request(self, httpx_mock):
-        """Test DELETE request."""
-        from scalo.http import HttpClient
-
-        httpx_mock.add_response(
-            method="DELETE",
-            url="https://api.example.com/users/1",
-            status_code=204,
-        )
-
-        with HttpClient() as client:
-            response = client.delete("https://api.example.com/users/1")
-            assert response.status_code == 204
-
-    def test_head_request(self, httpx_mock):
-        """Test HEAD request."""
-        from scalo.http import HttpClient
-
-        httpx_mock.add_response(
-            method="HEAD",
-            url="https://api.example.com/users",
-        )
-
-        with HttpClient() as client:
-            response = client.head("https://api.example.com/users")
-            assert response.status_code == 200
-
-    def test_options_request(self, httpx_mock):
-        """Test OPTIONS request."""
-        from scalo.http import HttpClient
-
-        httpx_mock.add_response(
-            method="OPTIONS",
-            url="https://api.example.com/users",
-        )
-
-        with HttpClient() as client:
-            response = client.options("https://api.example.com/users")
-            assert response.status_code == 200
+    assert (response.status_code, response.content) == (status, content)
+    (request,) = httpx_mock.get_requests()
+    assert (request.method, str(request.url)) == (method.upper(), f"{url}?page=2")
+    assert request.headers["X-Trace"] == "t-1"
+    assert (json.loads(request.content) if request.content else None) == sent
 
 
 class TestAsyncHttpClient:
@@ -232,75 +162,6 @@ class TestAsyncHttpClient:
         async with AsyncHttpClient() as client:
             assert client is not None
             assert client._client is not None
-
-    @pytest.mark.asyncio
-    async def test_async_get_request(self, httpx_mock):
-        """Test async GET request."""
-        from scalo.http import AsyncHttpClient
-
-        httpx_mock.add_response(
-            method="GET",
-            url="https://api.example.com/users",
-            json={"users": []},
-        )
-
-        async with AsyncHttpClient() as client:
-            response = await client.get("https://api.example.com/users")
-            assert response.status_code == 200
-            assert response.json() == {"users": []}
-
-    @pytest.mark.asyncio
-    async def test_async_post_request(self, httpx_mock):
-        """Test async POST request."""
-        from scalo.http import AsyncHttpClient
-
-        httpx_mock.add_response(
-            method="POST",
-            url="https://api.example.com/users",
-            json={"id": 1},
-            status_code=201,
-        )
-
-        async with AsyncHttpClient() as client:
-            response = await client.post(
-                "https://api.example.com/users",
-                json={"name": "Test User"},
-            )
-            assert response.status_code == 201
-            assert response.json() == {"id": 1}
-
-    @pytest.mark.asyncio
-    async def test_async_put_request(self, httpx_mock):
-        """Test async PUT request."""
-        from scalo.http import AsyncHttpClient
-
-        httpx_mock.add_response(
-            method="PUT",
-            url="https://api.example.com/users/1",
-            json={"id": 1, "name": "Updated"},
-        )
-
-        async with AsyncHttpClient() as client:
-            response = await client.put(
-                "https://api.example.com/users/1",
-                json={"name": "Updated"},
-            )
-            assert response.status_code == 200
-
-    @pytest.mark.asyncio
-    async def test_async_delete_request(self, httpx_mock):
-        """Test async DELETE request."""
-        from scalo.http import AsyncHttpClient
-
-        httpx_mock.add_response(
-            method="DELETE",
-            url="https://api.example.com/users/1",
-            status_code=204,
-        )
-
-        async with AsyncHttpClient() as client:
-            response = await client.delete("https://api.example.com/users/1")
-            assert response.status_code == 204
 
 
 class TestFromCascade:

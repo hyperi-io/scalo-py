@@ -8,9 +8,7 @@
 
 """Tests for circuit breaker -- Closed/Open/HalfOpen state machine."""
 
-import asyncio
 import threading
-import time
 
 import pytest
 
@@ -96,31 +94,52 @@ class TestClosedToOpenTransition:
         assert cb.state == CircuitState.CLOSED
 
 
+class _Clock:
+    """A clock the test moves by hand, patched over time.monotonic in the breaker module."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock for the breaker module that only the test moves."""
+    from scalo.resilience import circuit_breaker as module
+
+    clock = _Clock()
+    monkeypatch.setattr(module.time, "monotonic", clock)
+    return clock
+
+
 class TestOpenToHalfOpenTransition:
     """Test OPEN -> HALF_OPEN auto-transition after timeout."""
 
-    def test_auto_transitions_after_timeout(self):
+    def test_auto_transitions_after_timeout(self, clock):
         """State auto-transitions from OPEN to HALF_OPEN after reset_timeout."""
-        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=0.01)
+        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=10)
         cb = CircuitBreaker("test", cfg)
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
-        time.sleep(0.02)
+        clock.now += 10
         assert cb.state == CircuitState.HALF_OPEN
 
-    def test_stays_open_before_timeout(self):
+    def test_stays_open_before_timeout(self, clock):
         """Stays OPEN before reset_timeout elapses."""
         cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=60.0)
         cb = CircuitBreaker("test", cfg)
         cb.record_failure()
+        clock.now += 59
         assert cb.state == CircuitState.OPEN
 
-    def test_call_permitted_in_half_open(self):
+    def test_call_permitted_in_half_open(self, clock):
         """Calls are permitted in HALF_OPEN state (up to max_calls)."""
-        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=0.01)
+        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=10)
         cb = CircuitBreaker("test", cfg)
         cb.record_failure()
-        time.sleep(0.02)
+        clock.now += 10
         assert cb.state == CircuitState.HALF_OPEN
         assert cb.is_call_permitted() is True
 
@@ -128,34 +147,34 @@ class TestOpenToHalfOpenTransition:
 class TestHalfOpenTransitions:
     """Test HALF_OPEN -> CLOSED and HALF_OPEN -> OPEN transitions."""
 
-    def test_half_open_to_closed_on_success(self):
+    def test_half_open_to_closed_on_success(self, clock):
         """Transitions from HALF_OPEN to CLOSED on success."""
-        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=0.01)
+        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=10)
         cb = CircuitBreaker("test", cfg)
         cb.record_failure()
-        time.sleep(0.02)
+        clock.now += 10
         assert cb.state == CircuitState.HALF_OPEN
         cb.record_success()
         assert cb.state == CircuitState.CLOSED
 
-    def test_half_open_to_open_on_failure(self):
+    def test_half_open_to_open_on_failure(self, clock):
         """Transitions from HALF_OPEN to OPEN immediately on failure."""
-        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=0.01)
+        cfg = CircuitBreakerConfig(failure_threshold=1, reset_timeout=10)
         cb = CircuitBreaker("test", cfg)
         cb.record_failure()
-        time.sleep(0.02)
+        clock.now += 10
         assert cb.state == CircuitState.HALF_OPEN
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
 
-    def test_failure_count_reset_after_half_open_success(self):
+    def test_failure_count_reset_after_half_open_success(self, clock):
         """Failure count is reset when transitioning HALF_OPEN -> CLOSED."""
-        cfg = CircuitBreakerConfig(failure_threshold=2, reset_timeout=0.01)
+        cfg = CircuitBreakerConfig(failure_threshold=2, reset_timeout=10)
         cb = CircuitBreaker("test", cfg)
         cb.record_failure()
         cb.record_failure()
         assert cb.state == CircuitState.OPEN
-        time.sleep(0.02)
+        clock.now += 10
         cb.record_success()
         assert cb.state == CircuitState.CLOSED
         # One failure should NOT open (threshold is 2)
@@ -316,16 +335,6 @@ class TestThreadSafety:
 
         # No exceptions should have occurred
         assert errors == []
-
-
-class _Clock:
-    """A clock the test moves by hand, patched over time.monotonic in the breaker module."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 @pytest.mark.parametrize(

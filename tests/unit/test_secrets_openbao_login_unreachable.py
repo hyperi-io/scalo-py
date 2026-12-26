@@ -8,7 +8,6 @@
 
 """An unreachable OpenBao fails login as ProviderError, never AuthenticationError."""
 
-import socket
 from pathlib import Path
 
 import pytest
@@ -22,18 +21,11 @@ pytestmark = pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installe
 httpx2 = pytest.importorskip("httpx2")
 
 
-def _closed_port() -> int:
-    """Return a local port with nothing listening on it."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-def _config(tmp_path: Path, auth_method: str) -> OpenBaoConfig:
+def _config(tmp_path: Path, auth_method: str, port: int) -> OpenBaoConfig:
     token_path = tmp_path / "sa-token"
     token_path.write_text("service-account-jwt", encoding="utf-8")
     return OpenBaoConfig(
-        address=f"http://127.0.0.1:{_closed_port()}",
+        address=f"http://127.0.0.1:{port}",
         auth_method=auth_method,
         role_id="role",
         secret_id="secret",
@@ -45,8 +37,10 @@ def _config(tmp_path: Path, auth_method: str) -> OpenBaoConfig:
 
 @pytest.mark.parametrize("auth_method", ["approle", "kubernetes"])
 @pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
-async def test_unreachable_store_is_a_provider_error_chained_to_the_transport_error(tmp_path, auth_method, use_async):
-    provider = OpenBaoProvider(_config(tmp_path, auth_method))
+async def test_unreachable_store_is_a_provider_error_chained_to_the_transport_error(
+    tmp_path, closed_port, auth_method, use_async
+):
+    provider = OpenBaoProvider(_config(tmp_path, auth_method, closed_port))
 
     with pytest.raises(ProviderError) as caught:
         if use_async:

@@ -14,9 +14,8 @@ the same requests to the server and to the fake the unit tests use, so the fake 
 read runs in core, and the rest run in full.
 """
 
-import os
 import ssl
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -71,9 +70,9 @@ def token_file(namespace: Namespace, tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def make_provider(
+async def make_provider(
     cluster: KubeCluster, namespace: Namespace, token_file: Path
-) -> Iterator[Callable[..., KubernetesProvider]]:
+) -> AsyncIterator[Callable[..., KubernetesProvider]]:
     made: list[KubernetesProvider] = []
 
     def make(**overrides: Any) -> KubernetesProvider:
@@ -93,8 +92,7 @@ def make_provider(
 
     yield make
     for provider in made:
-        if provider._sync_client is not None:
-            provider._sync_client.close()
+        await provider.close()
 
 
 def _watch_puts(provider: KubernetesProvider, before_put: Callable[[], None]) -> list[int]:

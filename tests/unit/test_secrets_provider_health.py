@@ -17,7 +17,6 @@ refuses, both before any network call.
 """
 
 import logging
-import socket
 
 import pytest
 from common.fake_secret_backends import running_fake_aws, running_fake_vault
@@ -50,13 +49,6 @@ def _logged(caplog: pytest.LogCaptureFixture, provider: str, level: int) -> list
     return [r.getMessage() for r in caplog.records if r.name == name and r.levelno == level]
 
 
-def _closed_port() -> int:
-    """Return a local port with nothing listening on it."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 @pytest.mark.skipif(not HTTPX_AVAILABLE, reason="httpx2 not installed")
 class TestOpenBao:
     @staticmethod
@@ -64,8 +56,8 @@ class TestOpenBao:
         return OpenBaoProvider(OpenBaoConfig(address=address, token=opaque_secret("vault-token"), timeout_secs=2))
 
     @_BOTH
-    async def test_a_store_nothing_listens_on_logs_one_warning(self, caplog, use_async):
-        provider = self._provider(f"http://127.0.0.1:{_closed_port()}")
+    async def test_a_store_nothing_listens_on_logs_one_warning(self, caplog, closed_port, use_async):
+        provider = self._provider(f"http://127.0.0.1:{closed_port}")
 
         results = [await _check(provider, use_async) for _ in range(3)]
         await provider.close()

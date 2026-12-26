@@ -15,6 +15,8 @@ no mocks, no real Vault required.
 import asyncio
 import base64
 import ssl
+from collections.abc import AsyncIterator
+from typing import Any
 
 import httpx2
 import pytest
@@ -28,6 +30,7 @@ from scalo.secrets.exceptions import (
     SecretPermissionError,
     SecretVersionNotFoundError,
 )
+from scalo.secrets.providers.base import NoAnswerError
 from scalo.secrets.providers.openbao import HTTPX_AVAILABLE, OpenBaoProvider
 from scalo.secrets.types import OpenBaoConfig, SecretFilter
 
@@ -43,8 +46,10 @@ APPROLE_LOGIN_URL = f"{VAULT_ADDR}/v1/auth/approle/login"
 
 
 @pytest.fixture
-def provider() -> OpenBaoProvider:
-    return OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN))
+async def provider() -> AsyncIterator[OpenBaoProvider]:
+    provider = OpenBaoProvider(OpenBaoConfig(address=VAULT_ADDR, auth_method="token", token=VAULT_TOKEN))
+    yield provider
+    await provider.close()
 
 
 def _token_valid(httpx_mock) -> None:
@@ -132,6 +137,57 @@ def _post_response(version: int, created_time: str = "2025-02-15T00:00:00.000000
             "version": version,
         }
     }
+
+
+# -------------------------------------------------------------------------
+# no answer from the store
+# -------------------------------------------------------------------------
+
+
+async def _call(provider: OpenBaoProvider, method: str, args: tuple[Any, ...], use_async: bool) -> Any:
+    result = getattr(provider, f"{method}_{'async' if use_async else 'sync'}")(*args)
+    return await result if use_async else result
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("fault", [httpx2.ConnectError, httpx2.ReadTimeout])
+@pytest.mark.parametrize(
+    ("method", "args", "verb", "url", "metadata_answered"),
+    [
+        ("get", ("secret/myapp",), "GET", KV_DATA_URL, False),
+        ("list", (SecretFilter(prefix="secret/myapp"),), "LIST", KV_LIST_URL, False),
+        ("get_metadata", ("secret/myapp",), "GET", KV_META_URL, False),
+        ("create", ("secret/myapp", b"v"), "POST", KV_DATA_URL, False),
+        ("update", ("secret/myapp", b"v"), "GET", KV_META_URL, False),
+        ("update", ("secret/myapp", b"v"), "POST", KV_DATA_URL, True),
+        ("delete", ("secret/myapp",), "GET", KV_META_URL, False),
+        ("delete", ("secret/myapp",), "DELETE", KV_META_URL, True),
+        ("get_version", ("secret/myapp", "1"), "GET", f"{KV_DATA_URL}?version=1", False),
+        ("list_versions", ("secret/myapp",), "GET", KV_META_URL, False),
+    ],
+    ids=lambda value: value if isinstance(value, str) and "/" not in value else "",
+)
+async def test_no_answer_is_a_provider_error(
+    httpx_mock, provider, fault, method, args, verb, url, metadata_answered, use_async
+):
+    """An update and a delete read the secret's metadata first, so either request can go unanswered."""
+    if metadata_answered:
+        httpx_mock.add_response(method="GET", url=KV_META_URL, json=_meta_response())
+    httpx_mock.add_exception(fault("no answer"), method=verb, url=url)
+    with pytest.raises(ProviderError, match="no answer") as caught:
+        await _call(provider, method, args, use_async)
+    # A batch read stops asking after a run of these, so a read says when it timed out.
+    timed_out = method == "get" and fault is httpx2.ReadTimeout
+    assert type(caught.value) is (NoAnswerError if timed_out else ProviderError)
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+async def test_no_answer_to_the_tags_of_a_new_secret_names_them(httpx_mock, provider, use_async):
+    httpx_mock.add_response(method="POST", url=KV_DATA_URL, json=_post_response(1))
+    httpx_mock.add_exception(httpx2.ConnectError("no answer"), method="POST", url=KV_META_URL)
+    with pytest.raises(ProviderError, match=r"create secret/myapp \(tags\) failed") as caught:
+        await _call(provider, "create", ("secret/myapp", b"v", {"env": "test"}), use_async)
+    assert type(caught.value) is ProviderError
 
 
 # -------------------------------------------------------------------------
