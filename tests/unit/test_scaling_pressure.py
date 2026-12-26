@@ -421,7 +421,7 @@ class TestRegisterGauge:
 
     def test_register_gauge_with_metrics_manager(self):
         """register_gauge creates a scaling_pressure gauge on MetricsManager."""
-        from scalo.metrics import MetricsManager, create_metrics
+        from scalo.metrics import create_metrics
 
         mgr = create_metrics(f"test_scaling_{int(time.monotonic_ns())}", backend="prometheus", enable_auto_update=False)
         sp = ScalingPressure()

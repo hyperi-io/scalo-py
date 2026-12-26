@@ -12,7 +12,6 @@ eviction of oldest entries."""
 
 from __future__ import annotations
 
-import pytest
 from loguru import logger
 
 from scalo.metrics.cardinality import CardinalityTracker

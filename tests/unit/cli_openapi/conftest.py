@@ -14,7 +14,6 @@ CLI sees only the spec, as it does in production.
 """
 
 import json
-import logging
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field

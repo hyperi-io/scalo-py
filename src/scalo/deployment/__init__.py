@@ -31,6 +31,8 @@ or in ``pyproject.toml``::
 
 from typing import TYPE_CHECKING, NoReturn
 
+from ._schema_version import DEFAULT_SCHEMA_VERSION, MAX_SUPPORTED_SCHEMA_VERSION
+
 # Contract Identity v1 has no pydantic dependency -- always available
 # whenever the deployment package can be imported. Keep this import
 # outside the pydantic-gated block so consumers can stamp identities
@@ -42,9 +44,17 @@ from .contract_identity import (
     ContractIdentity,
     IdentityError,
 )
+from .errors import (
+    ContractMismatch,
+    CreateDirError,
+    DeploymentError,
+    NotFoundError,
+    ReadFileError,
+    WriteFileError,
+)
 
 try:
-    import pydantic
+    import pydantic  # noqa: F401
 
     DEPLOYMENT_AVAILABLE = True
 except ImportError:
@@ -64,61 +74,20 @@ if not DEPLOYMENT_AVAILABLE and not TYPE_CHECKING:
             "pip install 'scalo[deployment]'",
         )
 
-    DeploymentContract = _missing  # type: ignore[assignment]
-    AddonBinary = _missing  # type: ignore[assignment]
+    def __getattr__(name: str) -> object:
+        if name in __all__:
+            return _missing
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    def __dir__() -> list[str]:
+        return sorted({*globals(), *__all__})
+
     ADDON_ARCHES: tuple[str, ...] = ("amd64", "arm64")
-    Capability = _missing  # type: ignore[assignment]
-    FieldSpec = _missing  # type: ignore[assignment]
-    FieldType = _missing  # type: ignore[assignment]
-    config_schema_json = _missing  # type: ignore[assignment]
-    emit_config_artifacts = _missing  # type: ignore[assignment]
-    check_config_artifact_drift = _missing  # type: ignore[assignment]
-    assert_no_config_artifact_drift = _missing  # type: ignore[assignment]
-    HealthContract = _missing  # type: ignore[assignment]
-    ImageProfile = _missing  # type: ignore[assignment]
-    OciLabels = _missing  # type: ignore[assignment]
-    EnabledCondition = _missing  # type: ignore[assignment]
-    EqualsCondition = _missing  # type: ignore[assignment]
-    OneOfCondition = _missing  # type: ignore[assignment]
-    PortCondition = _missing  # type: ignore[assignment]
-    PortContract = _missing  # type: ignore[assignment]
-    ResourceList = _missing  # type: ignore[assignment]
-    ResourcesContract = _missing  # type: ignore[assignment]
-    BenchLoad = _missing  # type: ignore[assignment]
-    MemoryProfile = _missing  # type: ignore[assignment]
-    MemoryReading = _missing  # type: ignore[assignment]
-    SecretEnvContract = _missing  # type: ignore[assignment]
-    SecretGroupContract = _missing  # type: ignore[assignment]
-    SecurityContract = _missing  # type: ignore[assignment]
-    ServiceAccount = _missing  # type: ignore[assignment]
-    WritablePath = _missing  # type: ignore[assignment]
-    KafkaLagTrigger = _missing  # type: ignore[assignment]
-    KedaConfig = _missing  # type: ignore[assignment]
-    KedaContract = _missing  # type: ignore[assignment]
-    AptRepoContract = _missing  # type: ignore[assignment]
-    BaseDistro = _missing  # type: ignore[assignment]
-    NativeDepsContract = _missing  # type: ignore[assignment]
-    AppProjectContract = _missing  # type: ignore[assignment]
-    AppProjectDestination = _missing  # type: ignore[assignment]
-    generate_argocd_app_project = _missing  # type: ignore[assignment]
     WAVE_OPERATORS: int = -20
     WAVE_CRDS: int = -10
     WAVE_TOPICS: int = -5
     WAVE_APPS: int = 0
     WAVE_POST: int = 10
-    ContractMismatch = _missing  # type: ignore[assignment]
-    DeploymentError = _missing  # type: ignore[assignment]
-    generate_builder_stage = _missing  # type: ignore[assignment]
-    generate_dockerfile = _missing  # type: ignore[assignment]
-    generate_runtime_stage = _missing  # type: ignore[assignment]
-    generate_container_manifest = _missing  # type: ignore[assignment]
-    generate_compose_fragment = _missing  # type: ignore[assignment]
-    validate_base_image = _missing  # type: ignore[assignment]
-    validate_dockerfile = _missing  # type: ignore[assignment]
-    generate_dockerignore = _missing  # type: ignore[assignment]
-    image_registry_from_cascade = _missing  # type: ignore[assignment]
-    base_image_from_cascade = _missing  # type: ignore[assignment]
-    libgit2_runtime_package = _missing  # type: ignore[assignment]
     # The dial keyword and image defaults are plain strings with no pydantic
     # dependency, so they come from the one source even on the degraded-import
     # path -- never re-spelled here, where they would silently drift.
@@ -141,8 +110,6 @@ else:
     )
     from .capability import Capability, FieldSpec, FieldType
     from .contract import (
-        DEFAULT_SCHEMA_VERSION,
-        MAX_SUPPORTED_SCHEMA_VERSION,
         DeploymentContract,
         EnabledCondition,
         EqualsCondition,
@@ -168,14 +135,6 @@ else:
         check_config_artifact_drift,
         config_schema_json,
         emit_config_artifacts,
-    )
-    from .errors import (
-        ContractMismatch,
-        CreateDirError,
-        DeploymentError,
-        NotFoundError,
-        ReadFileError,
-        WriteFileError,
     )
     from .generate import (
         generate_builder_stage,
@@ -218,11 +177,13 @@ __all__ = [
     "DEFAULT_DISTRO_CODENAME",
     "DEFAULT_LABEL_NAMESPACE",
     "DEFAULT_PYTHON_VERSION",
+    "DEFAULT_SCHEMA_VERSION",
     "DEFAULT_UV_IMAGE",
     "DEPLOYMENT_AVAILABLE",
     "DIAL_KEYWORD",
     "DIAL_TIERS",
     "KEY_SEGMENT",
+    "MAX_SUPPORTED_SCHEMA_VERSION",
     "VERSION",
     "WAVE_APPS",
     "WAVE_CRDS",
@@ -238,6 +199,7 @@ __all__ = [
     "Capability",
     "ContractIdentity",
     "ContractMismatch",
+    "CreateDirError",
     "DeploymentContract",
     "DeploymentError",
     "EnabledCondition",
@@ -253,10 +215,12 @@ __all__ = [
     "MemoryProfile",
     "MemoryReading",
     "NativeDepsContract",
+    "NotFoundError",
     "OciLabels",
     "OneOfCondition",
     "PortCondition",
     "PortContract",
+    "ReadFileError",
     "ResourceList",
     "ResourcesContract",
     "SecretEnvContract",
@@ -264,8 +228,10 @@ __all__ = [
     "SecurityContract",
     "ServiceAccount",
     "WritablePath",
+    "WriteFileError",
     "assert_no_config_artifact_drift",
     "base_image_from_cascade",
+    "check_catalogue_against_schema",
     "check_config_artifact_drift",
     "config_schema_json",
     "emit_config_artifacts",

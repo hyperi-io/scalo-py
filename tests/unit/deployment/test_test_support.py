@@ -17,7 +17,6 @@ log path resolution (Linux/macOS/WSL vs native Windows), and the
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import sys
 from collections.abc import Callable, Iterator

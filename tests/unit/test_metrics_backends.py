@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from scalo.logger import logger
-from scalo.metrics import MetricsManager, create_metrics
+from scalo.metrics import create_metrics
 from scalo.metrics.base import NoOpMetric
 from scalo.metrics.opentelemetry_backend import OpenTelemetryBackend
 from scalo.metrics.prometheus import PrometheusMetrics
@@ -168,7 +168,7 @@ class TestPrometheusBackend:
 
 
 try:
-    import opentelemetry
+    import opentelemetry  # noqa: F401
 
     OTEL_INSTALLED = True
 except ImportError:

@@ -27,7 +27,7 @@ from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_l
 from loguru import logger
 
 from scalo.config import config as config_module
-from scalo.logger.filters import SensitiveDataFilter, credential_scrubber
+from scalo.logger.filters import SensitiveDataFilter
 from scalo.logger.logger import (
     _add_emoji_to_record,
     _get_log_format,

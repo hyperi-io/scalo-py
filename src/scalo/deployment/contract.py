@@ -34,6 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from scalo.deployment.addon import AddonBinary
 from scalo.deployment.memory_profile import MemoryProfile
 
+from ._schema_version import DEFAULT_SCHEMA_VERSION, MAX_SUPPORTED_SCHEMA_VERSION
 from .capability import Capability
 from .contract_identity import DEFAULT_LABEL_NAMESPACE
 from .emit import DIAL_KEYWORD, DIAL_TIERS
@@ -75,9 +76,6 @@ class ServiceAccount(StrEnum):
 
 # ---- Defaults (module-level so they appear in JSON Schema docs) -------------
 
-# Must equal scalo-rs's CONTRACT_SCHEMA_VERSION, the version data/contract.schema.json pins.
-DEFAULT_SCHEMA_VERSION = 4
-MAX_SUPPORTED_SCHEMA_VERSION = 4
 
 _U32_MAX = 2**32 - 1
 """The largest value scalo-rs reads into a ``u32`` field."""

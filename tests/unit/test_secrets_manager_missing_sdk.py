@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 import scalo
-from scalo.secrets import ProviderError, SecretsManager
+from scalo.secrets import SecretsManager
 
 # The subprocess must import the same scalo tree as this test process, not whichever copy is installed.
 _SRC = Path(scalo.__file__).resolve().parents[1]

@@ -6,24 +6,13 @@ returns real Prometheus-format metrics via get_metrics(), and respects
 configuration and environment variable overrides.
 """
 
-import os
-
 import pytest
 
 from scalo.metrics import MetricsManager, create_metrics
 from scalo.metrics.opentelemetry_backend import DEFAULT_HISTOGRAM_BUCKETS
 
-# Check if OTel is available in this environment
-try:
-    from opentelemetry.exporter.prometheus import PrometheusMetricReader
-    from opentelemetry.sdk.metrics import MeterProvider
-    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-
-    OTEL_INSTALLED = True
-except ImportError:
-    OTEL_INSTALLED = False
-
-pytestmark = pytest.mark.skipif(not OTEL_INSTALLED, reason="OpenTelemetry packages not installed")
+pytest.importorskip("opentelemetry.sdk.metrics")
+pytest.importorskip("opentelemetry.exporter.prometheus")
 
 
 @pytest.fixture
@@ -254,7 +243,6 @@ class TestConfigOverrides:
         assert backend._convert_metric_name("http_requests_total") == "http_requests_total"
 
 
-@pytest.mark.skipif(not OTEL_INSTALLED, reason="opentelemetry not installed")
 class TestNameMappingAndBuckets:
     """Mapped names are found with or without the namespace, and buckets suit the unit."""
 

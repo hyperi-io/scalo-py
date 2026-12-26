@@ -8,7 +8,6 @@
 
 """Azure Key Vault secrets provider."""
 
-import json
 import logging
 from datetime import UTC, datetime
 from typing import override

@@ -17,7 +17,6 @@ import sys
 import time
 import traceback
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 from confluent_kafka import TopicPartition

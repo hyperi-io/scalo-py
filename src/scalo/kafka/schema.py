@@ -12,7 +12,6 @@ Uses GenSON to infer JSON schemas from message samples,
 with additional field statistics tracking.
 """
 
-import json
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any

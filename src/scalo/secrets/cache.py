@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from .._env_compat import control_var

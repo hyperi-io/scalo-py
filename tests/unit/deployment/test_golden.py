@@ -15,8 +15,6 @@ fixtures (and review the diff) when the generator output legitimately changes.
 
 from pathlib import Path
 
-import pytest
-
 from scalo.deployment import (
     DEFAULT_BASE_IMAGE,
     DEFAULT_UV_IMAGE,
