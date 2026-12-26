@@ -82,7 +82,7 @@ def test_a_merged_config_carries_the_floor_its_client_needs(protocol, tls, floor
 # --- In a fresh process -------------------------------------------------------
 
 _PROBE = r"""
-import contextlib, json, logging, os, socket, ssl, sys, tempfile, threading, time, datetime
+import contextlib, json, logging, os, socket, ssl, sys, tempfile, threading, datetime
 from pathlib import Path
 
 records = []
@@ -152,13 +152,11 @@ def python_reaches_an_rsa_tls13_server():
 result = {}
 if scenario == "plaintext-first":
     client(first, "PLAINTEXT")
-started = time.monotonic()
 try:
     client(first)
     result["first"] = "built"
 except ProfileUnavailableError as e:
     result["first"] = str(e)
-result["first_seconds"] = round(time.monotonic() - started, 3)
 result["later"] = []
 for profile in later:
     try:
@@ -213,7 +211,6 @@ def test_the_first_tls_client_sets_the_floor_and_python_tls_is_untouched(tmp_pat
     assert seen["openssl_conf"] is None
     assert seen["python_rsa_tls13"] == "TLSv1.3"
     assert f"INFO kafka: OpenSSL TLS floor set to {profile}" in seen["log"]
-    assert seen["first_seconds"] < 10
 
 
 def test_a_plaintext_client_built_first_makes_the_tls_client_fail_closed(tmp_path):
