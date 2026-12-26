@@ -128,7 +128,8 @@ def python_reaches_an_rsa_tls13_server():
             .not_valid_after(now + datetime.timedelta(days=1))
             .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
             .sign(key, hashes.SHA256()))
-    work = Path(tempfile.mkdtemp())
+    folder = tempfile.TemporaryDirectory()
+    work = Path(folder.name)
     (work / "c").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     (work / "k").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                                serialization.NoEncryption()))
@@ -199,6 +200,10 @@ def _run(tmp_path: Path, *args: str, openssl_conf: str | None = None) -> dict:
     env = {key: value for key, value in os.environ.items() if key != "OPENSSL_CONF"}
     env["PYTHONPATH"] = str(_SRC)
     env["APP_ENV"] = "test"
+    # Its own, so a floor file another process holds is never seen as left behind.
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    env["TMPDIR"] = str(temp)
     if openssl_conf is not None:
         env["OPENSSL_CONF"] = openssl_conf
     result = subprocess.run(
@@ -228,9 +233,8 @@ def _operator_file(tmp_path: Path, mode: int = 0o600, text: str = OPERATOR_TEXT)
 
 
 @pytest.mark.parametrize("profile", ["cnsa2", "cnsa2-strict"])
-def test_the_first_tls_client_sets_the_floor_and_python_tls_is_untouched(tmp_path, monkeypatch, profile):
+def test_the_first_tls_client_sets_the_floor_and_python_tls_is_untouched(tmp_path, profile):
     """The self-test passes, the variable is gone again, and Python's own TLS still reaches an RSA server."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
     seen = _run(tmp_path, "floored", profile)
     assert seen["left"] == []
     assert seen["first"] == "built"
@@ -326,7 +330,8 @@ from cryptography.x509.oid import NameOID
 
 from scalo.kafka import KafkaProducer
 
-work = Path(tempfile.mkdtemp())
+folder = tempfile.TemporaryDirectory()
+work = Path(folder.name)
 key = ec.generate_private_key(ec.SECP384R1())
 name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "broker")])
 now = datetime.datetime.now(datetime.UTC)
@@ -454,9 +459,8 @@ _NEEDS_FILE_SIZE_LIMIT = pytest.mark.skipif(sys.platform == "win32", reason="Win
         pytest.param("full", "[Errno 27] File too large", marks=_NEEDS_FILE_SIZE_LIMIT),
     ],
 )
-def test_a_temp_directory_that_cant_take_the_floor_refuses_that_client_only(tmp_path, monkeypatch, scenario, why):
+def test_a_temp_directory_that_cant_take_the_floor_refuses_that_client_only(tmp_path, scenario, why):
     """The next client tries again, so a temp directory that comes back needs no restart."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
     seen = _run(tmp_path, scenario, "cnsa2", "cnsa2")
     assert seen["first"].startswith(f"kafka: scalo can't write a TLS floor file ({why})")
     assert seen["first"].endswith("point OPENSSL_CONF at a path scalo can write, or at an OpenSSL config of your own")

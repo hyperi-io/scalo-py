@@ -9,6 +9,7 @@
 """Each real SDK is pointed at a server that accepts a connection and never answers."""
 
 import asyncio
+import contextlib
 import socket
 import tempfile
 import threading
@@ -42,11 +43,17 @@ def silent_server(monkeypatch) -> Generator[int]:
             except OSError:
                 return
 
-    threading.Thread(target=accept, daemon=True).start()
+    accepting = threading.Thread(target=accept, daemon=True)
+    accepting.start()
     yield server.getsockname()[1]
+    # On Linux a close leaves the thread in accept(), and a shutdown wakes it.
+    with contextlib.suppress(OSError):
+        server.shutdown(socket.SHUT_RDWR)
+    server.close()
+    accepting.join(5)
+    assert not accepting.is_alive()
     for connection in held:
         connection.close()
-    server.close()
 
 
 def _aws(port: int):

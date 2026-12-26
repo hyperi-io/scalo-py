@@ -193,10 +193,14 @@ class TestProbeSemantics:
         _, health, port = server
         # Readiness runs its checks only once the flag is set.
         health.set_ready()
-        health.register_ready_check("hung", lambda: time.sleep(30) or True, per_check_timeout=0.5)
-        _get(port, "/readyz")
-        # Liveness is unaffected by a stuck readiness check.
-        assert _get(port, "/livez")[0] == 200
+        release = threading.Event()
+        health.register_ready_check("hung", lambda: release.wait(30), per_check_timeout=0.5)
+        try:
+            _get(port, "/readyz")
+            # Liveness is unaffected by a stuck readiness check.
+            assert _get(port, "/livez")[0] == 200
+        finally:
+            release.set()
 
 
 def _probe_threads() -> list[threading.Thread]:
@@ -288,30 +292,28 @@ class TestProbeLoops:
         assert recovered == 200
 
     def test_a_readiness_check_that_blocks_its_loop_leaves_liveness_answering(self):
-        blocking, finished = threading.Event(), threading.Event()
+        blocking, release = threading.Event(), threading.Event()
 
         async def blocks() -> bool:
             blocking.set()
-            time.sleep(2)  # no await, so its loop runs nothing else until it returns
-            finished.set()
+            release.wait(30)  # no await, so its loop runs nothing else until it returns
             return True
 
         health = HealthManager()
-        health.register_ready_check("blocks", blocks, per_check_timeout=5)
+        health.register_ready_check("blocks", blocks, per_check_timeout=30)
         health.set_ready()
         with ObservabilityServer(health, None, LOCAL) as srv:
             readiness = threading.Thread(target=_get, args=(_port(srv), "/readyz"))
             readiness.start()
-            assert blocking.wait(5)
-            began = time.monotonic()
-            status = _get(_port(srv), "/livez")[0]
-            took = time.monotonic() - began
-            answered_while_blocked = not finished.is_set()
-            readiness.join(10)
+            try:
+                assert blocking.wait(5)
+                # _get gives up after 5 s, long before the check is released.
+                status = _get(_port(srv), "/livez")[0]
+            finally:
+                release.set()
+                readiness.join(10)
 
         assert status == 200
-        assert answered_while_blocked, "liveness waited for the readiness check"
-        assert took < 1.0
 
     def test_stop_ends_both_probe_threads(self):
         before = set(_probe_threads())
