@@ -395,4 +395,6 @@ dev = [
     "hypothesis>=6.170.28",
     # uvicorn picks this loop when it is installed, and its TLS code is its own.
     "uvloop>=0.24.0; sys_platform != 'win32'",
+    # examples/greeter runs on it in the smoke test.
+    "uvicorn>=0.56.0",
 ]

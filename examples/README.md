@@ -8,6 +8,7 @@ Each example is a complete, runnable project with its own `pyproject.toml`, test
 
 | Example | Description | Key Features |
 |---------|-------------|--------------|
+| [greeter](greeter/) | A whole service | `run` command, health probes, metrics, generated Dockerfile |
 | [basic-logging](basic-logging/) | Structured logging | RFC 3339 timestamps, log levels, structured context |
 | [config-cascade](config-cascade/) | Configuration system | 7-layer cascade, YAML/ENV, environment detection |
 | [kafka-producer-consumer](kafka-producer-consumer/) | Kafka client | Producer and consumer, delivery callback, manual commit |
@@ -15,7 +16,7 @@ Each example is a complete, runnable project with its own `pyproject.toml`, test
 
 ## Quick Start
 
-Each example runs like this. The [Kafka example](kafka-producer-consumer/) has `producer.py` and `consumer.py` in place of `main.py`:
+Each example runs like this. The [Kafka example](kafka-producer-consumer/) has `producer.py` and `consumer.py` in place of `main.py`. [greeter](greeter/) runs with `uv run greeter run`:
 
 ```bash
 cd examples/<example-name>
@@ -49,7 +50,7 @@ Most examples have this structure:
 
 - Python at the `requires-python` floor in `pyproject.toml`
 - [uv](https://github.com/astral-sh/uv) package manager (recommended)
-- Docker (for the Kafka example)
+- Docker (for the Kafka example and the greeter's image)
 
 ## Installing scalo
 

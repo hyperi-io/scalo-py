@@ -38,6 +38,8 @@ async def drain():
 
 `health` is the `HealthManager` your probes read (`self.health()` in a `ServiceApp`). Each value given to `gather_with_timeouts` must return an awaitable: `KafkaProducer.flush` is synchronous, so it goes through `run_blocking`, and `AsyncKafkaProducer.flush` can go in as is. `gather_with_timeouts` returns each task's result or the exception that stopped it, and `flush` returns the count of messages still queued, so anything but 0 means undelivered messages. The task budget sits above the flush timeout so the flush answers first.
 
+uvicorn drains on SIGTERM, then raises the signal again. With Python's default handler that ends the process before the `atexit` flushes run. Set `signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))` before you start it, as [examples/greeter](../../examples/greeter/src/greeter/__init__.py) does.
+
 ## The K8s shutdown sequence
 
 K8s shutdown is a six-step sequence the app cannot skip. The pod gets `terminationGracePeriodSeconds` from SIGTERM to exit (the Kubernetes default is 30s, and the scalo-service chart sets it from its `terminationGracePeriodSeconds` value, else the contract's `termination_grace_seconds`, default 45). Miss it and K8s SIGKILLs the process.
