@@ -1279,8 +1279,7 @@ def setup(
               duration, pattern version)
 
             The scrub config carries ``metrics_enabled`` and
-            ``metrics_type_cardinality_cap``, but nothing could honour them
-            until there was a way to hand a manager in::
+            ``metrics_type_cardinality_cap``, which apply to a manager given here::
 
                 from scalo.metrics import create_metrics
                 metrics = create_metrics("my-app")
@@ -1323,8 +1322,8 @@ def setup(
               ``LOG_THROTTLE_RATE``, off unless ``LOG_THROTTLE_ENABLED`` is
               ``1`` or ``true``
 
-    The stdlib ``boto3``, ``botocore``, ``s3transfer``, ``urllib3``, ``httpx``
-    and ``httpcore`` loggers are raised to WARNING whatever ``level`` is,
+    The stdlib ``boto3``, ``botocore``, ``s3transfer``, ``urllib3``, ``httpx``,
+    ``httpx2``, ``httpcore`` and ``httpcore2`` loggers are raised to WARNING whatever ``level`` is,
     because botocore writes secret values to DEBUG and httpx writes every
     request URL, signed query string included, to INFO. An app that needs
     their output sets the level itself after this call.
@@ -1442,8 +1441,8 @@ def setup(
                 level=resolved_level,
                 format=_fixed_format(""),
                 colorize=False,
-                # loguru still renders its own traceback, which no scalo sink
-                # writes; diagnose would add a repr of every local to that work.
+                # loguru renders its own traceback, which no scalo sink writes.
+                # diagnose would add a repr of every local to that work.
                 diagnose=False,
                 enqueue=False,
                 filter=_add_emoji_to_record(
@@ -1467,7 +1466,7 @@ def setup(
                 level=resolved_level,
                 format=console_format,
                 colorize=False,
-                diagnose=False,  # see note above: diagnose values bypass scrub
+                diagnose=False,
                 enqueue=enqueue,
                 filter=_add_emoji_to_record(
                     False,  # No emojis in CI
@@ -1488,7 +1487,7 @@ def setup(
                 level=resolved_level,
                 format=console_format,
                 colorize=False,
-                diagnose=False,  # see note above: diagnose values bypass scrub
+                diagnose=False,
                 enqueue=False,
                 filter=_add_emoji_to_record(
                     False,  # No emojis in CI
@@ -1511,7 +1510,7 @@ def setup(
                 level=resolved_level,
                 format=console_format,
                 colorize=use_color,
-                diagnose=False,  # see note above: diagnose values bypass scrub
+                diagnose=False,
                 enqueue=False,
                 filter=_add_emoji_to_record(
                     use_emojis,
@@ -1540,7 +1539,7 @@ def setup(
             encoding="utf-8",
             # A lone surrogate is written as `\udc80`, where strict encoding dropped the record.
             errors="backslashreplace",
-            diagnose=False,  # see note above: diagnose values bypass scrub
+            diagnose=False,
             enqueue=enqueue,
             filter=_add_emoji_to_record(
                 False,
@@ -1585,15 +1584,11 @@ def setup(
     return logger
 
 
-# NOTE: get_logger() removed - just use 'from scalo.logger import logger' instead
-# Loguru's logger is a singleton and uses module context for naming automatically
-
 # ============================================================================
-# Smart Auto-Configuration (Zero-Config Pattern)
+# Setup on import
 # ============================================================================
-# Only auto-configure if explicitly requested.
-# Opt-in: set <PREFIX>_AUTO_LOGGER_CONFIG=1 (keeps <PREFIX>_NO_LOGGER_CONFIG as
-# override); with no env prefix both names are bare.
+# Off unless <PREFIX>_AUTO_LOGGER_CONFIG=1, and <PREFIX>_NO_LOGGER_CONFIG overrides that.
+# With no env prefix both names are bare.
 
 if control_flag("AUTO_LOGGER_CONFIG") and not control_flag("NO_LOGGER_CONFIG"):
     # Smart defaults (auto-detects terminal, RFC 3339, emojis), but no span

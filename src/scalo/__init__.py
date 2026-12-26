@@ -23,8 +23,8 @@ Quick Start
 
     logger.setup()                                  # ServiceApp does this for you
     logger.info("Service starting")
-    runtime = get_runtime_paths()                   # Auto-detects K8s/Docker/local
-    metrics = create_metrics(namespace="myapp")     # Auto-collects process metrics
+    runtime = get_runtime_paths("myapp")            # Auto-detects K8s/Docker/local
+    metrics = create_metrics("myapp")               # OTLP push and a Prometheus scrape
 
 Core Features
 =============
@@ -33,10 +33,9 @@ Core Features
 
     from scalo.config import settings
 
-    # Automatic cascade: ENV > .env > settings.yaml > defaults
+    # Cascade: ENV > .env > settings.yaml > defaults
     host = settings.database.host
     port = settings.api.port
-    # No cascade implementation needed!
 
 **2. Structured Logging (RFC 3339)**
 
@@ -57,20 +56,18 @@ Core Features
 
     from scalo import get_runtime_paths
 
-    runtime = get_runtime_paths()
-    config = runtime.config_dir / "app.yaml"        # /config or ~/.config
-    data = runtime.data_dir / "state.db"            # /data or ~/.local/share
-    # Same code works in K8s, Docker, local!
+    runtime = get_runtime_paths("myapp")
+    config = runtime.config_dir / "app.yaml"        # /app/config or ~/.{app}/config
+    data = runtime.data_dir / "state.db"            # /app/data or ~/.{app}/data
 
 **4. Prometheus Metrics**
 
     from scalo import create_metrics
 
-    metrics = create_metrics(namespace="myapp")
-    metrics.http_requests.inc()                     # Counter
-    metrics.active_users.set(42)                    # Gauge
-    metrics.request_duration.observe(0.123)         # Histogram
-    # Auto-collects process/container metrics too!
+    metrics = create_metrics("myapp")
+    metrics.counter("jobs_total", "Jobs run").inc()
+    metrics.gauge("active_users", "Signed-in users").set(42)
+    metrics.histogram("job_seconds", "Job duration").observe(0.123)
 
 **5. Kafka Client**
 
@@ -78,24 +75,7 @@ Core Features
 
     # Full-featured Kafka support with admin, metrics, and health checks
 
-Zero Configuration Philosophy
-==============================
-
-- **Auto-detects** everything (environment, paths, formats)
-- **Sensible defaults** for all settings
-- **ENV-based overrides** for deployment flexibility
-- **Container-aware** (K8s, Docker, bare metal)
-- **Production-ready** out of the box
-
 Requires the Python version ``requires-python`` names in pyproject.toml.
-
----
-
-NOTE: The Application framework (Application.api(), .cli(), .daemon(), etc.)
-has been deprecated and moved to backlog. It was experimental and not used
-in production. Use the core modules directly (logger, config, runtime, etc.)
-for all production code. The Application framework may return in a future
-version once the design is mature.
 """
 
 import importlib

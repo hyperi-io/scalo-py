@@ -207,8 +207,8 @@ class SecretsManager:
     """Main secrets manager orchestrating providers, caching, and refresh.
 
     Features:
-    - Multi-provider support (file, OpenBao/Vault, AWS)
-    - Two-tier caching (memory + disk); ``CacheConfig(enabled=False)`` turns both off
+    - Providers: file, OpenBao/Vault, AWS, GCP, Azure and Kubernetes
+    - Two-tier caching (memory + disk), which ``CacheConfig(enabled=False)`` turns off
     - Stale cache fallback when providers unavailable
     - Background refresh with jitter
     - Rotation detection and callbacks
@@ -294,7 +294,7 @@ class SecretsManager:
     def from_config(cls, config: Mapping[str, Any] | None) -> SecretsManager:
         """Create manager from configuration dictionary.
 
-        Config structure matches docs/api/secrets.md.
+        The config classes in ``scalo.secrets.types`` have the keys of each provider.
 
         A provider named in ``config`` whose SDK is not installed is logged at WARNING and left
         out. Using it then raises ``ProviderNotConfiguredError``, or falls back to ENV for a named
@@ -306,8 +306,12 @@ class SecretsManager:
                 - file: File provider config, ``root`` confining it to one directory
                 - openbao: OpenBao/Vault provider config
                 - aws: AWS Secrets Manager config
+                - gcp: GCP Secret Manager config
+                - azure: Azure Key Vault config
+                - kubernetes: Kubernetes Secrets config
                 - cache: Cache configuration
                 - sources: Named secret sources
+                - env_prefix: Prefix of the ENV fallback for a named source
                 - batch_concurrency: Secrets ``batch_get`` reads at once (default 20)
 
         Returns:
@@ -813,7 +817,6 @@ class SecretsManager:
         provider_name = provider or "file"
         p = self._get_provider(provider_name)
 
-        # AWS has a native batch API -- delegate to provider if available.
         if provider_name == "aws" and hasattr(p, "batch_get_async"):
             # hasattr narrows the attribute to `object`, but the AWS provider defines it as an async method.
             return await p.batch_get_async(paths)  # ty: ignore[not-callable]

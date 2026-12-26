@@ -1,12 +1,9 @@
-"""scalo Config: enterprise configuration with an automatic cascade.
-
-Provides zero-configuration, automatic cascade for Python applications.
-Just import and use - no cascade implementation needed!
+"""scalo Config: one settings object read from a seven-layer cascade.
 
 Configuration Cascade (7 Layers, highest wins)
 ====================================================
 
-ALL configuration automatically follows this priority (highest to lowest):
+Every setting follows this priority (highest to lowest):
 
     1. CLI args/switches  -> --host=X --port=Y (runtime, apps/CLIs only)
     2. ENV variables      -> MYAPP_DATABASE__HOST=prod.db.com (deployment)
@@ -40,16 +37,14 @@ ALL configuration automatically follows this priority (highest to lowest):
     6. defaults defaults.yaml               "localhost"         Safe default
     7. code     settings.get("db.host", "localhost")           Fallback
 
-**Zero Configuration Required - Automatic Cascade:**
+**Reading a setting:**
 
-    # Just import and use - cascade is AUTOMATIC via Dynaconf!
+    # An environment variable reaches settings once ENV_PREFIX names its prefix.
     from scalo.config import settings
 
-    # Direct attribute access (Pythonic)
-    host = settings.database.host         # Cascade automatic!
-    port = settings.database.port         # ENV > .env > files > defaults
+    host = settings.database.host
 
-    # Dict-style with fallback
+    # With a fallback
     host = settings.get("database.host", "localhost")
     timeout = settings.get("api.timeout", 30)
 
@@ -84,24 +79,12 @@ ALL configuration automatically follows this priority (highest to lowest):
     Each candidate is trimmed, and a blank value is treated as unset. The
     settings files are picked from the three variables alone.
 
-Quick Start
-===========
-
-    # Install
-    pip install scalo
-
-    # Use in your app (cascade automatic!)
-    from scalo.config import settings
-
-    db_host = settings.database.host    # No cascade logic needed!
-    api_key = settings.api.key          # ENV > .env > yaml > defaults
-
 Container-Aware Features
 ========================
 
 Beyond configuration, this module provides:
 - Auto-detection of container environments (K8s, Docker, bare metal)
-- Smart defaults for mount paths based on detected environment
+- Mount paths for the detected environment
 - Container deployment patterns (daemon, API, one-shot)
 - Standard path discovery (/config, /secrets, /data, /logs)
 
@@ -1585,7 +1568,7 @@ __all__ = [
     "detect_standard_mounts",
     # Helper functions
     "get_api_config",
-    "get_config",  # Get config with additional files (NEW!)
+    "get_config",  # Get config with additional files
     "get_container_config",
     "get_default_mounts",
     "get_environment",
