@@ -42,7 +42,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from scalo._env_compat import control_flag, control_var
 from scalo._ignored import note_ignored
@@ -560,9 +560,14 @@ def _otel_span(name: str, fields: Mapping[str, Any]) -> contextlib.AbstractConte
     return _scrubbed_otel_span(trace.get_tracer("scalo"), name, attributes)
 
 
+def _scrubs_as_layered(scrubber: _Scrubber) -> TypeGuard[LayeredScrubber]:
+    """Return whether ``scrubber`` is a :class:`LayeredScrubber` with nothing overriding its ``scrub``."""
+    return isinstance(scrubber, LayeredScrubber) and getattr(scrubber.scrub, "__func__", None) is LayeredScrubber.scrub
+
+
 def _cut_scrubs(scrubber: _Scrubber) -> tuple[Callable[[str], str], Callable[[str], str]]:
     """Return the scrubs for the text before a cut and past it, which count no match that isn't logged or counts again."""
-    if isinstance(scrubber, LayeredScrubber) and getattr(scrubber.scrub, "__func__", None) is LayeredScrubber.scrub:
+    if _scrubs_as_layered(scrubber):
         return scrubber._scrub_before_cut, scrubber._scrub_uncounted
     # A scrub() of the caller's own can mask more.
     return scrubber.scrub, scrubber.scrub
@@ -749,6 +754,12 @@ def _add_emoji_to_record(
         scrubber = resolve_scrubber(mask_sensitive=mask_sensitive, masking_level=masking_level)
     log_levels = getattr(getattr(scrubber, "config", None), "log_levels", None)
     before_cut, past_cut = _cut_scrubs(scrubber)
+    # Either method of a caller's own can mask more or less, and except_fields leaves some fields as they are.
+    scans_all_text = (
+        _scrubs_as_layered(scrubber)
+        and getattr(scrubber.scrub_value, "__func__", None) is LayeredScrubber.scrub_value
+        and not scrubber.config.except_fields
+    )
 
     def _gated(level_name: str) -> bool:
         """Return True when text at this level is scrubbed."""
@@ -761,6 +772,28 @@ def _add_emoji_to_record(
     def _scrub_fields(extra: Mapping[Any, Any], level_name: str) -> Any:
         """Return the record's fields as scrubbed JSON-native data, a credential name's value masked at every level."""
         return _scrubbed_fields(scrubber, extra, names_only=not _gated(level_name))
+
+    def _scrub_together(message: str, extra: Mapping[Any, Any], level_name: str) -> tuple[str, dict[Any, Any]] | None:
+        """Scrub the message among the fields, so a ``type`` that says card masks its number.
+
+        None leaves the message and the fields to be scrubbed separately.
+        """
+        # Under observe_only the fields' scan leaves text uncounted.
+        observed = getattr(getattr(scrubber, "config", None), "observe_only", False)
+        if not isinstance(scrubber, ValueScrubber) or not _gated(level_name) or observed:
+            return None
+        # No credential name or type matches a blank key.
+        key = " "
+        while key in extra:
+            key += " "
+        try:
+            text = message if scans_all_text else before_cut(message)
+            scrubbed = _scrub_fields({key: escape_surrogates(text), **extra}, level_name)
+            # Fields with names that mask alike are withheld whole, the message with them.
+            text = scrubbed.pop(key)
+        except Exception:
+            return None
+        return (text, scrubbed) if isinstance(text, str) else None
 
     def _scrub_exception_chain(exc: BaseException | None, level_name: str) -> bool:
         """Scrub the string args of ``exc``, its causes, contexts and group members, in place.
@@ -861,8 +894,9 @@ def _add_emoji_to_record(
 
         level_name = record["level"].name
         capped = _capped(record, level_name)
+        together = _scrub_together(capped.message, capped.fields, level_name)
         try:
-            record["message"] = _scrub_str(capped.message, level_name)
+            record["message"] = _scrub_str(capped.message, level_name) if together is None else together[0]
         except Exception as exc:
             record["message"] = f"<message not logged: {type(exc).__name__} while scrubbing it>"
 
@@ -875,7 +909,7 @@ def _add_emoji_to_record(
         except Exception as exc:
             fields.exception_text = f"<traceback not logged: {type(exc).__name__} while rendering it>"
         try:
-            fields.update(_scrub_fields(capped.fields, level_name))
+            fields.update(_scrub_fields(capped.fields, level_name) if together is None else together[1])
         except Exception as exc:
             fields.clear()
             fields["<fields not logged>"] = type(exc).__name__

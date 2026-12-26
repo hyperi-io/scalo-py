@@ -14,13 +14,14 @@ import io
 import json
 import logging
 import math
+import re
 import subprocess
 import sys
 import threading
 
 import grippo
 import pytest
-from common.fake_secrets import github_classic_pat, opaque_secret
+from common.fake_secrets import github_classic_pat, opaque_secret, slack_bot_token
 from common.grippo_panics import PanicError, PanicsOnBuild, RulesPanicOnScrub, clear_credential_caches
 from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
 from loguru import logger
@@ -37,6 +38,7 @@ from scalo.logger.logger import (
 from scalo.logger.record_cap import MAX_FIELD_DEPTH, MAX_FIELD_STRINGS
 from scalo.logger.scrub import NoOpScrubber, ScrubConfig, build_scrubber
 from scalo.logger.scrub.chain import LayeredScrubber
+from scalo.metrics import create_metrics
 
 LOGURU_ERROR = "Logging error in Loguru"
 
@@ -422,6 +424,20 @@ def test_a_small_field_is_logged_whole(monkeypatch):
 
 
 @pytest.mark.parametrize("log_format", ["json", "text"])
+@pytest.mark.parametrize("others", [0, 200])
+def test_a_named_value_in_a_json_message_is_masked(monkeypatch, log_format, others):
+    stream = _setup(monkeypatch, log_format)
+    env = [{"name": f"K{n}", "value": f"v{n}"} for n in range(others)]
+
+    logger.info(json.dumps([*env, {"name": "DB_PASSWORD", "value": "correct-horse-7"}]))
+
+    output = stream.getvalue()
+    assert "correct-horse" not in output
+    assert "DB_PASSWORD" in output
+    assert f"K{others - 1}" in output or not others
+
+
+@pytest.mark.parametrize("log_format", ["json", "text"])
 def test_a_token_used_as_a_key_is_scrubbed(monkeypatch, log_format):
     stream = _setup(monkeypatch, log_format)
     token = github_classic_pat()
@@ -760,3 +776,153 @@ def test_a_lone_surrogate_never_loses_the_line(monkeypatch, log_format, scrubber
     assert "payload abc\\ud800def" in text[0]
     assert "got" in text[1]
     stream.getvalue().encode("utf-8")
+
+
+@pytest.mark.parametrize("log_format", ["json", "text"])
+@pytest.mark.parametrize("fields", [{}, {"message": "the caller's", " ": 1}], ids=["alone", "beside-a-message"])
+@pytest.mark.parametrize("kind", ["debit card", "debit card" * 5000], ids=["kept", "cut"])
+def test_a_type_that_says_the_message_holds_a_card_masks_it(monkeypatch, log_format, fields, kind):
+    stream = _setup(monkeypatch, log_format)
+
+    logger.info("charged 4111111111111111 from 203.0.113.77", **fields, type=kind)
+
+    output = stream.getvalue()
+    assert "4111111111111111" not in output
+    assert "charged" in output
+    assert "from 203.0.113.77" in output
+    assert "the caller's" in output or not fields
+
+
+@pytest.mark.parametrize("log_format", ["json", "text"])
+@pytest.mark.parametrize(("pad", "fields"), [("word " * 4000, {}), ("", {"type": "x" * 20_000})], ids=["pad", "type"])
+def test_a_json_message_the_cap_would_cut_is_elided(monkeypatch, log_format, pad, fields):
+    stream = _setup(monkeypatch, log_format)
+
+    entry = {"name": "DB_PASSWORD", "value": "quietmeadow"}
+    logger.bind(**fields).info(json.dumps({"env": [entry], "ts": 1733333333, "pad": pad}))
+
+    assert "quietmeadow" not in stream.getvalue()
+    assert "<elided>" in stream.getvalue()
+
+
+class _MasksTenants(LayeredScrubber):
+    """A scrubber of the app's own that masks more text than scalo does."""
+
+    def scrub(self, text: str) -> str:
+        return super().scrub(text).replace("tenant-9", "TENANT")
+
+
+@pytest.mark.parametrize("path", ["message", " "])
+def test_an_excepted_field_never_excepts_the_message(monkeypatch, path):
+    stream = _setup(monkeypatch, scrub_config=ScrubConfig(except_fields=(path,)))
+
+    logger.info("login password=hunter2 failed")
+
+    assert "hunter2" not in stream.getvalue()
+
+
+def test_fields_the_scrubber_withholds_leave_the_message(monkeypatch):
+    stream = _setup(monkeypatch)
+
+    logger.info("login failed", **{"a@example.com": 1, "b@example.com": 2})
+
+    line = _only_json(stream)["fields"]
+    assert line["message"] == "login failed"
+    assert "example.com" not in json.dumps(line)
+
+
+@pytest.mark.parametrize("except_fields", [(), ("audit",)])
+def test_an_observed_match_in_a_message_is_counted_once(monkeypatch, except_fields):
+    metrics = create_metrics("observed", backend="prometheus", enable_auto_update=False)
+    config = ScrubConfig(observe_rules=("email",), except_fields=except_fields)
+    stream = _setup(monkeypatch, scrub_config=config, metrics=metrics)
+
+    logger.info("from kay@example.com")
+
+    assert "kay@example.com" in stream.getvalue()
+    counted = re.findall(rb"^\w*log_scrub_matches_total\{.*\} (\S+)$", metrics.metrics, re.MULTILINE)
+    assert [float(count) for count in counted] == [1.0]
+
+
+def test_a_message_goes_through_the_callers_own_scrub(monkeypatch):
+    stream = _setup(monkeypatch, scrubber=_MasksTenants())
+
+    logger.info("loaded tenant-9 with card 4111111111111111", type="debit card")
+
+    line = _only_json(stream)["fields"]
+    assert "TENANT" in line["message"]
+    assert "4111111111111111" not in line["message"]
+
+
+@pytest.mark.parametrize("space", ["", " ", "-", ".", "_", "  ", " - ", "\t", "\u00a0", "\u2009", "\u2011", "\u2013"])
+@pytest.mark.parametrize("kind", ["debit card", "x" * 20_000], ids=["kept", "cut"])
+def test_a_card_in_any_spacing_is_masked_beside_a_type(monkeypatch, space, kind):
+    stream = _setup(monkeypatch)
+
+    logger.info(f"paid {space.join(['4111', '1111', '1111', '1111'])} from 203.100.113.177", type=kind)
+
+    message = _only_json(stream)["fields"]["message"]
+    assert "1111" not in message
+    assert message.startswith("paid ")
+    assert message.endswith(" from 203.100.113.177")
+
+
+@pytest.mark.parametrize("token", [slack_bot_token, github_classic_pat])
+def test_a_token_in_a_message_beside_a_cut_type_is_masked(monkeypatch, token):
+    stream = _setup(monkeypatch)
+    secret = token()
+
+    logger.info(f"post failed for {secret}", content_type="x" * 20_000)
+
+    assert secret[-20:] not in stream.getvalue()
+    assert "post failed for" in stream.getvalue()
+
+
+@pytest.mark.parametrize("before", ["", "\ud800", "x "], ids=["alone", "surrogate", "word"])
+def test_a_token_after_any_character_is_masked(monkeypatch, before):
+    stream = _setup(monkeypatch)
+    secret = github_classic_pat()
+
+    logger.info(f"{before}{secret}")
+
+    assert secret not in stream.getvalue()
+
+
+class _RelaxedFields(LayeredScrubber):
+    """A scrubber of the app's own that leaves text in fields as it is."""
+
+    def scrub_value(self, value, **kwargs):
+        return super().scrub_value(value, **kwargs | {"names_only": True})
+
+
+class _WithholdsFields(LayeredScrubber):
+    """A scrubber of the app's own that logs no field value."""
+
+    def scrub_value(self, value, **kwargs):
+        return dict.fromkeys(value)
+
+
+@pytest.mark.parametrize("scrubber", [_RelaxedFields, _WithholdsFields])
+def test_fields_scrubbed_the_callers_way_leave_the_message_masked(monkeypatch, scrubber):
+    stream = _setup(monkeypatch, scrubber=scrubber())
+
+    logger.info("login password=hunter2 failed", agent="x")
+
+    message = _only_json(stream)["fields"]["message"]
+    assert message.startswith("login password=")
+    assert "hunter2" not in message
+
+
+def test_a_message_is_kept_when_only_the_fields_fail(monkeypatch):
+    class FailsOnFields(LayeredScrubber):
+        def scrub_value(self, value, **kwargs):
+            raise ValueError("fields")
+
+    stream = _setup(monkeypatch, scrubber=FailsOnFields())
+
+    logger.info("login password=hunter2 failed", agent="x")
+
+    line = _only_json(stream)["fields"]
+    assert line["message"].startswith("login password=")
+    assert "hunter2" not in line["message"]
+    assert line["<fields not logged>"] == "ValueError"

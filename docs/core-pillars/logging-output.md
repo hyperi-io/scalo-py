@@ -119,6 +119,6 @@ Some values go with the key that says what they are:
 
 - When a key ending in `name`, `key`, `field`, `header`, `type` or `label` is cut or left out, a `value` beside it reads `<elided>`. A lost `cs1Label` hides `cs1` too.
 - When the first item of a two-item list is cut, the second reads `<elided>`.
-- When a `type`, or a key like it such as `kind`, `scheme` or `object`, is cut or left out, a field beside it with 6 or more digits reads `<elided>`, because it may be a card number.
+- When a `type`, or a key like it such as `kind`, `scheme` or `object`, is cut or left out, a field beside it with 6 or more digits reads `<elided>`, because it may be a card number. In the message only the digits do, unless it is JSON.
 
-A level whose scrubbing is off is not cut here. `SensitiveDataFilter` has no limit.
+A level whose scrubbing is off isn't cut here. `SensitiveDataFilter` has no limit.

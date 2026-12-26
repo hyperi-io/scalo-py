@@ -64,6 +64,8 @@ _NAME_ENDS = ("name", "key", "field", "header", "label", *_TYPE_ENDS)
 _VALUE_ENDS = ("val", "value", "values")
 # Fewer digits than any card number has, or a part of one worth hiding.
 _CARD_DIGITS = 6
+# A whole card number in any spacing the scrubber reads, or part of one. An IP address is neither.
+_DIGIT_RUN = re.compile(rf"\d(?:[\s._\-\u2010-\u2015]{{0,3}}\d){{12,}}|\d(?:[ -]?\d){{{_CARD_DIGITS - 1},}}")
 
 _NOT_TEXT = (dict, list, tuple, int, float, type(None))
 
@@ -339,7 +341,7 @@ def cap_record(
         _drop(entries, over)
     # Cut first, so a record of many long fields leaves them a window.
     if 0 in rooms:
-        message = cutter.cut(message, rooms[0])
+        message = ELIDED if _looks_json(message) else cutter.cut(message, rooms[0])
     traceback = _cut_traceback(exception, rooms[1], indent, cutter) if 1 in rooms else "".join(exception)
     kept_fields: dict[Any, Any] = {}
     kept_spans: tuple[tuple[str, dict[Any, Any]], ...] = tuple((name, {}) for name, _fields in spans)
@@ -348,6 +350,9 @@ def cap_record(
         kept[entry.key] = entry.capped(cutter)
     if truncated:
         kept_fields = _without_unnamed_values(fields, kept_fields)
+        if _DIGIT_RUN.search(message) and _lost_names(fields, kept_fields, _TYPE_ENDS):
+            # Scrubbed first, because a token with its digits gone matches no rule.
+            message = ELIDED if _looks_json(message) else _DIGIT_RUN.sub(ELIDED, scrub(message))
         kept_spans = tuple(
             (name, _without_unnamed_values(span_fields, kept))
             for (name, span_fields), (_name, kept) in zip(spans, kept_spans, strict=True)
@@ -541,8 +546,7 @@ def _looks_json(text: str) -> bool:
 
 def _without_unnamed_values(whole: Mapping[Any, Any], kept: dict[Any, Any]) -> dict[Any, Any]:
     """Return ``kept`` with ``<elided>`` for each value masked by a name in ``whole`` that was cut or left out."""
-    names = {key: item for key, item in whole.items() if _ends_in(key, _NAME_ENDS) and not isinstance(item, _NOT_TEXT)}
-    lost = {key for key, item in names.items() if key not in kept or kept[key] != _as_text(item)}
+    lost = _lost_names(whole, kept, _NAME_ENDS)
     labelled: set[str] = set()
     typed = False
     while lost:
@@ -551,8 +555,14 @@ def _without_unnamed_values(whole: Mapping[Any, Any], kept: dict[Any, Any]) -> d
         unsafe = {key for key, item in kept.items() if item != ELIDED and _needs_name(key, item, labelled, typed)}
         kept = {key: ELIDED if key in unsafe else item for key, item in kept.items()}
         # A value just elided can be the name of another.
-        lost = unsafe & names.keys()
+        lost = {key for key in unsafe if _ends_in(key, _NAME_ENDS) and not isinstance(whole[key], _NOT_TEXT)}
     return kept
+
+
+def _lost_names(whole: Mapping[Any, Any], kept: Mapping[Any, Any], ends: tuple[str, ...]) -> set[Any]:
+    """Return the keys in ``whole`` ending in one of ``ends``, with text ``kept`` has cut or left out."""
+    names = {key: item for key, item in whole.items() if _ends_in(key, ends) and not isinstance(item, _NOT_TEXT)}
+    return {key for key, item in names.items() if key not in kept or kept[key] != _as_text(item)}
 
 
 def _needs_name(key: Any, item: Any, labelled: set[str], typed: bool) -> bool:
