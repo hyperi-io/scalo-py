@@ -87,12 +87,12 @@ Each exit code and when it is returned:
 | Code | When |
 | --- | --- |
 | 0 | Success |
-| 1 | 5xx, 429, an unreachable API |
-| 2 | Bad flags or input, or a 400, 422 or 428 |
+| 1 | 5xx, 429, an unreachable API, an unusable reply |
+| 2 | Bad input, a request that can't be sent, 400, 422 or 428 |
 | 3 | 404 or 410 |
 | 4 | 401 or 403 |
 | 5 | 409 or 412 |
 
-`UrllibTransport` sends requests by default, on the standard library alone and with scalo's TLS settings, never carrying credentials to a redirect target. `ScaloHttpTransport` sends through `scalo.http`, retrying GET and HEAD, for a consumer with the `http` extra. Any object implementing the `Transport` protocol (its `send` method) serves, such as one over an in-process ASGI app in tests: it returns a `Response`, and raises `TransportError` when no answer arrived.
+`UrllibTransport` sends requests by default, on the standard library alone and with scalo's TLS settings, never carrying credentials to a redirect target. `ScaloHttpTransport` sends through `scalo.http`, retrying GET and HEAD, for a consumer with the `http` extra. It takes `HttpClient`'s arguments apart from `timeout`, `origins` and `follow_redirects` among them, and a redirect to another origin doesn't get the credentials. Any object implementing the `Transport` protocol (its `send` method) serves, such as one over an in-process ASGI app in tests: it returns a `Response`, and raises `TransportError` when no usable answer arrived. The report's `retryable` is `false` when the API may have acted on a POST, PUT, PATCH or DELETE: it got no answer, a 5xx other than 503, or an error page after a redirect. It is `true` for a write known never to have connected (the host name has no address, the connection was refused or its certificate isn't trusted), and a transport of your own says so with `scalo.cli.openapi.transport.UnreachableError`. `UrllibTransport` can't send a user and password in the endpoint URL.
 
 `SpecCli.command(*path)` registers a Typer function at a path and `SpecCli.add_typer(app, *path)` mounts a Typer app. Both refuse a taken path unless `replace=True`. `invocation(ctx)` hands a hand-written command the run's `Invocation`: the same endpoint, credential, output and error handling the generated ones use. `load_spec` raises `SpecError` when the document is not valid JSON or YAML with a `paths` object, or when a URL answers a non-2xx status (`OSError` for a missing or unreadable file, `TransportError` for an unreachable URL). The package exports `Credential`, `Invocation`, `Response`, `ScaloHttpTransport`, `SpecCli`, `SpecError`, `Store`, `Transport`, `TransportError`, `UrllibTransport`, `invocation` and `load_spec`.

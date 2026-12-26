@@ -15,8 +15,8 @@ problem+json answer (RFC 9457) an API returns:
 Code  Name        When
 ====  ==========  ===========================================================
 0     OK          success
-1     GENERAL     a 5xx, a 429, an unreachable API, any other failure
-2     USAGE       bad flags or input, or a 400, 422 or 428 from the API
+1     GENERAL     a 5xx, a 429, an unreachable API, an unusable reply, any other failure
+2     USAGE       bad flags or input, a request that can't be sent, or a 400, 422 or 428
 3     NOT_FOUND   404 or 410
 4     PERMISSION  401 or 403
 5     CONFLICT    409 or 412
@@ -37,7 +37,14 @@ from typing import Any
 
 from scalo._text import control_escapes
 
-from .transport import ReplyTooLargeError, Response, TransportError
+from .transport import (
+    BadReplyError,
+    NotSentError,
+    ReplyTooLargeError,
+    Response,
+    TransportError,
+    UnreachableError,
+)
 
 _CONTROL_ESCAPES = control_escapes()
 
@@ -120,12 +127,19 @@ class ApiError(Exception):
         response: The answer.
         input: The call's path and query values, echoed in the report.
         suggestion: What to do instead.
+        method: The request's HTTP method.
     """
 
     def __init__(
-        self, response: Response, *, input: Mapping[str, Any] | None = None, suggestion: str | None = None
+        self,
+        response: Response,
+        *,
+        input: Mapping[str, Any] | None = None,
+        suggestion: str | None = None,
+        method: str = "",
     ) -> None:
         self.response = response
+        self.method = method
         self.input = dict(input or {})
         self.suggestion = suggestion
         super().__init__(f"HTTP {response.status}")
@@ -185,6 +199,9 @@ class ErrorReport:
         return json.dumps(self.as_dict(), default=str) if as_json else self.text()
 
 
+CHECK_FIRST = "the API may have acted on the request, so check what it did before sending it again"
+
+
 def _phrase(status: int) -> str:
     try:
         return HTTPStatus(status).phrase
@@ -209,11 +226,17 @@ def _field_errors(raw: Any) -> tuple[tuple[str, str], ...]:
     return tuple(found)
 
 
-def report_for_response(response: Response) -> ErrorReport:
+def _writes(method: str) -> bool:
+    """Whether sending ``method`` twice could apply something twice. An unknown method counts as a write."""
+    return method.upper() not in ("GET", "HEAD", "OPTIONS")
+
+
+def report_for_response(response: Response, *, method: str = "") -> ErrorReport:
     """Read an error answer, problem+json first, into a report.
 
     Args:
         response: A non-2xx answer.
+        method: The request's HTTP method.
 
     Returns:
         The report, using whatever detail the body carries.
@@ -249,7 +272,12 @@ def report_for_response(response: Response) -> ErrorReport:
         exit_code=exit_code_for_status(status),
         status=status,
         errors=errors,
-        retryable=status == 429 or status >= 500,
+        # A 500, 502 or 504 can follow a write the API applied. A 429 or 503 turned it away, unless a
+        # redirect led there, because then the write had its answer first.
+        retryable=(
+            (status == 429 or status >= 500)
+            and (not _writes(method) or (status in (429, 503) and not response.redirected))
+        ),
     )
 
 
@@ -263,7 +291,9 @@ def report_for(exc: BaseException) -> ErrorReport | None:
         The report, or ``None`` for an error that should surface as a traceback.
     """
     if isinstance(exc, ApiError):
-        return dataclasses.replace(report_for_response(exc.response), input=exc.input, suggestion=exc.suggestion)
+        return dataclasses.replace(
+            report_for_response(exc.response, method=exc.method), input=exc.input, suggestion=exc.suggestion
+        )
     if isinstance(exc, CliError):
         return ErrorReport(
             error_type=exc.error_type,
@@ -272,19 +302,22 @@ def report_for(exc: BaseException) -> ErrorReport | None:
             input=exc.input,
             suggestion=exc.suggestion,
         )
-    if isinstance(exc, ReplyTooLargeError):
-        return ErrorReport(
-            error_type="reply_too_large",
-            message=str(exc),
-            exit_code=ExitCode.GENERAL,
-            suggestion="the request reached the API, so check what it did before sending it again, and ask for less",
-        )
     if isinstance(exc, TransportError):
+        retryable = False
+        if isinstance(exc, NotSentError):
+            suggestion = "check the endpoint URL"
+        elif isinstance(exc, UnreachableError) or not (_writes(exc.method) or isinstance(exc, BadReplyError)):
+            retryable = True
+            suggestion = "check the endpoint URL and that the API is reachable, then retry"
+        else:
+            suggestion = CHECK_FIRST
+            if isinstance(exc, ReplyTooLargeError):
+                suggestion += ", and ask for less"
         return ErrorReport(
-            error_type="connection",
+            error_type=exc.error_type,
             message=str(exc),
-            exit_code=ExitCode.GENERAL,
-            retryable=True,
-            suggestion="check the endpoint URL and that the API is reachable, then retry",
+            exit_code=ExitCode.USAGE if isinstance(exc, NotSentError) else ExitCode.GENERAL,
+            retryable=retryable,
+            suggestion=suggestion,
         )
     return None
