@@ -1,6 +1,6 @@
 # Project:   scalo
 # File:      .github/workflows/ci.yml
-# Purpose:   CI pipeline
+# Purpose:   CI pipeline for the library
 #
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
