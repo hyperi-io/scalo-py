@@ -512,7 +512,7 @@ class TestLifecycle:
         ],
     )
     def test_answers_on_every_bind_address_form(self, addr, probe_hosts):
-        if ":" in addr.split("]")[0] and not _ipv6_loopback_available():
+        if addr.startswith("[") and not _ipv6_loopback_available():
             pytest.skip("this host has no IPv6 loopback to bind")
         with ObservabilityServer(HealthManager(), None, addr) as srv:
             for host in probe_hosts:
