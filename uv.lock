@@ -2389,10 +2389,10 @@ provides-extras = ["api", "cli", "mcp", "resilience", "http", "metrics", "opente
 [package.metadata.requires-dev]
 dev = [
     { name = "azure-identity", specifier = ">=1.25.1" },
-    { name = "azure-keyvault-secrets", specifier = ">=4.9.0" },
+    { name = "azure-keyvault-secrets", specifier = ">=4.11.0" },
     { name = "clickhouse-connect", specifier = ">=1.11.0" },
     { name = "fastapi", specifier = ">=0.165.2" },
-    { name = "google-cloud-secret-manager", specifier = ">=2.26.0" },
+    { name = "google-cloud-secret-manager", specifier = ">=2.28.0" },
     { name = "httpx2", specifier = ">=2.13.1" },
     { name = "hypothesis", specifier = ">=6.170.28" },
     { name = "mcp", specifier = ">=2.3.0" },
