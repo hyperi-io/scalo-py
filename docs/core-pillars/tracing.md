@@ -1,14 +1,21 @@
 # Tracing
 
-OTLP span export, composed in at `logger.setup()`. An app that calls it and nothing else gets distributed tracing, once the OTel SDK is installed (the `metrics` or `opentelemetry` extra). Without it `setup()` skips span export and logs that at DEBUG.
+OTLP span export, composed in at `logger.setup()`. It needs the OTel SDK, from the `metrics` or `opentelemetry` extra. Without it `setup()` skips span export and logs that at DEBUG.
+
+`setup()` exports spans and doesn't make any. A span comes from [`scalo.logger.span()`](logging.md), from FastAPI, or from any library that uses the OpenTelemetry API:
 
 ```python
-from scalo.logger import setup
+from scalo.logger import setup, span
 
-setup(service_name="my-service")   # spans now export
+setup(service_name="my-service")
+
+with span("handle-order", order_id="o-7"):
+    ...  # one span, with order_id as its attribute
 ```
 
-`ServiceApp` does this for you on `run`, passing its `name` as the service name.
+Set `OTEL_TRACES_SAMPLER_ARG=1.0` while you try it, because the default keeps a small share of the traces that start in the app.
+
+`ServiceApp` calls `setup()` for you on `run`, passing its `name` as the service name.
 
 ## On by default, and the settings
 

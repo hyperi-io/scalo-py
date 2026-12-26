@@ -516,7 +516,7 @@ def span(name: str, **fields: Any) -> Generator[None]:
 
     A JSON line logged inside it carries ``span`` (the innermost span's fields
     and name) and ``spans`` (every open span, outermost first), scrubbed as
-    record fields are. With the tracing extra installed it also opens an
+    record fields are. With the ``metrics`` or ``opentelemetry`` extra it also opens an
     OpenTelemetry span of that name, the fields as attributes, both scrubbed
     the same way. An exception leaving the block sets the span's status and
     is recorded on it, its message and traceback scrubbed.
@@ -534,7 +534,7 @@ def span(name: str, **fields: Any) -> Generator[None]:
 
 
 def _otel_span(name: str, fields: Mapping[str, Any]) -> contextlib.AbstractContextManager[Any]:
-    """Return the OpenTelemetry span for :func:`span`, or a no-op when the tracing extra is missing."""
+    """Return the OpenTelemetry span for :func:`span`, or a no-op without the OpenTelemetry packages."""
     try:
         from opentelemetry import trace
     except ImportError:
@@ -1316,16 +1316,15 @@ def setup(
             when ``OTEL_EXPORTER_OTLP_ENDPOINT`` is set, text in CI, text on
             a TTY and JSON otherwise. An unrecognised value is treated as
             "auto" and reported with a warning once the sinks are up.
-        otel_tracing: Compose OTLP span export in (default True), so an app that
-            calls this and nothing else gets distributed tracing -- matching
-            scalo-rs, which wires spans at logger setup. Set False for a context
-            that must not start an exporter thread. Switching it off in config
+        otel_tracing: Compose OTLP span export in (default True), so the
+            spans the app opens are exported, as scalo-rs does at its logger
+            setup. Set False for a context that must not start an exporter
+            thread. Switching it off in config
             (``otel_tracing.enabled: false`` or a blank endpoint) is the normal
             way to opt out; this argument is for callers that cannot reach it.
         service_name: ``service.name`` for the span resource, and ``service`` on
-            each JSON line. Without it both are left unset rather than defaulted,
-            because a package-name default would report every service in the
-            fleet as "scalo".
+            each JSON line. Without it a JSON line has no ``service``, and the
+            spans take ``OTEL_SERVICE_NAME`` or ``otel_tracing.service_name``.
         service_version: ``version`` on each JSON line, unset when None.
         intercept_stdlib: Route stdlib ``logging`` records through these sinks.
             - None (default): Read from config (``logging.intercept_stdlib``,
