@@ -99,6 +99,7 @@ async def test_a_retried_transport_error_logs_class_only(caplog, closed_port, us
 
     [record] = _retry_records(caplog)
     assert getattr(record, "stamina.caused_by") == "ConnectError"
+    assert USER_ID not in " ".join(str(v) for v in vars(record).values())
 
 
 def _cause_chain(exc: BaseException) -> list[type[BaseException]]:

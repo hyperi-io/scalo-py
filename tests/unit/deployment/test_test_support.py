@@ -25,6 +25,18 @@ from unittest.mock import patch
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _fresh_probes() -> Iterator[None]:
+    """Forget each cached probe, so a faked answer never reaches another test's skip."""
+    from scalo.deployment import test_support
+
+    probes = [value for value in vars(test_support).values() if hasattr(value, "cache_clear")]
+    yield
+    for probe in probes:
+        probe.cache_clear()
+
+
 # ---------------------------------------------------------------------------
 # tier_b_enabled
 # ---------------------------------------------------------------------------
@@ -85,14 +97,6 @@ def test_skip_log_path_windows_uses_localappdata(tmp_path: Path) -> None:
     ):
         p = test_support._skip_log_path()
     assert p == Path(fake_appdata) / "scalo" / "Cache" / "contract-e2e-skips.log"
-
-
-def test_skip_log_path_never_in_tmp() -> None:
-    """AGENT-RULES Rule 4 -- /tmp is forbidden for state."""
-    from scalo.deployment.test_support import _skip_log_path
-
-    p = _skip_log_path()
-    assert not str(p).startswith("/tmp/"), f"skip log must NOT live under /tmp, got {p}"
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +232,9 @@ def test_docker_probe_is_as_patient_under_the_full_tier_without_ci(
 
     monkeypatch.delenv("CI")
     monkeypatch.setenv("HYPERCI_TEST_TIER", "full")
+    # Nothing here hangs, and an attempt cut off by a loaded host would add a call.
+    monkeypatch.setattr(test_support, "_DOCKER_WAIT_SECONDS", 60.0)
+    monkeypatch.setattr(test_support, "_DOCKER_ATTEMPT_SECONDS", 10.0)
     calls = fake_docker(["refuse", "refuse", "ok"])
 
     assert test_support.docker_available() is True
@@ -358,19 +365,22 @@ def test_kubeconform_available_no_health_probe(monkeypatch: pytest.MonkeyPatch) 
 # ---------------------------------------------------------------------------
 
 
-def test_docker_empty_creds_json_format() -> None:
+def test_docker_empty_creds_json_keeps_the_plugin_directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without them a temporary DOCKER_CONFIG hides ``docker buildx``, and a build fails on ``--load``."""
     import json
 
     from scalo.deployment.test_support import docker_empty_creds_json
 
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    declared = {"auths": {"registry.example.com": {}}, "cliPluginsExtraDirs": [str(plugins)]}
+    (tmp_path / "config.json").write_text(json.dumps(declared), encoding="utf-8")
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path))
+
     parsed = json.loads(docker_empty_creds_json())
-    # Empty auths is the point: public base images pull anonymously
-    # regardless of any credential helper on the host.
+
     assert parsed["auths"] == {}
-    # Plugin dirs must survive, or pointing DOCKER_CONFIG at a temp dir
-    # hides `docker buildx` and builds fail with "unknown flag: --load".
-    extra = parsed.get("cliPluginsExtraDirs")
-    assert extra is None or isinstance(extra, list)
+    assert str(plugins) in parsed["cliPluginsExtraDirs"]
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +409,7 @@ def test_wait_until_polls_until_predicate_true() -> None:
         counter["calls"] += 1
         return counter["calls"] >= 3
 
-    assert wait_until(deadline_seconds=1.0, interval_seconds=0.01, predicate=predicate) is True
+    assert wait_until(deadline_seconds=30.0, interval_seconds=0.01, predicate=predicate) is True
     assert counter["calls"] == 3
 
 

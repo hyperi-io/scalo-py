@@ -108,6 +108,76 @@ class TestNullMetricsManager:
             pass
 
 
+def _app(manager: MetricsManager) -> AppMetrics:
+    return AppMetrics(manager, version="1.0.0", commit="def456")
+
+
+# What a call records: the group, the call, then each series and its value
+_RECORDED = [
+    (_app, lambda g: g.record_received(10), {"records_received_total": 10}),
+    (_app, lambda g: g.record_processed(5), {"records_processed_total": 5}),
+    (_app, lambda g: g.record_error(1), {"records_error_total": 1}),
+    (_app, lambda g: g.record_bytes_received(1024), {"bytes_received_total": 1024}),
+    (_app, lambda g: g.record_bytes_written(2048), {"bytes_written_total": 2048}),
+    (_app, lambda g: g.set_memory(used=512, limit=1024), {"memory_used_bytes": 512, "memory_limit_bytes": 1024}),
+    (_app, lambda g: g.record_config_reload("error"), {'config_reloads_total{result="error"}': 1}),
+    (
+        BufferMetrics,
+        lambda g: g.set_buffer_state(bytes_val=4096, records=100),
+        {"buffer_bytes": 4096, "buffer_records": 100},
+    ),
+    (
+        BufferMetrics,
+        lambda g: g.record_flush(duration_seconds=0.042, trigger="size"),
+        {
+            "buffer_flush_total": 1,
+            "buffer_flush_duration_seconds_sum": 0.042,
+            'buffer_flush_trigger_total{trigger="size"}': 1,
+        },
+    ),
+    (ConsumerMetrics, lambda g: g.record_poll_duration(0.015), {"consumer_poll_duration_seconds_sum": 0.015}),
+    (ConsumerMetrics, lambda g: g.record_offsets_committed(), {"offsets_committed_total": 1}),
+    (
+        SinkMetrics,
+        lambda g: g.record_duration(backend="clickhouse", duration_seconds=0.015),
+        {'sink_duration_seconds_sum{backend="clickhouse"}': 0.015},
+    ),
+    (SinkMetrics, lambda g: g.record_error(backend="clickhouse"), {'sink_errors_total{backend="clickhouse"}': 1}),
+    (SinkMetrics, lambda g: g.record_bytes_sent(fmt="json", nbytes=2048), {'bytes_sent_total{format="json"}': 2048}),
+    (SinkMetrics, lambda g: g.set_concurrent_inserts(3), {"concurrent_inserts": 3}),
+    (
+        CircuitBreakerMetrics,
+        lambda g: [g.set_state(target=state, state=state) for state in ("closed", "open", "half_open")],
+        {
+            'circuit_breaker_state{target="closed"}': 0,
+            'circuit_breaker_state{target="open"}': 1,
+            'circuit_breaker_state{target="half_open"}': 2,
+        },
+    ),
+    (
+        CircuitBreakerMetrics,
+        lambda g: g.record_transition(target="db", to_state="open"),
+        {'circuit_breaker_transitions_total{target="db",to_state="open"}': 1},
+    ),
+    (BackpressureMetrics, lambda g: g.record_event(), {"backpressure_events_total": 1}),
+    (BackpressureMetrics, lambda g: g.record_duration(0.5), {"backpressure_duration_seconds_total": 0.5}),
+]
+
+
+@pytest.mark.parametrize(("group", "record", "expected"), _RECORDED, ids=[next(iter(row[2])) for row in _RECORDED])
+def test_a_group_records_the_value_it_is_given(mgr: MetricsManager, group, record, expected):
+    record(group(mgr))
+    series = dict(line.rsplit(" ", 1) for line in mgr.metrics_text.splitlines() if not line.startswith("#"))
+    assert {name: float(series.get(name, "nan")) for name in expected} == expected
+
+
+def test_start_time_is_when_the_group_was_made(mgr: MetricsManager):
+    before = time.time()
+    _app(mgr)
+    series = dict(line.rsplit(" ", 1) for line in mgr.metrics_text.splitlines() if not line.startswith("#"))
+    assert before <= float(series["start_time_seconds"]) <= time.time()
+
+
 class TestAppMetrics:
     """Test AppMetrics group -- mandatory for all services."""
 
@@ -125,63 +195,6 @@ class TestAppMetrics:
         samples = [(sample.labels, sample.value) for sample in families["info"].samples]
         assert samples == [({"version": "1.2.3", "commit": "abc123"}, 1.0)]
 
-    def test_record_received(self, mgr: MetricsManager):
-        """record_received increments records_received_total counter."""
-        app = AppMetrics(mgr, version="1.0.0", commit="def456")
-        app.record_received(10)
-        output = mgr.metrics_text
-        assert "records_received_total" in output
-
-    def test_record_processed(self, mgr: MetricsManager):
-        """record_processed increments records_processed_total counter."""
-        app = AppMetrics(mgr, version="1.0.0", commit="def456")
-        app.record_processed(5)
-        output = mgr.metrics_text
-        assert "records_processed_total" in output
-
-    def test_record_error(self, mgr: MetricsManager):
-        """record_error increments records_error_total counter."""
-        app = AppMetrics(mgr, version="1.0.0", commit="def456")
-        app.record_error(1)
-        output = mgr.metrics_text
-        assert "records_error_total" in output
-
-    def test_record_bytes_received(self, mgr: MetricsManager):
-        """record_bytes_received increments bytes_received_total counter."""
-        app = AppMetrics(mgr, version="1.0.0", commit="def456")
-        app.record_bytes_received(1024)
-        output = mgr.metrics_text
-        assert "bytes_received_total" in output
-
-    def test_record_bytes_written(self, mgr: MetricsManager):
-        """record_bytes_written increments bytes_written_total counter."""
-        app = AppMetrics(mgr, version="1.0.0", commit="def456")
-        app.record_bytes_written(2048)
-        output = mgr.metrics_text
-        assert "bytes_written_total" in output
-
-    def test_set_memory(self, mgr: MetricsManager):
-        """set_memory sets memory_used_bytes and memory_limit_bytes gauges."""
-        app = AppMetrics(mgr, version="1.0.0", commit="def456")
-        app.set_memory(used=512_000_000, limit=1_073_741_824)
-        output = mgr.metrics_text
-        assert "memory_used_bytes" in output
-        assert "memory_limit_bytes" in output
-
-    def test_record_config_reload(self, mgr: MetricsManager):
-        """record_config_reload increments config_reloads_total with result label."""
-        app = AppMetrics(mgr, version="1.0.0", commit="def456")
-        app.record_config_reload("success")
-        app.record_config_reload("error")
-        output = mgr.metrics_text
-        assert "config_reloads_total" in output
-
-    def test_start_time_set(self, mgr: MetricsManager):
-        """start_time_seconds gauge is set on construction."""
-        AppMetrics(mgr, version="1.0.0", commit="def456")
-        output = mgr.metrics_text
-        assert "start_time_seconds" in output
-
 
 class TestBufferMetrics:
     """Test BufferMetrics group -- for receiver, loader, archiver."""
@@ -190,23 +203,6 @@ class TestBufferMetrics:
         """BufferMetrics registers all buffer metrics on construction."""
         buf = BufferMetrics(mgr)
         assert buf is not None
-
-    def test_set_buffer_state(self, mgr: MetricsManager):
-        """set_buffer_state sets bytes and records gauges."""
-        buf = BufferMetrics(mgr)
-        buf.set_buffer_state(bytes_val=4096, records=100)
-        output = mgr.metrics_text
-        assert "buffer_bytes" in output
-        assert "buffer_records" in output
-
-    def test_record_flush(self, mgr: MetricsManager):
-        """record_flush increments counter and observes duration histogram."""
-        buf = BufferMetrics(mgr)
-        buf.record_flush(duration_seconds=0.042, trigger="size")
-        output = mgr.metrics_text
-        assert "buffer_flush_total" in output
-        assert "buffer_flush_duration_seconds" in output
-        assert "buffer_flush_trigger_total" in output
 
     def test_custom_buckets(self, mgr: MetricsManager):
         """BufferMetrics accepts custom histogram buckets."""
@@ -260,20 +256,6 @@ class TestConsumerMetrics:
         samples = [(s.labels, s.value) for s in families[family].samples if not s.name.endswith("_created")]
         assert samples == [(labels, value)]
 
-    def test_record_poll_duration(self, mgr: MetricsManager):
-        """record_poll_duration observes consumer_poll_duration_seconds histogram."""
-        consumer = ConsumerMetrics(mgr)
-        consumer.record_poll_duration(0.015)
-        output = mgr.metrics_text
-        assert "consumer_poll_duration_seconds" in output
-
-    def test_record_offsets_committed(self, mgr: MetricsManager):
-        """record_offsets_committed increments offsets_committed_total counter."""
-        consumer = ConsumerMetrics(mgr)
-        consumer.record_offsets_committed()
-        output = mgr.metrics_text
-        assert "offsets_committed_total" in output
-
 
 class TestSecretsMetrics:
     """SecretsMetrics writes scalo-rs's three unlabelled secrets counters."""
@@ -308,34 +290,6 @@ class TestSinkMetrics:
         sink = SinkMetrics(mgr)
         assert sink is not None
 
-    def test_record_duration(self, mgr: MetricsManager):
-        """record_duration observes sink_duration_seconds with backend label."""
-        sink = SinkMetrics(mgr)
-        sink.record_duration(backend="clickhouse", duration_seconds=0.015)
-        output = mgr.metrics_text
-        assert "sink_duration_seconds" in output
-
-    def test_record_error(self, mgr: MetricsManager):
-        """record_error increments sink_errors_total with backend label."""
-        sink = SinkMetrics(mgr)
-        sink.record_error(backend="clickhouse")
-        output = mgr.metrics_text
-        assert "sink_errors_total" in output
-
-    def test_record_bytes_sent(self, mgr: MetricsManager):
-        """record_bytes_sent increments bytes_sent_total with format label."""
-        sink = SinkMetrics(mgr)
-        sink.record_bytes_sent(fmt="json", nbytes=2048)
-        output = mgr.metrics_text
-        assert "bytes_sent_total" in output
-
-    def test_set_concurrent_inserts(self, mgr: MetricsManager):
-        """set_concurrent_inserts sets concurrent_inserts gauge."""
-        sink = SinkMetrics(mgr)
-        sink.set_concurrent_inserts(3)
-        output = mgr.metrics_text
-        assert "concurrent_inserts" in output
-
 
 class TestCircuitBreakerMetrics:
     """Test CircuitBreakerMetrics group."""
@@ -345,28 +299,6 @@ class TestCircuitBreakerMetrics:
         cb = CircuitBreakerMetrics(mgr)
         assert cb is not None
 
-    def test_set_state(self, mgr: MetricsManager):
-        """set_state sets circuit_breaker_state gauge for a target."""
-        cb = CircuitBreakerMetrics(mgr)
-        cb.set_state(target="db.events", state="open")
-        output = mgr.metrics_text
-        assert "circuit_breaker_state" in output
-
-    def test_record_transition(self, mgr: MetricsManager):
-        """record_transition increments circuit_breaker_transitions_total."""
-        cb = CircuitBreakerMetrics(mgr)
-        cb.record_transition(target="db.events", to_state="open")
-        output = mgr.metrics_text
-        assert "circuit_breaker_transitions_total" in output
-
-    def test_state_values(self, mgr: MetricsManager):
-        """State strings map to correct numeric values: closed=0, open=1, half_open=2."""
-        cb = CircuitBreakerMetrics(mgr)
-        # Should not raise for any valid state
-        cb.set_state(target="db1", state="closed")
-        cb.set_state(target="db2", state="open")
-        cb.set_state(target="db3", state="half_open")
-
 
 class TestBackpressureMetrics:
     """Test BackpressureMetrics group."""
@@ -375,20 +307,6 @@ class TestBackpressureMetrics:
         """BackpressureMetrics registers backpressure metrics on construction."""
         bp = BackpressureMetrics(mgr)
         assert bp is not None
-
-    def test_record_event(self, mgr: MetricsManager):
-        """record_event increments backpressure_events_total counter."""
-        bp = BackpressureMetrics(mgr)
-        bp.record_event()
-        output = mgr.metrics_text
-        assert "backpressure_events_total" in output
-
-    def test_record_duration(self, mgr: MetricsManager):
-        """record_duration increments backpressure_duration_seconds_total counter."""
-        bp = BackpressureMetrics(mgr)
-        bp.record_duration(0.5)
-        output = mgr.metrics_text
-        assert "backpressure_duration_seconds_total" in output
 
 
 class TestGroupsReExports:

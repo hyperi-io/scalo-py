@@ -508,8 +508,8 @@ class TestRegisterGauge:
         finally:
             sp.stop_gauge()
 
-    @pytest.mark.parametrize("interval", [0, -1.0])
-    def test_non_positive_interval_is_refused(self, interval):
+    @pytest.mark.parametrize("interval", [0, -1.0, float("nan"), float("inf")])
+    def test_an_interval_that_cannot_be_waited_is_refused(self, interval):
         sp = ScalingPressure()
         with pytest.raises(ValueError, match="interval"):
             sp.register_gauge(object(), interval=interval)

@@ -173,59 +173,9 @@ class TestEnvVarOverrides:
         metrics = create_metrics("env-test-override", backend="prometheus")
         assert metrics.backend_name == "prometheus"
 
-    def test_otel_endpoint_env_var(self, monkeypatch):
-        """OTEL_EXPORTER_OTLP_ENDPOINT env var is respected."""
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://custom-collector:4317")
-
-        from scalo.metrics.opentelemetry_backend import OpenTelemetryBackend
-
-        backend = OpenTelemetryBackend("env-test-endpoint")
-        assert backend.enabled
-
-    def test_otel_protocol_env_var(self, monkeypatch):
-        """OTEL_EXPORTER_OTLP_PROTOCOL env var is respected."""
-        monkeypatch.setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http")
-
-        from scalo.metrics.opentelemetry_backend import OpenTelemetryBackend
-
-        backend = OpenTelemetryBackend("env-test-protocol")
-        assert backend.enabled
-
 
 class TestConfigOverrides:
     """Test configuration dict overrides for OpenTelemetry backend."""
-
-    def test_custom_endpoint(self):
-        """Custom endpoint in config is used."""
-        config = {
-            "opentelemetry": {
-                "endpoint": "http://my-collector:4317",
-            }
-        }
-        metrics = create_metrics("config-test-ep", backend="opentelemetry", backend_config=config)
-        assert metrics.enabled
-        assert metrics.backend_name == "opentelemetry"
-
-    def test_http_protocol(self):
-        """HTTP protocol creates HTTP OTLP exporter."""
-        config = {
-            "opentelemetry": {
-                "protocol": "http",
-                "endpoint": "http://my-collector:4318",
-            }
-        }
-        metrics = create_metrics("config-test-http", backend="opentelemetry", backend_config=config)
-        assert metrics.enabled
-
-    def test_custom_export_interval(self):
-        """Custom export interval is applied to OTLP reader."""
-        config = {
-            "opentelemetry": {
-                "export_interval_millis": 5000,
-            }
-        }
-        metrics = create_metrics("config-test-interval", backend="opentelemetry", backend_config=config)
-        assert metrics.enabled
 
     def test_auto_convert_names_disabled(self):
         """auto_convert_names: false disables metric name conversion."""
@@ -393,3 +343,53 @@ def test_label_values_are_the_text_prometheus_holds(convert):
         assert 'file="bad\\\\udc80"' in counted
     finally:
         metrics.stop_auto_update()
+
+
+_ENDPOINT = "http://127.0.0.1:9"
+
+
+@pytest.mark.parametrize(
+    ("env", "config", "expected"),
+    [
+        pytest.param({}, {}, ("grpc", "http://localhost:4317", 60_000), id="defaults"),
+        pytest.param({}, {"endpoint": _ENDPOINT}, ("grpc", _ENDPOINT, 60_000), id="config-endpoint"),
+        pytest.param({"OTEL_EXPORTER_OTLP_ENDPOINT": _ENDPOINT}, {}, ("grpc", _ENDPOINT, 60_000), id="env-endpoint"),
+        pytest.param(
+            {"OTEL_EXPORTER_OTLP_ENDPOINT": _ENDPOINT},
+            {"endpoint": "http://127.0.0.1:10"},
+            ("grpc", _ENDPOINT, 60_000),
+            id="env-beats-config",
+        ),
+        pytest.param({}, {"protocol": "http"}, ("http", "http://localhost:4318", 60_000), id="config-protocol"),
+        pytest.param(
+            {"OTEL_EXPORTER_OTLP_PROTOCOL": "http"}, {}, ("http", "http://localhost:4318", 60_000), id="env-protocol"
+        ),
+        pytest.param(
+            {}, {"export_interval_millis": 5000}, ("grpc", "http://localhost:4317", 5000), id="config-interval"
+        ),
+    ],
+)
+def test_a_setting_reaches_the_otlp_exporter(config_endpoint_wins, monkeypatch, env, config, expected):
+    from scalo.metrics import opentelemetry_backend
+
+    monkeypatch.delenv("OTEL_EXPORTER_OTLP_PROTOCOL", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    built = []
+    create = opentelemetry_backend._create_otlp_exporter
+
+    def recording(protocol, endpoint, *rest):
+        built.append((protocol, endpoint))
+        return create(protocol, endpoint, *rest)
+
+    monkeypatch.setattr(opentelemetry_backend, "_create_otlp_exporter", recording)
+    metrics = config_endpoint_wins(
+        create_metrics("otlp-setting", backend="opentelemetry", backend_config={"opentelemetry": config})
+    )
+    (interval,) = [
+        reader._export_interval_millis
+        for reader in metrics._backend._provider._metric_readers
+        if hasattr(reader, "_export_interval_millis")
+    ]
+    assert (*built[0], interval) == expected
+    assert len(built) == 1
