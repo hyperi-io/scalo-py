@@ -117,7 +117,7 @@ snap = pressure.snapshot()
 # )
 ```
 
-`PressureSnapshot` is frozen, so a structured-log line or a test assertion gets one consistent read of the state. It has no custom slot, though `overall` includes it. `snapshot().overall` is not clamped to 100 the way `calculate()` is, so weights summing to 1.001 can read up to 100.1.
+`PressureSnapshot` is frozen, so a structured-log line or a test assertion gets one consistent read of the state. It has no custom slot, though `overall` includes it.
 
 ## Exposing as a Prometheus gauge
 
