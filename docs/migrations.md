@@ -48,6 +48,12 @@ On Linux and macOS outside a container, `ensure_directories` makes a `temp_dir` 
 
 **Consumer adjustment** -- don't share that directory with another user's process.
 
+## 2.32.57 -- A log message is scrubbed with its fields (BEHAVIOUR CHANGE)
+
+A field such as `type="debit card"` masks a card number in the message beside it. A message that is one JSON object or array has the value of a `{"name": "DB_PASSWORD", "value": ...}` entry masked, and past `max_line_bytes` it reads `<elided>`.
+
+**Consumer adjustment** -- none, unless a test or parser matches such a message.
+
 ## 2.32.57 -- `LOG_LEVEL_OPTION` and `ENV_OPTION` have no default (BEHAVIOUR CHANGE)
 
 They give `None` when neither the flag nor its variable (`LOG_LEVEL`, `ENVIRONMENT`) is set. The defaults were `INFO` and `dev`, which hid the config's value.

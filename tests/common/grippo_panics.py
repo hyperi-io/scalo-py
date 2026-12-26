@@ -28,6 +28,10 @@ class PanicsOnScrub:
         """Panic, as grippo's Rust code would."""
         raise PanicError("scrub")
 
+    def scrub_text_or_none(self, *args, **kwargs):
+        """Panic, as grippo's Rust code would."""
+        raise PanicError("scrub")
+
     def scrub_value(self, *args, **kwargs):
         """Panic, as grippo's Rust code would."""
         raise PanicError("scrub")
