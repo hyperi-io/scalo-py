@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Enforce hyperi-ci push instead of bare git push
 # hyperi-ci push sets HYPERCI_PUSH=1 before calling git push
+# A contributor without hyperi-ci pushes as usual
 
-if [ "${HYPERCI_PUSH:-}" = "1" ]; then
+if [ "${HYPERCI_PUSH:-}" = "1" ] || ! command -v hyperi-ci >/dev/null 2>&1; then
     exit 0
 fi
 
