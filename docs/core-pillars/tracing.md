@@ -106,13 +106,7 @@ A section with an unknown key, a file that can't be read, or a `tls` section bes
 
 ## Beside FastAPI and scalo-rs
 
-fastapi 0.142+ reads `OTEL_EXPORTER_OTLP_ENDPOINT` as the app starts and adds span, metric and log exporters of its making to the providers scalo installed. It builds http/protobuf exporters and no others, and with `OTEL_EXPORTER_OTLP_PROTOCOL` unset it assumes http/protobuf whatever the port. Pointed at scalo's default gRPC collector on 4317, each of its span exports ends in "Failed to export spans batch due to timeout, max retries or shutdown", logged beside scalo's gRPC exporter.
-
-Turn FastAPI's environment setup off. Its request spans still record, into scalo's provider:
-
-```python
-app = FastAPI(telemetry={"auto_configure": False})
-```
+FastAPI records its request spans into scalo's provider. Leave its `auto_configure` setting off, as it is by default, and don't set `FASTAPI_OTEL_AUTO_CONFIGURE=true`. Either one adds FastAPI's http/protobuf exporters beside scalo's, and those fail against a gRPC collector.
 
 Against scalo-rs: scalo-rs filters its export path (tonic, hyper, h2) out of the OTel
 layer, because those crates emit `tracing` spans and feeding them to the

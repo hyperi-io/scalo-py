@@ -21,8 +21,7 @@ Quick start::
     from scalo.health import create_health_router, HealthManager
 
     manager = HealthManager()
-    # Otherwise fastapi 0.142+ adds http/protobuf exporters that fail against a gRPC collector.
-    app = FastAPI(telemetry={"auto_configure": False})
+    app = FastAPI()
     app.include_router(create_health_router(manager))
 
     # After initialisation completes:

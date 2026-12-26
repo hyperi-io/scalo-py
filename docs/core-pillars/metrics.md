@@ -244,8 +244,7 @@ At shutdown, the backend's `atexit` hook flushes pending metrics, with the SDK's
 from fastapi import FastAPI, Response
 from scalo.metrics import create_metrics
 
-# fastapi 0.142+ otherwise reads OTEL_EXPORTER_OTLP_ENDPOINT and adds http/protobuf exporters, which fail against a gRPC collector.
-app = FastAPI(telemetry={"auto_configure": False})
+app = FastAPI()
 m = create_metrics("my_service")
 
 @app.get("/metrics")
@@ -267,13 +266,12 @@ A request with a template that cannot be written without a request value is labe
 
 Two cases stay inside the route table's bound but are not exact. A typed value written in a non-canonical form (`/items/007` on `{x:int}`, `1.50` on a float, an uppercase UUID) is `__unresolved__`, so one route can show under two labels. A mount inside an included router that shares its path with a mount outside it takes the outside mount's template, or `__unresolved__` where their parameter names differ.
 
-fastapi 0.142+ records the same instrument itself, so turn its copy off
-or every request is counted twice:
+FastAPI records the same instrument itself, so turn its copy off or every request is counted twice:
 
 ```python
 from scalo.metrics.http_server import HttpServerMetricsMiddleware
 
-app = FastAPI(telemetry={"auto_configure": False, "metrics": False})
+app = FastAPI(telemetry={"metrics": False})
 app.add_middleware(HttpServerMetricsMiddleware, metrics=m)
 ```
 
