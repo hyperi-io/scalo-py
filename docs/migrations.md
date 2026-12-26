@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.58 -- A Kafka consumer checks a full queue again after 50 ms (BEHAVIOUR CHANGE)
+
+`CONSUMER_DEFAULTS` sets `fetch.queue.backoff.ms: 50`. librdkafka's default is 1000, so an app that emptied the queue sooner had nothing to read for up to a second.
+
+**Consumer adjustment** -- none. An app that sets `fetch.queue.backoff.ms` keeps its value.
+
 ## 2.32.57 -- scalo installs no `curl`, `netcat` or `ping` in a production image (BEHAVIOUR CHANGE)
 
 The runtime stage installs `ca-certificates` and the packages the contract lists. Its `HEALTHCHECK` and the compose fragment's use bash builtins. A development image keeps the tools.

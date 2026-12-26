@@ -58,6 +58,14 @@ class TestDefaults:
 
         assert CONSUMER_DEFAULTS["partition.assignment.strategy"] == "cooperative-sticky"
 
+    @pytest.mark.parametrize("name", ["KafkaConsumer", "AsyncKafkaConsumer"])
+    @pytest.mark.parametrize(("given", "backoff"), [({}, 50), ({"fetch.queue.backoff.ms": 1000}, 1000)])
+    def test_a_consumer_checks_a_full_queue_again_after_50_ms_or_the_apps_own_value(self, name, given, backoff):
+        import scalo.kafka
+
+        consumer = getattr(scalo.kafka, name)({**_NO_BROKER, **given}, "loaders")
+        assert consumer._config["fetch.queue.backoff.ms"] == backoff
+
     @pytest.mark.parametrize("user_key", ["message.timeout.ms", "delivery.timeout.ms"])
     def test_a_user_delivery_timeout_replaces_the_default_under_either_name(self, user_key):
         """librdkafka takes whichever of the pair it applies last, so only the user's may survive."""

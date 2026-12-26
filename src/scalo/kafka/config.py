@@ -86,6 +86,8 @@ CONSUMER_DEFAULTS: dict[str, Any] = {
     # Fetch settings
     "fetch.min.bytes": 1,  # Return immediately with any data
     "fetch.wait.max.ms": 500,  # Max wait for fetch.min.bytes (librdkafka naming)
+    # librdkafka's 1000 leaves a consumer that emptied a full queue with nothing to read for up to a second.
+    "fetch.queue.backoff.ms": 50,
     # Incremental rebalances. librdkafka refuses a group whose members mix this with range or roundrobin.
     "partition.assignment.strategy": "cooperative-sticky",
 }
