@@ -3,6 +3,16 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.58](https://github.com/hyperi-io/scalo-py/compare/v2.32.57...v2.32.58) (2026-12-26)
+
+### Bug Fixes
+
+* **deployment:** fetch an APT repo's signing key in a separate stage ([2e2f609](https://github.com/hyperi-io/scalo-py/commit/2e2f609176c21d7c033ec800f716a5a4635a34f1))
+* **deployment:** reject APT repos that share a keyring name ([152e879](https://github.com/hyperi-io/scalo-py/commit/152e879d53e5eab28d84f9ac30209fa191084ab2))
+* **deployment:** trust only the pinned key of an APT repo ([6760fc6](https://github.com/hyperi-io/scalo-py/commit/6760fc625f4a9cf01017065120740d7ac2d12e26))
+* **deps:** raise grippo to 0.5.12 ([af80071](https://github.com/hyperi-io/scalo-py/commit/af80071a2ad811ba0daff2e8b35f09dac69b3091))
+* **kafka:** set fetch queue backoff to 50 ms ([a0f62e5](https://github.com/hyperi-io/scalo-py/commit/a0f62e5d62fd257c7e440a60c7981b7ce0085aab))
+
 ## [2.32.57](https://github.com/hyperi-io/scalo-py/compare/v2.32.56...v2.32.57) (2026-12-26)
 
 ### Bug Fixes
