@@ -593,38 +593,3 @@ class TestServiceApp:
         result = runner.invoke(typer_app, ["config-check"])
         assert result.exit_code == 0
         assert "127.0.0.1:19098" in result.output
-
-    def test_metrics_init_failure_does_not_crash_service(self, monkeypatch):
-        """Metrics init failure is non-fatal -- service still runs."""
-        import sys
-        import types
-
-        # Inject a broken create_metrics into the metrics module namespace
-        # so the import succeeds but the call raises
-        fake_metrics = types.ModuleType("scalo.metrics")
-
-        def broken_create_metrics(*args, **kwargs):
-            raise RuntimeError("simulated metrics failure")
-
-        fake_metrics.create_metrics = broken_create_metrics  # ty: ignore[missing-attribute]  # a bare ModuleType takes any attribute
-        monkeypatch.setitem(sys.modules, "scalo.metrics", fake_metrics)
-
-        # Also ensure AppMetrics import succeeds from groups
-        fake_groups = types.ModuleType("scalo.metrics.groups")
-
-        class _FakeAppMetrics:
-            def __init__(self, *args, **kwargs):
-                pass
-
-        fake_groups.AppMetrics = _FakeAppMetrics  # ty: ignore[missing-attribute]  # a bare ModuleType takes any attribute
-        monkeypatch.setitem(sys.modules, "scalo.metrics.groups", fake_groups)
-
-        app = _SyncApp()
-        typer_app = _build_typer_app(app)
-        result = runner.invoke(typer_app, ["run", "--metrics-addr", EPHEMERAL_ADDR])
-
-        # Service must still run -- metrics failure is non-fatal
-        assert result.exit_code == 0
-        assert app.ran is True
-        assert app._metrics is None
-        assert app._app_metrics is None

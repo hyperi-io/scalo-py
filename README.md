@@ -56,7 +56,7 @@ Every extra is listed in [docs/extras-flags.md](docs/extras-flags.md). Each secr
 
 ## Wired together
 
-That's the bit you'd otherwise build yourself. Config, logging and the metrics manager are global, so nothing gets passed around. A `ServiceApp` subclass gets `run`, `version` and `config-check` commands, and you parse no arguments. The deployment contract you declare beside the config writes your Dockerfile and drives the scalo-service chart that renders your Kubernetes objects.
+That's the bit you'd otherwise build yourself. Config and logging are global, so nothing gets passed around. A `ServiceApp` subclass gets `run`, `version` and `config-check` commands, and you parse no arguments. `run` serves health probes, and metrics with the `metrics` extra. The deployment contract you declare beside the config writes your Dockerfile and drives the scalo-service chart that renders your Kubernetes objects.
 
 scalo-py is the control plane: APIs, UI backends, orchestrators, CLI tools and integration glue. [scalo-rs](https://github.com/hyperi-io/scalo-rs) is the data plane half in Rust, for the hot path, with the same conventions and a different API.
 

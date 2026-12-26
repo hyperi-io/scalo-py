@@ -271,6 +271,7 @@ class TestImportWithoutMetricsExtra:
             "psutil", "prometheus_client", "opentelemetry", backend=backend, service=service
         )
         logged = result.stdout + result.stderr
+        assert "metrics initialisation failed" not in logged
         assert result.returncode == 0, logged
         assert "OK" in result.stdout, logged
         assert logged.count("OpenTelemetry backend not available") == errors, logged

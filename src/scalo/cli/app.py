@@ -54,6 +54,7 @@ from .version_info import VersionInfo
 
 if TYPE_CHECKING:
     from scalo.config.managed import ManagedSource
+    from scalo.metrics import MetricsManager
 
 DEFAULT_METRICS_ADDR = "0.0.0.0:9090"
 
@@ -346,7 +347,7 @@ class ServiceApp(ABC):
     def __init__(self) -> None:
         self._common_args = CommonArgs()
         self._metrics: Any = None
-        """MetricsManager instance, set automatically by _handle_run() if metrics extra is installed."""
+        """MetricsManager, set by _handle_run(). Use metrics() to reach it."""
         self._app_metrics: Any = None
         """AppMetrics instance, set automatically by _handle_run() if metrics extra is installed."""
         self._health: Any = None
@@ -372,6 +373,23 @@ class ServiceApp(ABC):
 
             self._health = HealthManager()
         return self._health
+
+    def metrics(self) -> MetricsManager:
+        """Return the ``MetricsManager`` served on the observability port, once ``run`` has made it.
+
+        A second ``create_metrics()`` in the process has its OpenTelemetry settings ignored::
+
+            def run_service(self, config):
+                greetings = self.metrics().counter("greetings_total", "Greetings sent")
+
+        Without ``scalo[metrics]``, or after metrics failed to start, its metrics record nothing.
+
+        Raises:
+            RuntimeError: ``run`` hasn't made it yet.
+        """
+        if self._metrics is None:
+            raise RuntimeError("no metrics manager yet: the run command makes it before run_service")
+        return self._metrics
 
     @abstractmethod
     def version_info(self) -> VersionInfo:
@@ -663,11 +681,11 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
         # makes, so the two cannot disagree about whether the config is usable.
         _run_check_config(service_app, config)
 
-        # Auto-init metrics if available (metrics extra installed)
-        try:
-            from scalo.metrics import create_metrics
-            from scalo.metrics.groups import AppMetrics, ResourceMetrics
+        from scalo.metrics import NullMetricsManager, create_metrics
+        from scalo.metrics.groups import AppMetrics, ResourceMetrics
 
+        served_metrics: MetricsManager | None = None
+        try:
             metrics_section = _metrics_section(config)
             otel_section = {str(k).lower(): v for k, v in (metrics_section.get("otel") or {}).items()}
             legacy = metrics_section.get("opentelemetry") or {}
@@ -698,15 +716,11 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
                 args.init_logger(config=config, service_name=service_app.name, service_version=service_version)
             app_metrics = AppMetrics(metrics_manager, info.version, info.commit or "unknown")
             ResourceMetrics(mgr=metrics_manager)
-            service_app._metrics = metrics_manager
+            service_app._metrics = served_metrics = metrics_manager
             service_app._app_metrics = app_metrics
             logger.debug("metrics auto-initialised", service=service_app.name)
-        except ImportError:
-            service_app._metrics = None
-            service_app._app_metrics = None
-            logger.debug("metrics not available (install scalo[metrics])")
         except Exception as e:
-            service_app._metrics = None
+            service_app._metrics = NullMetricsManager(service_app.name)
             service_app._app_metrics = None
             # stderr as well as the logger: this handler also covers the
             # window where logging itself may be the thing that broke.
@@ -725,7 +739,7 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
             try:
                 service_app._observability = _serve_observability(
                     health=service_app.health(),
-                    metrics=service_app._metrics,
+                    metrics=served_metrics,
                     addr=metrics_addr,
                 )
             except OSError as exc:
