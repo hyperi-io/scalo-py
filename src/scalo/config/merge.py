@@ -83,6 +83,7 @@ Usage Examples
     merge_files(["base.yaml", "prod.yaml"], "merged.yaml")
 """
 
+import copy
 import errno
 import json
 import os
@@ -100,8 +101,6 @@ from typing import Any, Literal
 import tomli_w
 import yaml
 from dotenv.parser import parse_stream
-from mergedeep import Strategy
-from mergedeep import merge as deep_merge
 
 from scalo._yaml import safe_load
 
@@ -189,6 +188,68 @@ def detect_file_type(file_path: Path) -> str:
     return "text"
 
 
+def _add(base: Any, top: Any) -> Any:
+    """Return ``top`` merged into ``base``: mappings merge, lists and sets join, anything else is replaced.
+
+    Neither is changed, so merging into one key leaves another key on the same YAML anchor as it was.
+    """
+    if isinstance(base, dict) and isinstance(top, dict):
+        return base | {key: _add(base.get(key), value) for key, value in top.items()}
+    if isinstance(base, list) and isinstance(top, list):
+        return base + copy.deepcopy(top)
+    if isinstance(base, set) and isinstance(top, set):
+        return base | top
+    return copy.deepcopy(top)
+
+
+def _load(path: Path, kind: str, role: str) -> Any:
+    """Read and parse one structured file, an empty YAML file as an empty mapping.
+
+    Raises:
+        PermissionError: The file can't be read.
+        UnicodeDecodeError: The file isn't UTF-8.
+    """
+    try:
+        # TOML forbids a lone carriage return, which newline translation would hide.
+        text = path.read_text(encoding="utf-8", newline="")
+    except PermissionError as e:
+        raise PermissionError(f"Cannot read {role} file {path}: {e}") from e
+    except UnicodeDecodeError as e:
+        raise UnicodeDecodeError(e.encoding, e.object, e.start, e.end, f"Encoding error in {path}") from e
+    if kind == "json":
+        return json.loads(text)
+    if kind == "toml":
+        return tomllib.loads(text)
+    data = safe_load(text)
+    return {} if data is None else data
+
+
+def _load_naming(path: Path, kind: str, role: str) -> Any:
+    """Load as :func:`_load` does, with a parser's error raised as a ``ValueError`` naming the file."""
+    try:
+        return _load(path, kind, role)
+    except OSError, UnicodeDecodeError:
+        raise
+    except Exception as e:
+        raise ValueError(f"Invalid {kind.upper()} in {path}: {e}") from e
+
+
+def _merge_documents(
+    source: Path, source_type: str, target: Path, target_type: str, load: Callable[[Path, str, str], Any] = _load
+) -> dict:
+    """Return the source file's data merged into the target file's, or into nothing where there is no target.
+
+    Raises:
+        ValueError: A file holds something other than a mapping at its top level.
+    """
+    source_data = load(source, source_type, "source")
+    target_data = load(target, target_type, "target") if target.exists() else {}
+    for path, data in ((target, target_data), (source, source_data)):
+        if not isinstance(data, dict):
+            raise ValueError(f"{path} holds a {type(data).__name__} at its top level, and only a mapping can be merged")
+    return _add(_add({}, target_data), source_data)
+
+
 def merge_json(source: Path, target: Path) -> dict:
     """Deep merge JSON files with list concatenation.
 
@@ -196,25 +257,9 @@ def merge_json(source: Path, target: Path) -> dict:
         PermissionError: Cannot read source or target file
         json.JSONDecodeError: Invalid JSON syntax
         UnicodeDecodeError: File encoding issues
+        ValueError: A file has no mapping at its top level
     """
-    try:
-        source_data = json.loads(source.read_text(encoding="utf-8"))
-    except PermissionError as e:
-        raise PermissionError(f"Cannot read source file {source}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise UnicodeDecodeError(e.encoding, e.object, e.start, e.end, f"Encoding error in {source}") from e
-
-    try:
-        target_data = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
-    except PermissionError as e:
-        raise PermissionError(f"Cannot read target file {target}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise UnicodeDecodeError(e.encoding, e.object, e.start, e.end, f"Encoding error in {target}") from e
-
-    # Deep merge with additive strategy (concatenates lists) into a dict the merge fills in place
-    merged: dict = {}
-    deep_merge(merged, target_data, source_data, strategy=Strategy.ADDITIVE)
-    return merged
+    return _merge_documents(source, "json", target, "json")
 
 
 def merge_yaml(source: Path, target: Path) -> dict:
@@ -224,25 +269,9 @@ def merge_yaml(source: Path, target: Path) -> dict:
         PermissionError: Cannot read source or target file
         yaml.YAMLError: Invalid YAML syntax
         UnicodeDecodeError: File encoding issues
+        ValueError: A file has no mapping at its top level
     """
-    try:
-        source_data = safe_load(source.read_text(encoding="utf-8")) or {}
-    except PermissionError as e:
-        raise PermissionError(f"Cannot read source file {source}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise UnicodeDecodeError(e.encoding, e.object, e.start, e.end, f"Encoding error in {source}") from e
-
-    try:
-        target_data = (safe_load(target.read_text(encoding="utf-8")) or {}) if target.exists() else {}
-    except PermissionError as e:
-        raise PermissionError(f"Cannot read target file {target}: {e}") from e
-    except UnicodeDecodeError as e:
-        raise UnicodeDecodeError(e.encoding, e.object, e.start, e.end, f"Encoding error in {target}") from e
-
-    # Deep merge with additive strategy (concatenates lists) into a dict the merge fills in place
-    merged: dict = {}
-    deep_merge(merged, target_data, source_data, strategy=Strategy.ADDITIVE)
-    return merged
+    return _merge_documents(source, "yaml", target, "yaml")
 
 
 def merge_toml(source: Path, target: Path) -> dict:
@@ -251,31 +280,9 @@ def merge_toml(source: Path, target: Path) -> dict:
     Raises:
         PermissionError: Cannot read source or target file
         tomllib.TOMLDecodeError: Invalid TOML syntax
-        OSError: File I/O errors
+        UnicodeDecodeError: File encoding issues
     """
-    try:
-        with open(source, "rb") as f:
-            source_data = tomllib.load(f)
-    except PermissionError as e:
-        raise PermissionError(f"Cannot read source file {source}: {e}") from e
-    except OSError as e:
-        raise OSError(f"Error reading {source}: {e}") from e
-
-    if target.exists():
-        try:
-            with open(target, "rb") as f:
-                target_data = tomllib.load(f)
-        except PermissionError as e:
-            raise PermissionError(f"Cannot read target file {target}: {e}") from e
-        except OSError as e:
-            raise OSError(f"Error reading {target}: {e}") from e
-    else:
-        target_data = {}
-
-    # Deep merge with additive strategy (concatenates arrays) into a dict the merge fills in place
-    merged: dict = {}
-    deep_merge(merged, target_data, source_data, strategy=Strategy.ADDITIVE)
-    return merged
+    return _merge_documents(source, "toml", target, "toml")
 
 
 def merge_gitignore(source: Path, target: Path) -> list[str]:
@@ -400,25 +407,9 @@ def _merge_ini(source: str, target: str) -> str:
     return "".join(f"{line}\n" for line in out)
 
 
-def _load_structured(path: Path, kind: str) -> Any:
-    text = path.read_text(encoding="utf-8")
-    if kind == "json":
-        return json.loads(text)
-    if kind == "toml":
-        return tomllib.loads(text)
-    return safe_load(text) or {}
-
-
 def _merge_structured(source: Path, source_type: str, target: Path, target_type: str) -> str:
     """Deep merge ``source`` into ``target``, each read in its own format, and return the target's format."""
-    if source_type == target_type:
-        merge = {"json": merge_json, "yaml": merge_yaml, "toml": merge_toml}[source_type]
-        merged = merge(source, target)
-    else:
-        source_data = _load_structured(source, source_type)
-        target_data = _load_structured(target, target_type) if target.exists() else {}
-        merged = {}
-        deep_merge(merged, target_data, source_data, strategy=Strategy.ADDITIVE)
+    merged = _merge_documents(source, source_type, target, target_type, _load_naming)
     if target_type == "json":
         return json.dumps(merged, indent=2)
     if target_type == "toml":
@@ -520,54 +511,7 @@ def merge_files(
     if not source.exists():
         raise FileNotFoundError(f"Source file not found: {source}")
 
-    # Detect file types
-    source_type = detect_file_type(source)
-    target_type = detect_file_type(target) if target.exists() else source_type
-
-    # Auto-select strategy based on target file type (what we're merging INTO)
-    if strategy == "auto":
-        # Use target type for strategy selection (or source if target doesn't exist)
-        file_type = target_type if target.exists() else source_type
-
-        if file_type in (*_STRUCTURED, "env", "ini"):
-            strategy = "deep"
-        elif file_type in ["gitignore", "requirements", "gitattributes"]:
-            strategy = "append"
-        else:
-            strategy = "overwrite"
-
-    # Execute merge based on type and strategy
-    try:
-        if strategy == "deep":
-            if target_type in ("env", "ini"):
-                merge_lines = _merge_env if target_type == "env" else _merge_ini
-                current = target.read_text(encoding="utf-8") if target.exists() else ""
-                content = merge_lines(source.read_text(encoding="utf-8"), current)
-            elif source_type in _STRUCTURED:
-                kind = target_type if target_type in _STRUCTURED else source_type
-                content = _merge_structured(source, source_type, target, kind)
-            else:
-                raise ValueError(f"Deep merge not supported for file type: {source_type}")
-
-        elif strategy == "append":
-            merged_lines = merge_gitignore(source, target)
-            content = "\n".join(merged_lines) + "\n"
-
-        elif strategy == "overwrite":
-            content = source.read_text(encoding="utf-8")
-
-        else:
-            raise ValueError(f"Unknown strategy: {strategy}")
-
-    except json.JSONDecodeError as e:
-        raise ValueError(f"Invalid JSON in {source}: {e}") from e
-    except yaml.YAMLError as e:
-        raise ValueError(f"Invalid YAML in {source}: {e}") from e
-    except PermissionError, OSError, UnicodeDecodeError, UnicodeEncodeError:
-        # Re-raise specific I/O exceptions without wrapping
-        raise
-    except Exception as e:
-        raise ValueError(f"Merge failed: {e}") from e
+    content = _merged_text(source, target, detect_file_type(target if target.exists() else source), strategy)
 
     # Return or write
     if dry_run:
@@ -591,21 +535,81 @@ def merge_files(
     return None
 
 
+def _merged_text(source: Path, target: Path, target_type: str, strategy: MergeStrategy) -> str:
+    """Return ``source`` merged into ``target``, which is read as ``target_type``.
+
+    Raises:
+        ValueError: The strategy or file type isn't supported, or a file doesn't parse.
+    """
+    if strategy == "auto":
+        if target_type in (*_STRUCTURED, "env", "ini"):
+            strategy = "deep"
+        elif target_type in ("gitignore", "requirements", "gitattributes"):
+            strategy = "append"
+        else:
+            strategy = "overwrite"
+
+    try:
+        if strategy == "deep":
+            if target_type in ("env", "ini"):
+                merge_lines = _merge_env if target_type == "env" else _merge_ini
+                current = target.read_text(encoding="utf-8") if target.exists() else ""
+                updates = source.read_text(encoding="utf-8")
+                try:
+                    content = merge_lines(updates, current)
+                except ValueError as e:
+                    raise ValueError(f"Invalid {target_type.upper()} in {source}: {e}") from e
+            elif (source_type := detect_file_type(source)) in _STRUCTURED:
+                kind = target_type if target_type in _STRUCTURED else source_type
+                content = _merge_structured(source, source_type, target, kind)
+            else:
+                raise ValueError(f"Deep merge not supported for file type: {source_type}")
+
+        elif strategy == "append":
+            merged_lines = merge_gitignore(source, target)
+            content = "\n".join(merged_lines) + "\n"
+
+        elif strategy == "overwrite":
+            content = source.read_text(encoding="utf-8")
+
+        else:
+            raise ValueError(f"Unknown strategy: {strategy}")
+
+    except OSError, ValueError:
+        raise
+    except Exception as e:
+        raise ValueError(f"Merge failed: {e}") from e
+    return content
+
+
 def _merge_batch(sources: list[Path | str], target: Path, strategy: MergeStrategy, dry_run: bool) -> str | None:
-    """Merge ``sources`` in order into a scratch copy of ``target``, so nothing touches it until all succeed.
+    """Merge ``sources`` in order into a scratch file, so nothing touches ``target`` until all succeed.
 
     Returns:
         The merged text when ``dry_run``, else None once ``target`` holds it.
     """
+    if not sources:
+        return target.read_text(encoding="utf-8") if dry_run and target.exists() else None
     with tempfile.TemporaryDirectory(prefix="scalo-merge-") as scratch:
-        # The same file name keeps type detection the same as on the real target.
         working = Path(scratch) / target.name
-        if target.exists():
-            shutil.copyfile(target, working)
-        for src in sources:
-            merge_files(src, working, strategy=strategy, dry_run=False)
-        if not working.exists():
-            return None
+        previous = None
+        for path in map(Path, sources):
+            if not path.exists():
+                raise FileNotFoundError(f"Source file not found: {path}")
+            # The first merge reads the target itself, so an error in it names the real path.
+            current = working if working.exists() else target
+            target_type = detect_file_type(current if current.exists() else path)
+            if target_type == "text" and previous is not None:
+                # Neither the name nor the text shows the type, so it is the type of the source just written there.
+                target_type = detect_file_type(previous)
+            try:
+                text = _merged_text(path, current, target_type, strategy)
+            except UnicodeDecodeError:
+                raise
+            except ValueError as e:
+                raise ValueError(str(e).replace(str(working), str(target))) from e
+            working.write_text(text, encoding="utf-8")
+            previous = path
         if dry_run:
             return working.read_text(encoding="utf-8")
         target.parent.mkdir(parents=True, exist_ok=True)
