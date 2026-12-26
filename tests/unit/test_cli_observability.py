@@ -16,6 +16,7 @@ HTTP request to the advertised address from inside the service.
 
 import http.client
 import json
+import re
 import socket
 from typing import Any
 
@@ -179,6 +180,43 @@ class TestBindFailureNamesTheAddressAndTheKnob:
         assert "--metrics-addr" in err
         assert "METRICS_ADDR" in err
         assert "serve_observability" in err
+
+
+class TestMetricsAccessor:
+    def test_a_counter_from_it_is_served(self):
+        class _CountingApp(_ProbeApp):
+            name = "obs-counting-app"
+
+            def run_service(self, config) -> None:
+                assert self.metrics() is self._observability.metrics
+                self.metrics().counter("greetings_total", "Greetings sent").inc()
+                conn = http.client.HTTPConnection("127.0.0.1", self._observability.bound_address[1], timeout=5)
+                conn.request("GET", "/metrics")
+                self.scraped = conn.getresponse().read().decode()
+                conn.close()
+
+        app = _CountingApp()
+        _run(app)
+
+        assert re.search(r"^greetings_total(\{.*\})? 1\.0$", app.scraped, re.MULTILINE)
+
+    def test_there_is_none_before_run(self):
+        with pytest.raises(RuntimeError, match="the run command makes it"):
+            _ProbeApp().metrics()
+
+    def test_a_service_counts_into_nothing_when_metrics_fail_to_start(self, monkeypatch, capfd):
+        class _CountingApp(_ProbeApp):
+            def run_service(self, config) -> None:
+                self.metrics().counter("greetings_total", "Greetings sent").inc()
+                self.scraped = _get(self._observability.bound_address[1], "/metrics")
+
+        monkeypatch.delenv("OBS_PROBE_METRICS_BACKEND", raising=False)
+        monkeypatch.setenv("OBS_PROBE_METRICS__OTEL__ENABLED", "maybe")
+        app = _CountingApp()
+        _run(app)
+
+        assert app.scraped == (404, {"error": "metrics not configured"})
+        assert "metrics initialisation failed" in capfd.readouterr().err
 
 
 class TestHealthAccessor:

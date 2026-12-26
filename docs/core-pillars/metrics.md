@@ -10,6 +10,8 @@ requests = m.counter("requests_total", "Total requests", ["method", "status"])
 requests.labels(method="POST", status="200").inc()
 ```
 
+In a `ServiceApp`, `run` makes the manager. Call `self.metrics()` in `run_service` rather than `create_metrics()`. If metrics could not start, the service still runs, what you count goes nowhere and `/metrics` answers 404.
+
 Counters, gauges and histograms:
 
 ```python
