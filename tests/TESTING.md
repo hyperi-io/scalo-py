@@ -9,7 +9,7 @@ The general rules are hyperi-ai's testing standard (`standards/universal/testing
 | core | locally, every push and PR | `hyperi-ci run test`, or `uv run pytest` |
 | full | nightly (`schedule` in `.github/workflows/ci.yml`) and before every release (`test.full.required_for_release: true`) | `hyperi-ci run test --tier full`, or `uv run pytest -m ""` |
 
-Core is pytest's default selection: `addopts` deselects the `full` marker. Full runs everything, and fails on any skip whose reason `test.full.python.allow_skip` in `.hyperi-ci.yaml` does not name. Those reasons are settings no CI runner has: a live cloud account, the scalo-rs golden file, macOS, and one moto gap.
+Core is pytest's default selection: `addopts` deselects the `full` marker. Full runs everything and fails on any skip whose reason `test.full.python.allow_skip` in `.hyperi-ci.yaml` doesn't name. Those reasons cover a live cloud account, a live Vault server, macOS and Windows.
 
 Core's container-backed tests, one per service:
 

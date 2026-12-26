@@ -1,41 +1,16 @@
 """scalo Prometheus Metrics: process, container and application metrics.
 
-Zero-configuration Prometheus metrics for Python applications.
-Auto-collects process, container, and application metrics!
+Collects process and container metrics, beside the ones the app creates.
 
-Quick Start
-===========
-
-    # Install
-    pip install scalo[metrics]
-
-    # Create metrics (automatic collection!)
-    from scalo import create_metrics
-
-    metrics = create_metrics(namespace="myapp")
-
-    # Use metrics
-    metrics.http_requests.inc()                    # HTTP request counter
-    metrics.http_duration.observe(0.123)           # Request duration
-    metrics.active_connections.set(42)             # Current connections
-
-    # Expose endpoint (FastAPI example)
-    from fastapi import FastAPI, Response
-    from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
-
-    # Otherwise fastapi 0.142+ adds http/protobuf exporters that fail against a gRPC collector.
-    app = FastAPI(telemetry={"auto_configure": False})
-
-    @app.get("/metrics")
-    def metrics_endpoint():
-        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+``scalo.metrics.create_metrics`` builds the manager an app uses, on this backend
+or the OpenTelemetry one. ServiceApp serves its ``/metrics``.
 
 Auto-Collected Metrics
 ======================
 
 **Process Metrics (automatic):**
 - CPU usage (user, system, total)
-- Memory (RSS, VMS, available)
+- Memory (RSS, VMS, percent)
 - Thread count
 - File descriptors
 - Python version info
@@ -45,36 +20,6 @@ Auto-Collected Metrics
 - Container memory usage
 - OOM kill detection
 - CPU throttling
-
-**Application Metrics (you create):**
-- HTTP requests/responses
-- Request duration/latency
-- Active connections
-- Queue sizes
-- Custom counters/gauges/histograms
-
-Standard Metric Patterns
-========================
-
-    # Counter (always increases)
-    metrics.http_requests.inc()                    # +1
-    metrics.http_requests.inc(5)                   # +5
-    metrics.http_requests.labels(method="POST", status="200").inc()
-
-    # Gauge (can go up/down)
-    metrics.active_connections.set(42)             # Set to 42
-    metrics.active_connections.inc()               # +1
-    metrics.active_connections.dec()               # -1
-
-    # Histogram (track distributions)
-    metrics.request_duration.observe(0.234)        # Record 234ms
-    metrics.payload_size.observe(1024)             # Record 1KB
-
-    # Info (metadata)
-    metrics.app_info.info({
-        "version": "1.2.3",
-        "environment": "production"
-    })
 
 Kubernetes Integration
 =======================
@@ -100,14 +45,6 @@ Kubernetes Integration
         - port: http
           path: /metrics
           interval: 30s
-
-Zero Configuration Required
-============================
-
-✅ Auto-collects process metrics (CPU, memory, threads)
-✅ Auto-detects container environment (K8s, Docker)
-✅ Auto-exposes standard metrics
-✅ Works with Prometheus, Grafana, CloudWatch
 
 This class reads NO environment variables. Bind address and namespace
 are decided by the caller -- `ServiceApp` via `--metrics-addr` /

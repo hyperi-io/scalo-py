@@ -83,9 +83,9 @@ class RuntimePaths:
     """Unified path configuration for application resources.
 
     Supports both containerized and local deployment with same semantics:
-    - config_dir: Read-only configuration (ConfigMap in K8s, ~/.{app}/config locally)
-    - data_dir: Persistent data (PVC in K8s, ~/.{app}/data locally)
-    - temp_dir: Ephemeral data (EmptyDir in K8s, $TMPDIR/{app}-{uid} locally)
+    - config_dir: Read-only configuration (ConfigMap in K8s, ~/.{app}/config for a local user)
+    - data_dir: Persistent data (PVC in K8s, ~/.{app}/data for a local user)
+    - temp_dir: Ephemeral data (EmptyDir in K8s, $TMPDIR/{app}-{uid} for a local user)
     - log_dir: Log output (stdout in container, file locally)
     - cache_dir: Cache data (defaults to data_dir/cache if not set)
     - run_dir: Runtime state - PID files, sockets (optional)
