@@ -8,10 +8,8 @@
 
 """Conformance tests for the HyperI container standard (scalo-py#4).
 
-Covers the defects that shipped to every consumer of the generator: a
-package name that does not exist in the target suite, a builder stage that
-defeated its own layer cache, an unpinnable builder image, and the default
-base image spelled in more than one place.
+Package names that exist in the target suite, a cached dependency layer, a
+pinned builder image, one default base image, the health check and the ignore file.
 """
 
 import http.server
@@ -168,10 +166,7 @@ class TestBuilderStageUvPosture:
         assert "RUN UV_NO_BUILD=1 uv sync --frozen --no-dev --no-install-project" in text
 
     def test_no_build_is_not_stage_wide(self):
-        # Regression guard. As a stage-wide `ENV UV_NO_BUILD=1` this also
-        # blocks building THE PROJECT, which is a local source tree with no
-        # wheel, so phase 2 died with "marked as --no-build but has no binary
-        # distribution" and every generated Dockerfile failed to build.
+        # Stage-wide it would block building the project, a source tree with no wheel.
         text = generate_builder_stage(py_contract())
         assert "ENV UV_NO_BUILD" not in text
 
@@ -276,7 +271,26 @@ class TestHealthcheckIsContractGated:
                 finally:
                     server.shutdown()
 
-        assert (result.returncode == 0) is healthy
+        # Docker reserves every code but 0 and 1.
+        assert result.returncode == (0 if healthy else 1)
+
+
+class TestComposeFragment:
+    """The fragment is YAML Compose accepts, whatever the contract leaves out or holds."""
+
+    def test_an_app_with_no_config_file_mounts_none(self):
+        contract = py_contract().model_copy(update={"config_mount_path": ""})
+        assert "volumes" not in yaml.safe_load(generate_compose_fragment(contract))["services"]["dfe-api"]
+
+    def test_arguments_reach_the_app_as_written(self):
+        written = ["run", '--filter={"a": 1}', "C:\\data", "$HOME", "caf\u00e9"]
+        contract = py_contract().model_copy(update={"entrypoint_args": written})
+        command = yaml.safe_load(generate_compose_fragment(contract))["services"]["dfe-api"]["command"]
+        # Compose reads `$$` as `$`.
+        assert command == [arg.replace("$", "$$") for arg in written]
+        cmd = re.search(r"^CMD (.*)$", generate_runtime_stage(contract), re.MULTILINE)
+        assert cmd is not None
+        assert json.loads(cmd[1]) == written
 
 
 class TestNoFetchToolsInProduction:
@@ -294,39 +308,47 @@ class TestNoFetchToolsInProduction:
         assert self._installed(generate_runtime_stage(contract)) == {"curl", "netcat-openbsd", "iputils-ping"}
 
     @pytest.mark.parametrize(
-        ("profile", "listed", "removed"),
+        ("profile", "from_repo", "from_base", "removed"),
         [
-            (ImageProfile.PRODUCTION, [], "curl gnupg"),
-            (ImageProfile.PRODUCTION, ["curl"], "gnupg"),
-            (ImageProfile.PRODUCTION, ["gnupg=2.4.8-4ubuntu3"], "curl"),
-            (ImageProfile.PRODUCTION, ["curl", "gnupg"], None),
-            (ImageProfile.DEVELOPMENT, [], None),
+            (ImageProfile.PRODUCTION, [], [], "curl gnupg"),
+            (ImageProfile.PRODUCTION, ["curl"], [], "gnupg"),
+            (ImageProfile.PRODUCTION, [], ["curl"], "gnupg"),
+            (ImageProfile.PRODUCTION, [], ["gnupg=2.4.8-4ubuntu3"], "curl"),
+            (ImageProfile.PRODUCTION, ["gnupg=2.4.8-4ubuntu3"], ["curl"], None),
+            (ImageProfile.DEVELOPMENT, [], [], None),
         ],
     )
-    @pytest.mark.parametrize("from_repo", [True, False])
-    def test_the_key_tools_leave_a_production_image_unless_listed(self, profile, listed, removed, from_repo):
+    def test_the_key_tools_leave_a_production_image_unless_listed(self, profile, from_repo, from_base, removed):
         deps = deps_with_repo(DEFAULT_BASE_IMAGE)
-        (deps.apt_repos[0].packages if from_repo else deps.apt_packages).extend(listed)
+        deps.apt_repos[0].packages.extend(from_repo)
+        deps.apt_packages.extend(from_base)
         text = generate_runtime_stage(py_contract().model_copy(update={"image_profile": profile, "native_deps": deps}))
         assert "curl -fsSL https://" in text
         assert re.findall(r"apt-mark auto ([a-z ]+) && apt-get autoremove -y --purge ", text) == (
             [removed] if removed else []
         )
 
+    def test_a_contract_with_no_repo_leaves_the_base_images_tools(self):
+        deps = NativeDepsContract(apt_packages=["libpq5"])
+        assert "apt-mark" not in generate_runtime_stage(py_contract().model_copy(update={"native_deps": deps}))
+
 
 class TestDockerignore:
     """The whole context transfers to the daemon on every build."""
 
-    def test_excludes_the_heavy_and_the_secret(self):
-        text = generate_dockerignore(py_contract())
-        for entry in (".git", ".venv", "__pycache__", ".env", "*.key", "dist"):
-            assert entry in text, entry
+    def test_excludes_the_heavy(self):
+        assert {".git", "**/__pycache__", "dist"} <= set(generate_dockerignore(py_contract()).splitlines())
 
     def test_a_secret_is_excluded_at_any_depth_and_the_env_template_kept(self):
         lines = generate_dockerignore(py_contract()).splitlines()
         assert {"**/.env", "**/*.pem", "**/*.key"} <= set(lines)
         # The last line that matches a path decides.
         assert lines.index("**/.env.*") < min(lines.index("!**/.env.example"), lines.index("!**/.env.sample"))
+
+    def test_the_files_the_build_backend_reads_are_kept(self):
+        lines = generate_dockerignore(py_contract()).splitlines()
+        for name in ("README", "LICENSE", "COPYING", "NOTICE"):
+            assert lines.index("*.md") < lines.index(f"!{name}*.md")
 
     def test_a_package_named_venv_is_kept(self):
         lines = generate_dockerignore(py_contract()).splitlines()
