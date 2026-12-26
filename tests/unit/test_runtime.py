@@ -611,8 +611,9 @@ class TestConvenienceFunction:
         assert paths.is_container is False
         assert paths.data_dir == tmp_path / ".test-app" / "data"
         assert paths.temp_dir == tmp_path / "test-app-1000"
-        assert paths.data_dir.is_dir() is ensure_dirs
-        assert paths.temp_dir.is_dir() is ensure_dirs
+        for made in (paths.config_dir, paths.data_dir, paths.temp_dir, paths.log_dir, paths.cache_dir):
+            assert made is not None
+            assert made.is_dir() is ensure_dirs
 
     def test_it_finds_the_container(self, tmp_path, monkeypatch):
         monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
@@ -623,43 +624,6 @@ class TestConvenienceFunction:
         assert paths.is_container is True
         assert paths.detection_method != "forced"
         assert paths.data_dir == tmp_path / "data"
-
-
-class TestIntegration:
-    """Integration tests for runtime environment."""
-
-    def test_full_workflow_local(self, tmp_path, monkeypatch):
-        """Test full workflow in local mode."""
-        # Force HOME to tmp_path for testing (daemon paths use ~/.appname)
-        monkeypatch.setenv("HOME", str(tmp_path))
-
-        runtime = RuntimeEnvironment("my-test-app", force_mode="local")
-        paths = runtime.detect_runtime()
-        runtime.ensure_directories(paths)
-
-        # Verify directories were created
-        assert paths.config_dir.exists()
-        assert paths.data_dir.exists()
-        assert paths.temp_dir.exists()
-
-        # Test writing files
-        config_file = paths.config_dir / "settings.yaml"
-        config_file.write_text("test: true")
-        assert config_file.exists()
-
-        data_file = paths.data_dir / "state.db"
-        data_file.write_text("data")
-        assert data_file.exists()
-
-    def test_app_name_in_paths(self):
-        """Test app name appears in local paths."""
-        runtime = RuntimeEnvironment("my-special-app", force_mode="local")
-        paths = runtime.detect_runtime()
-
-        # Daemon paths: ~/.my-special-app/*
-        assert ".my-special-app" in str(paths.config_dir)
-        assert ".my-special-app" in str(paths.data_dir)
-        assert "my-special-app" in str(paths.temp_dir)
 
 
 class TestModuleDocs:

@@ -10,7 +10,7 @@
 
 Runs against the run's shared dev-mode OpenBao (``openbao_endpoint``, tests/TESTING.md),
 and validates the KV v2 wire protocol against the real server, which unit tests
-(httpx-stubbed) cannot. The round trip runs in core, and the rest run in full.
+(httpx-stubbed) cannot. The round trip and the ``vault:`` specs run in core, and the rest run in full.
 """
 
 import json
