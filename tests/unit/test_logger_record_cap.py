@@ -861,6 +861,16 @@ def test_a_match_counts_once_and_one_past_the_cut_not_at_all(log_json, observe):
     assert backend.total("log_scrub_matches_total") == 1
 
 
+def test_a_match_beside_a_cut_type_counts_once(log_json):
+    backend = _Backend()
+    scrubber = build_scrubber(metrics=ScrubMetrics.from_manager(backend))
+    fields = {"note": "ann.near@corvid.net ref 1733333333", "content_type": "the long type " * 3000}
+
+    log_json(lambda: logger.info("sent", **fields), scrubber)
+
+    assert backend.total("log_scrub_matches_total") == 1
+
+
 @pytest.mark.parametrize("items", [100, 5000], ids=["under-the-cap", "over-the-cap"])
 def test_a_list_too_long_to_scrub_counts_as_dropped(log_json, items):
     backend = _Backend()

@@ -9,6 +9,7 @@
 """scalo-py prints scalo-rs's JSON log line, pinned by tests/fixtures/json_log_line_parity.json."""
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from common.log_capture import LOGGER_ENV_VARS, StreamDouble, adopt_logger_confi
 from loguru import logger
 
 from scalo.logger.logger import _pod_fields, flush, log, setup, span
+from scalo.logger.scrub import LayeredScrubber, ScrubConfig
 
 LOGGER_MODULE = sys.modules["scalo.logger.logger"]
 FIXTURES = Path(__file__).parents[1] / "fixtures"
@@ -336,3 +338,34 @@ def test_a_long_record_is_cut_as_scalo_rs_cuts_it(monkeypatch, row):
             assert name not in fields
         else:
             assert fields[name] == want
+
+
+def test_a_hash_token_beside_a_cut_type_keeps_its_digits(monkeypatch):
+    monkeypatch.setenv("LOG_SCRUB_HASH_KEY", "a-key-of-over-sixteen-bytes")
+    config = ScrubConfig(hash_redaction=True)
+    scrubber = LayeredScrubber(config)
+    tokens = {address: scrubber.scrub(address) for address in (f"user{at}@example.com" for at in range(200))}
+    address, token = next(item for item in tokens.items() if re.search(r"\d{8}", item[1]))
+    stream = _setup(monkeypatch, scrub_config=config)
+
+    logger.bind(note=f"{address} ref 1733333333", content_type="the long type " * 3000).info("sent")
+
+    assert _lines(stream)[0]["fields"]["note"] == f"{token} ref <elided>"
+
+
+@pytest.mark.parametrize("where", ["dict", "span"])
+def test_a_token_beside_a_cut_type_in_a_dict_or_span_is_scrubbed_before_its_digits_go(monkeypatch, where):
+    token = "".join(["xo", "xb-12345678901-234567890123-", "AbCdEfGhIjKlMnOpQrStUvWx"])
+    fields = {"why": f"post failed for {token}", "content_type": "the long type " * 3000}
+    stream = _setup(monkeypatch)
+
+    if where == "dict":
+        logger.bind(spec=fields).info("sent")
+        got = _lines(stream)[0]["fields"]["spec"]
+    else:
+        with span("load", **fields):
+            logger.info("sent")
+        got = _lines(stream)[0]["span"]
+
+    assert got["why"] == "post failed for [SLACK_BOT_TOKEN_REDACTED]"
+    assert got["content_type"] != fields["content_type"]
