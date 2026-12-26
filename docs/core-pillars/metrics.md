@@ -1,6 +1,6 @@
 # Metrics
 
-Backend-agnostic metric API with OpenTelemetry as the default and Prometheus as the fallback. Call `create_metrics(app_name)`, register counters, gauges and histograms, and the manager runs the exporters: OTLP push and a Prometheus scrape body at the same time. The standard metric groups (`scalo.metrics.groups`) and the cardinality tracker are there to wire in yourself.
+One metric API that feeds both Prometheus and OpenTelemetry by default. Call `create_metrics(app_name)`, register counters, gauges and histograms, and the manager runs both exporters: a Prometheus scrape body and OTLP push. The standard metric groups (`scalo.metrics.groups`) and the cardinality tracker are there to wire in yourself.
 
 ```python
 from scalo.metrics import create_metrics

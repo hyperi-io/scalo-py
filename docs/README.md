@@ -1,6 +1,6 @@
 # scalo docs
 
-Python services from config file to container image. Import the modules you need and configure them once. You get a 7-layer config cascade, structured logs, Prometheus + OTel metrics, K8s health probes, secrets management, resilience primitives, a Kafka client, and deployment-artefact generation. The package is [scalo](https://pypi.org/project/scalo/) on PyPI. The supported Python is `requires-python` in `pyproject.toml`, and the Rust sibling is [scalo-rs](https://github.com/hyperi-io/scalo-rs), with the same docs layout where a concept maps one to one.
+Python services from config file to container image. Import the modules you need and configure them once. You get a 7-layer config cascade, structured logs, metrics for both Prometheus and OpenTelemetry, K8s health probes, secrets management, resilience primitives, a Kafka client, and deployment-artefact generation. The package is [scalo](https://pypi.org/project/scalo/) on PyPI. The supported Python is `requires-python` in `pyproject.toml`, and the Rust sibling is [scalo-rs](https://github.com/hyperi-io/scalo-rs), with the same docs layout where a concept maps one to one.
 
 This is the index. Read [architecture.md](architecture.md) for the module map, [integration.md](integration.md) for a recipe to build a scalo-based service, [auto-wiring.md](auto-wiring.md) for what wires itself, and [extras-flags.md](extras-flags.md) for which Python extras pull in which deps.
 
@@ -90,7 +90,7 @@ Config, logger and health need no extra. Metrics and tracing need the `metrics` 
 
 ### Metrics, health and shutdown
 
-- [core-pillars/metrics.md](core-pillars/metrics.md) -- Prometheus + OTel dual, metric groups, cardinality cap
+- [core-pillars/metrics.md](core-pillars/metrics.md) -- Prometheus and OpenTelemetry together, metric groups, cardinality cap
 - [core-pillars/tracing.md](core-pillars/tracing.md) -- OTLP span export, sampling, backoff when the collector is absent
 - [core-pillars/health.md](core-pillars/health.md) -- `HealthManager`, `/livez` / `/readyz`
 - [core-pillars/shutdown.md](core-pillars/shutdown.md) -- the K8s shutdown sequence, parallel drain, OTel and log flush
