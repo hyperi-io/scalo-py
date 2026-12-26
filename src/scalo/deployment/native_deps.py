@@ -89,9 +89,9 @@ class AptRepoContract(BaseModel):
     """GPG key URL for the repo."""
 
     key_fingerprint: str = ""
-    """Expected OpenPGP fingerprint of ``key_url``, uppercase hex, no spaces.
+    """OpenPGP fingerprint of the primary key at ``key_url``, uppercase hex, no spaces.
 
-    Asserted before the key is dearmoured into the keyring. Without it the build
+    The keyring holds that key alone, or the build fails. Without it the build
     downloads the key fresh every time and trusts whatever comes back: a
     compromised mirror or an intercepted TLS session serves its own key,
     ``signed-by`` then validates the attacker's repo, and the image installs the

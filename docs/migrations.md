@@ -16,6 +16,12 @@ A contract with an `AptRepoContract` gets an `apt-keys` stage. The key fetch add
 
 **Consumer adjustment** -- run `generate-artefacts`. An app that calls `curl` or `gpg` lists it in `apt_packages`. A development image has `curl` and no longer has `gnupg`.
 
+## 2.32.58 -- A pinned APT repo trusts only the key its `key_fingerprint` names (BEHAVIOUR CHANGE)
+
+The keyring held every key in the downloaded file, so APT trusted a second key beside the pinned one.
+
+**Consumer adjustment** -- run `generate-artefacts`. Where the repository signs with another key in the file, pin that key. A `key_fingerprint` that names a subkey fails the build. Give the primary key's.
+
 ## 2.32.57 -- scalo installs no `curl`, `netcat` or `ping` in a production image (BEHAVIOUR CHANGE)
 
 The runtime stage installs `ca-certificates` and the packages the contract lists. Its `HEALTHCHECK` and the compose fragment's use bash builtins. A development image keeps the tools.

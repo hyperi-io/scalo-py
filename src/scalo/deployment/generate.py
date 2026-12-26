@@ -179,10 +179,14 @@ def _shell_quote(value: str) -> str:
 _DEV_NETWORK_TOOLS = ("curl", "netcat-openbsd", "iputils-ping")
 
 
+# Prints the fingerprint of each primary key in gpg's colon listing.
+_PRIMARY_KEYS = "awk -F: '/^(pub|sub):/ { kind = $1 } /^fpr:/ && kind == \"pub\" { print $10 }'"
+
+
 def _apt_key_stage(contract: DeploymentContract) -> str:
     """Return the stage that fetches and checks each APT repo's signing key, or empty with no repo.
 
-    A stage of its own, so curl and gnupg never enter the runtime image.
+    A stage of its own, so the fetch adds no curl or gnupg to the runtime image.
     """
     repos = contract.native_deps.apt_repos
     if not repos:
@@ -199,14 +203,18 @@ def _apt_key_stage(contract: DeploymentContract) -> str:
         # leaves an empty keyring instead of failing the build (hadolint DL4006).
         parts.append(f" \\\n    && curl -fsSL {repo.key_url} -o /tmp/repo-key.asc")
         if repo.key_fingerprint:
-            # Assert the key is the pinned one BEFORE it is trusted. Written to a
-            # file and grepped rather than piped, for the same exit-status reason.
+            # APT trusts every key in the keyring, so its one primary key must be the pinned one.
+            # The file may hold other keys, or another key with the pinned one bound as its subkey.
+            # A gpg home for each repo, because an import merges a key's subkeys into the copy there.
             parts.append(
-                " \\\n    && gpg --show-keys --with-colons --with-fingerprint /tmp/repo-key.asc \\\n"
-                "       > /tmp/repo-key.info \\\n"
-                f'    && grep -q "^fpr:::::::::{repo.key_fingerprint}:" /tmp/repo-key.info'
+                ' \\\n    && GNUPGHOME="$(mktemp -d)" && export GNUPGHOME \\\n'
+                "    && gpg --batch --import /tmp/repo-key.asc \\\n"
+                f"    && gpg --batch --output {repo.keyring} --export {repo.key_fingerprint} \\\n"
+                f"    && gpg --show-keys --with-colons {repo.keyring} > /tmp/repo-key.info \\\n"
+                f'    && test "$({_PRIMARY_KEYS} /tmp/repo-key.info)" = "{repo.key_fingerprint}"'
             )
-        parts.append(f" \\\n    && gpg --dearmor -o {repo.keyring} /tmp/repo-key.asc")
+        else:
+            parts.append(f" \\\n    && gpg --dearmor -o {repo.keyring} /tmp/repo-key.asc")
     parts.append(" \\\n    && rm -rf /var/lib/apt/lists/*\n\n")
     return "".join(parts)
 
