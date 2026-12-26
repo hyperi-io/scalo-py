@@ -8,6 +8,7 @@
 
 """Tests for scaling pressure calculator -- weighted composite + gate logic."""
 
+import re
 import threading
 import time
 
@@ -451,9 +452,10 @@ class TestRegisterGauge:
         output2 = mgr.metrics_text
         sp.stop_gauge()
 
-        # Both should contain the gauge, but values differ
-        assert "scaling_pressure" in output1
-        assert "scaling_pressure" in output2
+        before, after = (re.search(r"^scaling_pressure (.+)$", text, re.MULTILINE) for text in (output1, output2))
+        assert before is not None
+        assert after is not None
+        assert float(after[1]) > float(before[1]) == 0
 
     def test_gauge_is_written_with_no_calculate_call(self):
         """The ticker writes the current pressure without anyone calling calculate()."""
