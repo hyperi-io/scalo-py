@@ -10,6 +10,12 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 **Consumer adjustment** -- none. An app that sets `fetch.queue.backoff.ms` keeps its value.
 
+## 2.32.58 -- An APT repo's signing key is fetched in its own Dockerfile stage (BEHAVIOUR CHANGE)
+
+A contract with an `AptRepoContract` gets an `apt-keys` stage. The key fetch adds no `curl` or `gnupg` to the runtime image. The runtime stage installed both and then ran `apt-get autoremove`, which kept a tool another package recommends and took packages of the base image that nothing needed.
+
+**Consumer adjustment** -- run `generate-artefacts`. An app that calls `curl` or `gpg` lists it in `apt_packages`. A development image has `curl` and no longer has `gnupg`.
+
 ## 2.32.57 -- scalo installs no `curl`, `netcat` or `ping` in a production image (BEHAVIOUR CHANGE)
 
 The runtime stage installs `ca-certificates` and the packages the contract lists. Its `HEALTHCHECK` and the compose fragment's use bash builtins. A development image keeps the tools.

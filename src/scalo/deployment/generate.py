@@ -23,7 +23,6 @@ timestamps/random ids) so golden snapshots and CI drift-diffs are stable.
 """
 
 import json
-import re
 from pathlib import Path
 
 from scalo.deployment.addon import ADDON_ARCHES
@@ -176,28 +175,53 @@ def _shell_quote(value: str) -> str:
     return "'" + value.replace("'", "'\\''") + "'"
 
 
-# Fetch and check an APT repo's signing key.
-_FETCH_TOOLS = ("curl", "gnupg")
 # Network tools a development image keeps for debugging.
 _DEV_NETWORK_TOOLS = ("curl", "netcat-openbsd", "iputils-ping")
+
+
+def _apt_key_stage(contract: DeploymentContract) -> str:
+    """Return the stage that fetches and checks each APT repo's signing key, or empty with no repo.
+
+    A stage of its own, so curl and gnupg never enter the runtime image.
+    """
+    repos = contract.native_deps.apt_repos
+    if not repos:
+        return ""
+    parts = [
+        "# The APT repositories' signing keys. curl and gnupg stay in this stage.\n",
+        f"FROM {contract.effective_base_image()} AS apt-keys\n",
+        "RUN apt-get update && apt-get install -y --no-install-recommends \\\n",
+        "    ca-certificates curl gnupg",
+    ]
+    for repo in repos:
+        # Download to a file rather than piping into gpg: `sh` has no pipefail,
+        # so `curl ... | gpg` discards curl's exit status and a failed fetch
+        # leaves an empty keyring instead of failing the build (hadolint DL4006).
+        parts.append(f" \\\n    && curl -fsSL {repo.key_url} -o /tmp/repo-key.asc")
+        if repo.key_fingerprint:
+            # Assert the key is the pinned one BEFORE it is trusted. Written to a
+            # file and grepped rather than piped, for the same exit-status reason.
+            parts.append(
+                " \\\n    && gpg --show-keys --with-colons --with-fingerprint /tmp/repo-key.asc \\\n"
+                "       > /tmp/repo-key.info \\\n"
+                f'    && grep -q "^fpr:::::::::{repo.key_fingerprint}:" /tmp/repo-key.info'
+            )
+        parts.append(f" \\\n    && gpg --dearmor -o {repo.keyring} /tmp/repo-key.asc")
+    parts.append(" \\\n    && rm -rf /var/lib/apt/lists/*\n\n")
+    return "".join(parts)
 
 
 def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
     """Build the apt-get RUN block from native deps contract and image profile.
 
-    When the contract names custom APT repos, emits the GPG key download,
-    sources list entry, and repo-specific packages. A repo with no codename
-    takes the contract's distro release. A production image loses the tools that
-    fetched the key, unless the contract lists one or an installed package needs
-    it. The development profile adds diagnostic tools.
+    When the contract names custom APT repos, emits the copy of each signing key
+    from the ``apt-keys`` stage, the sources list entry, and the repo's packages.
+    A repo with no codename takes the contract's distro release. The development
+    profile adds diagnostic tools.
     """
-    is_dev = profile == ImageProfile.DEVELOPMENT
-
     base_pkgs = ["ca-certificates"]
-    if is_dev:
+    if profile == ImageProfile.DEVELOPMENT:
         base_pkgs.extend((*_DEV_NETWORK_TOOLS, *_DEV_TOOLS))
-    if deps.apt_repos:
-        base_pkgs.extend(tool for tool in _FETCH_TOOLS if tool not in base_pkgs)
 
     if deps.is_empty():
         return (
@@ -212,29 +236,14 @@ def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
             runtime_pkgs.extend(repo.packages)
     runtime_pkgs.extend(deps.apt_packages)
 
-    parts: list[str] = []
+    parts = [f"COPY --from=apt-keys {repo.keyring} {repo.keyring}\n" for repo in deps.apt_repos]
     parts.append("# Runtime shared libraries for dynamically-linked extensions.\n")
     parts.append("RUN apt-get update && apt-get install -y --no-install-recommends \\\n")
     parts.append(f"    {' '.join(base_pkgs)} \\\n")
 
     for repo in deps.apt_repos:
         keyring_stem = Path(repo.keyring).stem or "custom-repo"
-        # Download to a file rather than piping into gpg: `sh` has no pipefail,
-        # so `curl ... | gpg` discards curl's exit status and a failed fetch
-        # leaves an empty keyring instead of failing the build (hadolint DL4006).
-        parts.append(f"    && curl -fsSL {repo.key_url} -o /tmp/repo-key.asc \\\n")
-        if repo.key_fingerprint:
-            # Assert the key is the pinned one BEFORE it is trusted. Written to a
-            # file and grepped rather than piped, for the same exit-status reason.
-            parts.append(
-                "    && gpg --show-keys --with-colons --with-fingerprint /tmp/repo-key.asc \\\n"
-                "       > /tmp/repo-key.info \\\n"
-                f'    && grep -q "^fpr:::::::::{repo.key_fingerprint}:" /tmp/repo-key.info \\\n'
-                "    && rm -f /tmp/repo-key.info \\\n"
-            )
         parts.append(
-            f"    && gpg --dearmor -o {repo.keyring} /tmp/repo-key.asc \\\n"
-            "    && rm -f /tmp/repo-key.asc \\\n"
             f'    && echo "deb [signed-by={repo.keyring}] \\\n'
             f'       {repo.url} {repo.codename or deps.distro_codename} main" \\\n'
             f"       > /etc/apt/sources.list.d/{keyring_stem}.list \\\n"
@@ -252,11 +261,6 @@ def _build_apt_block(deps: NativeDepsContract, profile: ImageProfile) -> str:
             env = " ".join(f"{key}={_shell_quote(value)}" for key, value in sorted(repo.install_env.items()))
             parts.append(f"    && {env} apt-get install -y --no-install-recommends \\\n")
             parts.append(f"       {' '.join(repo.packages)} \\\n")
-    requested = [*deps.apt_packages, *(name for repo in deps.apt_repos for name in repo.packages)]
-    listed = {re.split("[=:/]", name)[0] for name in requested}
-    unwanted = [tool for tool in _FETCH_TOOLS if tool not in listed]
-    if deps.apt_repos and not is_dev and unwanted:
-        parts.append(f"    && apt-mark auto {' '.join(unwanted)} && apt-get autoremove -y --purge \\\n")
     parts.append("    && rm -rf /var/lib/apt/lists/*\n")
     return "".join(parts)
 
@@ -465,6 +469,7 @@ def generate_runtime_stage(
         )
 
     return (
+        f"{_apt_key_stage(contract)}"
         f"{_addon_stages(contract)}"
         f"# --- Runtime stage (generated by scalo deployment contract) ---\n"
         f"FROM {contract.effective_base_image()} AS runtime\n"

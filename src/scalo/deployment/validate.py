@@ -54,6 +54,8 @@ def _from_image_refs(text: str) -> set[str]:
     (longest name first, so ``$FOO_BAR`` is not eaten by ``$FOO``) so the resolved
     base can be compared to the contract. Stage aliases (``FROM x AS y``) are
     dropped; a ``FROM <prior-stage>`` simply will not match the contract base.
+    The key and add-on stages the generator writes have the contract's base
+    whatever the runtime stage has, so they are left out.
     """
     args: dict[str, str] = {}
     resolved: set[str] = set()
@@ -64,7 +66,10 @@ def _from_image_refs(text: str) -> set[str]:
             if sep:
                 args[name.strip()] = value.strip().strip('"').strip("'")
         elif line.startswith("FROM "):
-            ref = line[5:].strip().split()[0]  # drop "AS <stage>"
+            words = line[5:].split()
+            if len(words) > 2 and (words[-1] == "apt-keys" or words[-1].startswith("addon-")):
+                continue
+            ref = words[0]  # drop "AS <stage>"
             for name in sorted(args, key=len, reverse=True):
                 ref = ref.replace(f"${{{name}}}", args[name]).replace(f"${name}", args[name])
             resolved.add(ref)

@@ -35,7 +35,7 @@ It has **no credentials** and no private-index support: it emits no `ARG`, no `-
 
 ## `generate_runtime_stage`
 
-The runtime stage alone, as a multi-stage fragment starting with `FROM <base_image> AS runtime`. This is the artefact CI uses (`Dockerfile.runtime`): CI composes the full Dockerfile by prepending its builder stage that produces `/app/.venv` and `/opt/python`. A builder stage of your own needs these lines before its `uv sync`:
+The runtime stage alone, as a fragment that starts with `FROM <base_image> AS runtime`, after the stages for APT keys and add-ons where the contract has any. This is the artefact CI uses (`Dockerfile.runtime`): CI composes the full Dockerfile by prepending its builder stage that produces `/app/.venv` and `/opt/python`. A builder stage of your own needs these lines before its `uv sync`:
 
 ```dockerfile
 ENV UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_PREFERENCE=only-managed UV_LINK_MODE=copy
@@ -58,7 +58,7 @@ The apt packages it installs have no version pins, so hadolint's DL3008 is off i
 
 A `HEALTHCHECK` is emitted by default. Kubernetes ignores it (it uses the pod spec's probes) but Compose honours it, so set `emit_healthcheck=False` for an image that only ever runs in a cluster. The check uses bash builtins, and any 2xx or 3xx status is healthy.
 
-scalo installs no `curl`, `netcat` or `ping` in a production image, but the base image or `apt_packages` can add one. Importing an APT repo's key installs `curl` and `gnupg`. The same layer removes them unless the contract lists one or an installed package needs it. Debug a running container from another one on its network or build with `ImageProfile.DEVELOPMENT`, which has the tools.
+scalo installs no `curl`, `netcat` or `ping` in a production image, but the base image or `apt_packages` can add one. An APT repo's key is fetched in a stage of its own, so the fetch adds no `curl` or `gnupg`. Debug a running container from another one on its network or build with `ImageProfile.DEVELOPMENT`, which has the tools.
 
 ## `generate_dockerignore`
 

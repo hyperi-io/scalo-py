@@ -14,11 +14,12 @@ import pytest
 
 from scalo.deployment import (
     DEFAULT_BASE_IMAGE,
+    AddonBinary,
     generate_runtime_stage,
     validate_dockerfile,
 )
 
-from .support import py_contract
+from .support import deps_with_repo, py_contract
 
 
 def test_validate_dockerfile_clean(tmp_path: Path):
@@ -34,16 +35,23 @@ def test_validate_dockerfile_flags_wrong_expose(tmp_path: Path):
     assert any(m.field == "expose" for m in issues)
 
 
-def test_validate_dockerfile_flags_wrong_base(tmp_path: Path):
+@pytest.mark.parametrize("extra_stages", [False, True])
+def test_validate_dockerfile_flags_wrong_base(tmp_path: Path, extra_stages: bool):
+    """The key and add-on stages keep the contract's base when the runtime stage drifts."""
+    contract = py_contract()
+    if extra_stages:
+        tool = AddonBinary(
+            name="tool", version="1", url_template="https://dl.example.com/tool", sha256={"amd64": "0" * 64}
+        )
+        contract = contract.model_copy(update={"native_deps": deps_with_repo(DEFAULT_BASE_IMAGE), "addons": [tool]})
+    written = generate_runtime_stage(contract)
+    assert (" AS apt-keys\n" in written, " AS addon-tool-" in written) == (extra_stages, extra_stages)
     p = tmp_path / "Dockerfile.runtime"
-    p.write_text(
-        generate_runtime_stage(py_contract()).replace(
-            f"FROM {DEFAULT_BASE_IMAGE} AS runtime", "FROM ubuntu:24.04 AS runtime"
-        ),
-        encoding="utf-8",
-    )
-    issues = validate_dockerfile(py_contract(), p)
-    assert any(m.field == "base_image" for m in issues)
+    for base, found in ((DEFAULT_BASE_IMAGE, []), ("ubuntu:24.04", ["base_image"])):
+        p.write_text(
+            written.replace(f"FROM {DEFAULT_BASE_IMAGE} AS runtime", f"FROM {base} AS runtime"), encoding="utf-8"
+        )
+        assert [m.field for m in validate_dockerfile(contract, p)] == found
 
 
 def test_validate_dockerfile_accepts_arg_parameterised_base(tmp_path: Path):
@@ -65,3 +73,12 @@ def test_validate_dockerfile_flags_arg_default_that_drifts(tmp_path: Path):
     p = tmp_path / "Dockerfile.runtime"
     p.write_text(f"ARG BASE_IMAGE=ubuntu:24.04\n{runtime}", encoding="utf-8")
     assert any(m.field == "base_image" for m in validate_dockerfile(py_contract(), p))
+
+
+def test_a_name_like_a_generated_stage_is_still_a_base(tmp_path: Path):
+    contract = py_contract().model_copy(update={"base_image": "addon-base:1"})
+    p = tmp_path / "Dockerfile.runtime"
+    for line in ("FROM addon-base:1", "FROM addon-base:1 AS apt-keys-app"):
+        text = generate_runtime_stage(contract).replace("FROM addon-base:1 AS runtime", line)
+        p.write_text(text, encoding="utf-8")
+        assert validate_dockerfile(contract, p) == []

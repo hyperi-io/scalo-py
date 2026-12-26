@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 import yaml
@@ -27,6 +28,7 @@ from scalo.deployment import (
     DEFAULT_BUILDER_IMAGE,
     DEFAULT_DISTRO_CODENAME,
     DEFAULT_UV_IMAGE,
+    AptRepoContract,
     DeploymentContract,
     HealthContract,
     ImageProfile,
@@ -298,7 +300,9 @@ class TestNoFetchToolsInProduction:
 
     @staticmethod
     def _installed(text: str) -> set[str]:
-        return {tool for tool in ("curl", "netcat-openbsd", "iputils-ping", "gnupg") if tool in text}
+        commands = re.findall(r"apt-get install ([^&]*)", text)
+        packages = {re.split("[=:/]", word)[0] for command in commands for word in command.split()}
+        return packages & {"curl", "netcat-openbsd", "iputils-ping", "gnupg"}
 
     def test_a_production_image_installs_none(self):
         assert self._installed(generate_runtime_stage(py_contract())) == set()
@@ -307,30 +311,54 @@ class TestNoFetchToolsInProduction:
         contract = py_contract().model_copy(update={"image_profile": ImageProfile.DEVELOPMENT})
         assert self._installed(generate_runtime_stage(contract)) == {"curl", "netcat-openbsd", "iputils-ping"}
 
-    @pytest.mark.parametrize(
-        ("profile", "from_repo", "from_base", "removed"),
-        [
-            (ImageProfile.PRODUCTION, [], [], "curl gnupg"),
-            (ImageProfile.PRODUCTION, ["curl"], [], "gnupg"),
-            (ImageProfile.PRODUCTION, [], ["curl"], "gnupg"),
-            (ImageProfile.PRODUCTION, [], ["gnupg=2.4.8-4ubuntu3"], "curl"),
-            (ImageProfile.PRODUCTION, ["gnupg=2.4.8-4ubuntu3"], ["curl"], None),
-            (ImageProfile.DEVELOPMENT, [], [], None),
-        ],
-    )
-    def test_the_key_tools_leave_a_production_image_unless_listed(self, profile, from_repo, from_base, removed):
-        deps = deps_with_repo(DEFAULT_BASE_IMAGE)
-        deps.apt_repos[0].packages.extend(from_repo)
-        deps.apt_packages.extend(from_base)
-        text = generate_runtime_stage(py_contract().model_copy(update={"image_profile": profile, "native_deps": deps}))
-        assert "curl -fsSL https://" in text
-        assert re.findall(r"apt-mark auto ([a-z ]+) && apt-get autoremove -y --purge ", text) == (
-            [removed] if removed else []
+    @pytest.mark.parametrize("profile", list(ImageProfile))
+    def test_a_repos_key_is_fetched_in_a_stage_of_its_own(self, profile):
+        base = "debian:trixie-slim"
+        contract = py_contract().model_copy(update={"image_profile": profile, "base_image": base})
+        plain = self._installed(generate_runtime_stage(contract))
+        deps = deps_with_repo(base)
+        deps.apt_repos.append(
+            AptRepoContract(
+                key_url="https://apt.gated.example/key",
+                keyring="/usr/share/keyrings/gated.gpg",
+                url="https://apt.gated.example/deb",
+                packages=["gated"],
+                install_env={"ACCEPT_EULA": "Y"},
+            )
         )
+        text = generate_runtime_stage(contract.model_copy(update={"native_deps": deps}))
+        keys, runtime = text.split(f"FROM {base} AS runtime\n")
+        assert keys.startswith(
+            "# The APT repositories' signing keys. curl and gnupg stay in this stage.\n"
+            f"FROM {base} AS apt-keys\n"
+            "RUN apt-get update && apt-get install -y --no-install-recommends \\\n"
+            "    ca-certificates curl gnupg \\\n"
+            "    && curl -fsSL https://apt.vendor.example/archive.key -o /tmp/repo-key.asc \\\n"
+            "    && gpg --show-keys --with-colons --with-fingerprint /tmp/repo-key.asc \\\n"
+            "       > /tmp/repo-key.info \\\n"
+            f'    && grep -q "^fpr:::::::::{VENDOR_FINGERPRINT}:" /tmp/repo-key.info \\\n'
+            "    && gpg --dearmor -o /usr/share/keyrings/vendor.gpg /tmp/repo-key.asc \\\n"
+            "    && curl -fsSL https://apt.gated.example/key -o /tmp/repo-key.asc \\\n"
+            "    && gpg --dearmor -o /usr/share/keyrings/gated.gpg /tmp/repo-key.asc \\\n"
+            "    && rm -rf /var/lib/apt/lists/*\n\n"
+        )
+        before_install = runtime.split("RUN apt-get update")[0]
+        for repo in deps.apt_repos:
+            assert f"COPY --from=apt-keys {repo.keyring} {repo.keyring}\n" in before_install
+            assert f"/etc/apt/sources.list.d/{Path(repo.keyring).stem}.list" in runtime
+        assert self._installed(runtime) == plain
 
-    def test_a_contract_with_no_repo_leaves_the_base_images_tools(self):
+    @pytest.mark.parametrize("package", ["curl", "gnupg=2.4.8-2"])
+    @pytest.mark.parametrize("from_the_repo", [True, False])
+    def test_a_tool_the_contract_lists_is_installed(self, package, from_the_repo):
+        deps = deps_with_repo(DEFAULT_BASE_IMAGE)
+        (deps.apt_repos[0].packages if from_the_repo else deps.apt_packages).append(package)
+        text = generate_runtime_stage(py_contract().model_copy(update={"native_deps": deps}))
+        assert self._installed(text.split(" AS runtime\n")[1]) == {package.split("=")[0]}
+
+    def test_a_contract_with_no_repo_has_no_key_stage(self):
         deps = NativeDepsContract(apt_packages=["libpq5"])
-        assert "apt-mark" not in generate_runtime_stage(py_contract().model_copy(update={"native_deps": deps}))
+        assert "apt-keys" not in generate_runtime_stage(py_contract().model_copy(update={"native_deps": deps}))
 
 
 class TestDockerignore:
@@ -385,11 +413,6 @@ class TestAptRepoKeyIsPinned:
         stage = self._repo_runtime_stage()
         assert "| gpg" not in stage
         assert "-o /tmp/repo-key.asc" in stage
-
-    def test_the_downloaded_key_does_not_stay_in_the_layer(self):
-        stage = self._repo_runtime_stage()
-        assert "rm -f /tmp/repo-key.asc" in stage
-        assert "rm -f /tmp/repo-key.info" in stage
 
     def test_the_manifest_records_the_pin(self):
         """CI reads the manifest, so the pin has to survive the round trip."""

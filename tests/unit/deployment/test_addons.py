@@ -23,6 +23,8 @@ from scalo.deployment import (
     generate_runtime_stage,
 )
 
+from .support import deps_with_repo
+
 DIGEST = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 
@@ -203,3 +205,10 @@ def test_a_bare_binary_add_on_is_installed_without_extracting() -> None:
     assert "tar --extract" not in dockerfile
     assert "licences" not in dockerfile
     assert "pins no SHA-256" not in dockerfile
+
+
+def test_the_key_stage_comes_before_the_addons() -> None:
+    contract = _contract(_addon()).model_copy(update={"native_deps": deps_with_repo("")})
+    stages = re.findall(r"^FROM .* AS (\S+)$", generate_runtime_stage(contract), re.MULTILINE)
+    assert (stages[0], stages[-1]) == ("apt-keys", "runtime")
+    assert "addon-tool-amd64" in stages
