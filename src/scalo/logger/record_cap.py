@@ -26,6 +26,7 @@ import itertools
 import math
 import re
 import string
+import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -157,8 +158,8 @@ class _Strings:
 
     __slots__ = ("left",)
 
-    def __init__(self) -> None:
-        self.left = MAX_FIELD_STRINGS
+    def __init__(self, left: int = MAX_FIELD_STRINGS) -> None:
+        self.left = left
 
     def check(self) -> None:
         """Raise when none is left, which the scrubber checks before every item."""
@@ -355,6 +356,7 @@ def cap_record(
         _shorten(
             [(kept_fields, 1), *((kept, 1 + (at == innermost)) for at, (_name, kept) in enumerate(kept_spans))],
             limit - used,
+            limit,
         )
     return CappedRecord(
         message=message,
@@ -487,15 +489,19 @@ def _drop(entries: list[_Field], over: int) -> None:
         over -= entries.pop().size
 
 
-def _shorten(records: Sequence[tuple[dict[Any, Any], int]], room: int) -> None:
+def _shorten(records: Sequence[tuple[dict[Any, Any], int]], room: int, limit: int) -> None:
     """Take out ``<elided>`` fields, and elide containers, from the last until the rest take ``room`` bytes.
 
-    The placeholder can be longer than the value it replaced.
+    ``limit`` is the whole record's. A placeholder can be longer than the value it replaced, which can take a container past it.
     """
     fields = []
     for kept, copies in records:
-        strings = _Strings()
-        fields.extend((kept, _Field(None, key, item, room, strings, copies)) for key, item in kept.items())
+        # Every string counts here, read by the scrubber or not.
+        strings = _Strings(sys.maxsize)
+        fields.extend((kept, _Field(None, key, item, limit, strings, copies)) for key, item in kept.items())
+    for kept, field in fields:
+        if field.cut:
+            kept[field.key] = field.value
     over = sum(field.size for _kept, field in fields) - room
     for kept, field in reversed(fields):
         if over <= 0:
@@ -535,12 +541,8 @@ def _looks_json(text: str) -> bool:
 
 def _without_unnamed_values(whole: Mapping[Any, Any], kept: dict[Any, Any]) -> dict[Any, Any]:
     """Return ``kept`` with ``<elided>`` for each value masked by a name in ``whole`` that was cut or left out."""
-    names = {
-        key: _as_text(item)
-        for key, item in whole.items()
-        if _ends_in(key, _NAME_ENDS) and not isinstance(item, _NOT_TEXT)
-    }
-    lost = {key for key, text in names.items() if kept.get(key) != text}
+    names = {key: item for key, item in whole.items() if _ends_in(key, _NAME_ENDS) and not isinstance(item, _NOT_TEXT)}
+    lost = {key for key, item in names.items() if key not in kept or kept[key] != _as_text(item)}
     labelled: set[str] = set()
     typed = False
     while lost:
