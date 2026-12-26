@@ -30,6 +30,15 @@ A `key_fingerprint` takes 40 or 64 uppercase hex digits with no spaces, or is em
 
 **Consumer adjustment** -- give each `AptRepoContract` a `keyring` with a file name of its own, and write its `key_fingerprint` in uppercase with no spaces.
 
+## 2.32.58 -- scalo needs grippo 0.5.12, which masks more credentials (BEHAVIOUR CHANGE)
+
+These log values are masked:
+
+- A credential in quotes after an auth scheme, under any key, as in `X-Upstream: Basic "dXNlcjpwYXNz"`.
+- Every line of a PowerShell here-string that `ConvertTo-SecureString` takes as its argument. The lines showed.
+
+**Consumer adjustment** -- raise a grippo pin below 0.5.12.
+
 ## 2.32.57 -- scalo installs no `curl`, `netcat` or `ping` in a production image (BEHAVIOUR CHANGE)
 
 The runtime stage installs `ca-certificates` and the packages the contract lists. Its `HEALTHCHECK` and the compose fragment's use bash builtins. A development image keeps the tools.
