@@ -15,6 +15,7 @@ from scalo.secrets.exceptions import (
     SecretNotFoundError,
     SecretPermissionError,
 )
+from scalo.secrets.providers import file as file_module
 from scalo.secrets.providers.file import FileProvider
 from scalo.secrets.types import SecretFilter
 
@@ -325,6 +326,7 @@ class TestFileProviderCreate:
         md = provider.create_sync(path, b"v", tags={"env": "prod"})
         assert md.tags is None
 
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes anywhere")
     def test_create_permission_denied(self, tmp_path):
         """create_sync raises SecretPermissionError on OSError PermissionError."""
         # Make tmp_path read-only so we cannot create files inside
@@ -363,6 +365,7 @@ class TestFileProviderUpdate:
         with pytest.raises(SecretNotFoundError):
             provider.update_sync(str(tmp_path / "missing"), b"v")
 
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes anywhere")
     def test_update_permission_denied(self, tmp_path):
         path = tmp_path / "readonly"
         path.write_text("v")
@@ -474,6 +477,7 @@ class TestFileProviderDelete:
         with pytest.raises(SecretNotFoundError):
             provider.delete_sync(str(tmp_path / "missing"))
 
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes anywhere")
     def test_delete_permission_denied(self, tmp_path):
         path = tmp_path / "secret"
         path.write_text("v")
@@ -569,8 +573,12 @@ class TestFileProviderRoot:
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads through any mode")
 @pytest.mark.parametrize("locked", ["directory", "file"])
-@pytest.mark.parametrize("read", ["get_sync", "get_metadata_sync"])
-def test_a_secret_this_process_may_not_reach_is_refused_and_not_reported_missing(tmp_path, locked, read):
+@pytest.mark.parametrize(
+    ("call", "args"),
+    [("get_sync", ()), ("get_metadata_sync", ()), ("update_sync", (b"two",)), ("delete_sync", ())],
+    ids=["get", "get_metadata", "update", "delete"],
+)
+def test_a_secret_this_process_may_not_reach_is_refused_and_not_reported_missing(tmp_path, locked, call, args):
     """A missing file and a denied one empty the cache for different reasons, and only one is a fault to fix."""
     directory = tmp_path / "locked"
     directory.mkdir()
@@ -579,10 +587,101 @@ def test_a_secret_this_process_may_not_reach_is_refused_and_not_reported_missing
     target = directory if locked == "directory" else secret
     target.chmod(0)
     try:
-        if locked == "file" and read == "get_metadata_sync":
-            assert FileProvider().get_metadata_sync(str(secret)).version
+        if locked == "file" and call in ("get_metadata_sync", "delete_sync"):
+            # Both need the directory's permissions, not the file's.
+            getattr(FileProvider(), call)(str(secret), *args)
             return
-        with pytest.raises(SecretPermissionError):
-            getattr(FileProvider(), read)(str(secret))
+        with pytest.raises(SecretPermissionError) as caught:
+            getattr(FileProvider(), call)(str(secret), *args)
+        assert caught.value.operation == {"update_sync": "update", "delete_sync": "delete"}.get(call, "read")
     finally:
-        target.chmod(0o700)
+        if target.exists():
+            target.chmod(0o700)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads through any mode")
+@pytest.mark.parametrize("mode", [0o000, 0o300, 0o400], ids=["locked", "write-only", "names-only"])
+def test_listing_a_directory_this_process_may_not_read_is_refused(tmp_path, mode):
+    directory = tmp_path / "locked"
+    directory.mkdir()
+    (directory / "token").write_text("made-up", encoding="utf-8")
+    directory.chmod(mode)
+    try:
+        with pytest.raises(SecretPermissionError) as caught:
+            FileProvider().list_sync(SecretFilter(prefix=str(directory)))
+        assert caught.value.operation == "list"
+    finally:
+        directory.chmod(0o700)
+
+
+def test_listing_skips_what_is_not_a_file(tmp_path, monkeypatch):
+    (tmp_path / "token").write_text("made-up", encoding="utf-8")
+    (tmp_path / "link").symlink_to(tmp_path / "token")
+    (tmp_path / "directory").mkdir()
+    (tmp_path / "dangling").symlink_to(tmp_path / "gone")
+    entries = [*tmp_path.iterdir(), tmp_path / "removed-while-listing"]
+    monkeypatch.setattr(Path, "iterdir", lambda _self: iter(entries))
+    listed = FileProvider().list_sync(SecretFilter(prefix=str(tmp_path)))
+    assert listed == [str(tmp_path / "link"), str(tmp_path / "token")]
+
+
+@pytest.mark.parametrize("escape", ["../outside/new", "{absolute}", "link/new"], ids=["dots", "absolute", "link"])
+def test_a_create_with_an_impossible_name_makes_no_directory_outside_the_root(tmp_path, escape):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "link").symlink_to(outside)
+    with pytest.raises(ProviderError, match="failed to create"):
+        FileProvider(root=root).create_sync(f"{escape.format(absolute=outside / 'new')}/a\0b", b"made-up")
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.parametrize("rooted", [False, True], ids=["no-root", "root"])
+def test_a_name_no_file_can_have_is_not_found(tmp_path, rooted):
+    provider = FileProvider(root=tmp_path if rooted else None)
+    assert provider.list_sync(SecretFilter(prefix="a\0b")) == []
+    for call in (provider.get_sync, provider.get_metadata_sync, provider.delete_sync):
+        with pytest.raises(SecretNotFoundError):
+            call("a\0b")
+    with pytest.raises(SecretNotFoundError):
+        provider.update_sync("a\0b", b"made-up")
+    with pytest.raises(ProviderError):
+        provider.create_sync("a\0b", b"made-up")
+
+
+@pytest.mark.parametrize(
+    ("call", "args"),
+    [("get_sync", ()), ("get_metadata_sync", ()), ("update_sync", (b"two",)), ("delete_sync", ())],
+    ids=["get", "get_metadata", "update", "delete"],
+)
+def test_a_secret_that_goes_after_the_check_is_not_found(tmp_path, monkeypatch, call, args):
+    provider = FileProvider()
+    secret = tmp_path / "token"
+    secret.write_text("made-up", encoding="utf-8")
+    check = provider._require
+
+    def check_then_remove(*of):
+        check(*of)
+        secret.unlink()
+
+    monkeypatch.setattr(provider, "_require", check_then_remove)
+    with pytest.raises(SecretNotFoundError):
+        getattr(provider, call)(str(secret), *args)
+
+
+@pytest.mark.parametrize(
+    ("call", "error"), [("create_sync", ProviderError), ("update_sync", SecretNotFoundError)], ids=["create", "update"]
+)
+def test_a_secret_removed_just_after_its_write_raises_a_secrets_error(tmp_path, monkeypatch, call, error):
+    secret = tmp_path / "token"
+    if call == "update_sync":
+        secret.write_text("made-up", encoding="utf-8")
+    write = file_module._write_private
+
+    def write_then_remove(path, value, *, replace):
+        write(path, value, replace=replace)
+        path.unlink()
+
+    monkeypatch.setattr(file_module, "_write_private", write_then_remove)
+    with pytest.raises(error):
+        getattr(FileProvider(), call)(str(secret), b"two")

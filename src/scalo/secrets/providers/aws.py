@@ -10,7 +10,14 @@ from datetime import UTC, datetime
 from itertools import batched
 from typing import Any, cast, override
 
-from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, deadline, json_key
+from scalo.secrets.providers.base import (
+    HealthLog,
+    SharedClient,
+    VersionedProvider,
+    credential_digest,
+    deadline,
+    json_key,
+)
 
 from ...concurrency import run_blocking
 from ..exceptions import (
@@ -100,7 +107,7 @@ class AWSProvider(VersionedProvider):
             raise ProviderNotAvailableError("aws", "boto3", "pip install boto3 or pip install scalo[secrets-aws]")
 
         self._config = config
-        self._sync_client = None
+        self._sync_client = SharedClient(self._build_sync_client, lambda client: client.close())
         self._health = HealthLog(logger, self.name)
 
     @property
@@ -143,17 +150,20 @@ class AWSProvider(VersionedProvider):
 
         return kwargs
 
+    def _build_sync_client(self):
+        from botocore.config import Config
+
+        limit = self._config.timeout_secs or None
+        config = Config(connect_timeout=limit, read_timeout=limit)
+        return boto3.client(**self._get_client_kwargs(), config=config)
+
     def _get_sync_client(self):
         """Get or create sync boto3 client."""
-        if self._sync_client is None:
-            kwargs = self._get_client_kwargs()
-            # Add timeout config for sync client
-            from botocore.config import Config
+        return self._sync_client.get()
 
-            limit = self._config.timeout_secs or None
-            kwargs["config"] = Config(connect_timeout=limit, read_timeout=limit)
-            self._sync_client = boto3.client(**kwargs)
-        return self._sync_client
+    async def close(self) -> None:
+        """Close the sync client's connections."""
+        await run_blocking(self._sync_client.close)
 
     @deadline
     @_botocore_errors
@@ -361,8 +371,8 @@ class AWSProvider(VersionedProvider):
     async def list_async(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names matching ``filter``.
 
-        ``filter.prefix`` filters server-side, ``filter.tags`` use AWS
-        tag-key/tag-value filters, and ``filter.pattern`` is a client-side fnmatch.
+        ``filter.prefix`` filters server-side and ``filter.pattern`` is a client-side fnmatch.
+        AWS matches a tag key and a tag value apart, so each secret's pairs are checked here too.
         """
         if not AIOBOTOCORE_AVAILABLE:
             return await run_blocking(self.list_sync, filter)
@@ -382,7 +392,7 @@ class AWSProvider(VersionedProvider):
                     if next_token:
                         params["NextToken"] = next_token
                     response = await client.list_secrets(**params)
-                    names.extend(s.get("Name", "") for s in response.get("SecretList", []) if s.get("Name"))
+                    names.extend(self._listed_names(response, filter))
                     next_token = response.get("NextToken")
                     if not next_token:
                         break
@@ -405,7 +415,7 @@ class AWSProvider(VersionedProvider):
             if aws_filters:
                 paginate_kwargs["Filters"] = aws_filters
             for page in paginator.paginate(**paginate_kwargs):
-                names.extend(s.get("Name", "") for s in page.get("SecretList", []) if s.get("Name"))
+                names.extend(self._listed_names(page, filter))
         except ClientError as e:
             raise self._map_client_error(e, "list", filter.prefix if filter and filter.prefix else "*")
 
@@ -424,6 +434,16 @@ class AWSProvider(VersionedProvider):
                 aws_filters.append({"Key": "tag-key", "Values": [k]})
                 aws_filters.append({"Key": "tag-value", "Values": [v]})
         return aws_filters or None
+
+    @staticmethod
+    def _listed_names(page: dict, filter: SecretFilter | None) -> list[str]:
+        """Names on a ``ListSecrets`` page whose secrets carry every tag pair ``filter`` asks for."""
+        wanted = set((filter.tags or {}).items()) if filter else set()
+        return [
+            secret["Name"]
+            for secret in page.get("SecretList", [])
+            if secret.get("Name") and wanted <= {(tag.get("Key"), tag.get("Value")) for tag in secret.get("Tags") or []}
+        ]
 
     @staticmethod
     def _post_filter(names: list[str], filter: SecretFilter | None) -> list[str]:

@@ -2,10 +2,12 @@
 
 import os
 import threading
+from dataclasses import replace
 
 import pytest
 from common.fake_secret_backends import running_fake_aws, running_fake_vault
 
+from scalo.crypto import TlsException
 from scalo.secrets import (
     CREDENTIAL_SCHEMES,
     AwsCredentialError,
@@ -22,6 +24,7 @@ from scalo.secrets import (
 )
 from scalo.secrets.providers.openbao import OpenBaoProvider
 from scalo.secrets.resolver import _parse_aws_spec
+from scalo.secrets.types import OpenBaoConfig
 
 
 @pytest.fixture
@@ -33,7 +36,7 @@ async def vault_env(monkeypatch, tmp_path):
     monkeypatch.setattr(resolver, "_vault_providers", {})
     monkeypatch.setattr(resolver, "_aws_providers", {})
     yield monkeypatch
-    for provider in resolver._vault_providers.values():
+    for provider in [*resolver._vault_providers.values(), *resolver._aws_providers.values()]:
         await provider.close()
 
 
@@ -196,7 +199,7 @@ def test_vault_lookups_share_one_provider_per_connection(vault_env, closed_port)
         resolve_sync("vault:kv/a:k")
     [second] = resolver._vault_providers.values()
     assert second is not first
-    assert first._sync_client is None, "the replaced provider's client is closed"
+    assert first._sync_client.held is None, "the replaced provider's client is closed"
 
 
 def test_aws_spec_attempts_the_lookup_through_one_provider(vault_env, closed_port):
@@ -261,6 +264,7 @@ def test_a_changed_aws_credential_reads_as_the_new_principal(vault_env):
         key_id = headers["Authorization"].split("Credential=")[1].split("/")[0]
         return 200, {"Name": "app", "SecretString": key_id, "VersionId": "v" * 32}
 
+    used = []
     with running_fake_aws() as aws:
         aws.answer = answer
         for key_id in ("made-up-old", "made-up-new"):
@@ -272,6 +276,45 @@ def test_a_changed_aws_credential_reads_as_the_new_principal(vault_env):
             }
             vault_env.setattr(resolver, "_secrets_section", lambda _error, section=section: {"aws": section})
             assert resolve_sync("aws:app") == key_id
+            [provider] = resolver._aws_providers.values()
+            used.append(provider)
+    assert [provider._sync_client.held is None for provider in used] == [True, False], "only the old client is closed"
+
+
+def test_a_connection_production_refuses_is_a_credential_error(vault_env):
+    for name, value in {
+        "APP_ENV": "production",
+        "VAULT_ADDR": "https://127.0.0.1:1",
+        "VAULT_TOKEN": "made-up",
+        "VAULT_SKIP_VERIFY": "true",
+    }.items():
+        vault_env.setenv(name, value)
+    with pytest.raises(VaultCredentialError, match="skip_verify"):
+        resolve_sync("vault:secret/app:k")
+
+
+def test_a_lookup_from_a_signal_handler_does_not_wait_for_the_lookup_it_interrupted(vault_env, closed_port):
+    """A config reload on SIGHUP runs on the main thread, which may be building a provider."""
+    vault_env.setenv("VAULT_ADDR", f"http://127.0.0.1:{closed_port}")
+    vault_env.setenv("VAULT_TOKEN", "made-up")
+    answered = []
+
+    def reload_during_a_build():
+        with resolver._providers_lock, pytest.raises(VaultCredentialError, match="lookup failed"):
+            resolve_sync("vault:secret/app:k")
+        answered.append(True)
+
+    interrupted = threading.Thread(target=reload_during_a_build, daemon=True)
+    interrupted.start()
+    interrupted.join(30)
+    assert answered == [True]
+
+
+def test_a_changed_tls_exception_is_a_new_connection():
+    """The provider's TLS context is built once, from the settings it started with."""
+    plain = OpenBaoConfig(address="https://made-up", token="made-up")
+    widened = replace(plain, tls_exception=TlsException("vault", "made-up", signatures="public_pki"))
+    assert resolver._connection_digest(plain) != resolver._connection_digest(widened)
 
 
 def test_a_replaced_vault_provider_is_closed_only_after_its_last_lookup(vault_env):
@@ -296,10 +339,10 @@ def test_a_replaced_vault_provider_is_closed_only_after_its_last_lookup(vault_en
 
         vault_env.setenv("VAULT_TOKEN", "second")
         assert resolve_sync("vault:secret/app:k") == "second"
-        assert first._sync_client is not None, "closed under a lookup in flight"
+        assert first._sync_client.held is not None, "closed under a lookup in flight"
 
         release.set()
         slow.join(10)
     assert read == ["first"]
-    assert first._sync_client is None
+    assert first._sync_client.held is None
     assert len(resolver._vault_providers) == 1

@@ -92,6 +92,12 @@ sm = SecretsManager.from_config({
 
 Even a forced delete (`0`) completes asynchronously on AWS. The DeleteSecret reference says Secrets Manager performs it "with an asynchronous background process", so a `create()` of the same name straight after can be refused for a short while, and AWS says to back off and retry. scalo does not retry. A caller that deletes and re-creates a name retries on `SecretPendingDeletionError`. Reference: <https://docs.aws.amazon.com/secretsmanager/latest/apireference/API_DeleteSecret.html>
 
+## GCP create and Azure update
+
+GCP creates a secret and writes its value in two calls. When the second fails, `create()` raises `ProviderError` saying the secret exists, and `update()` sets the value. When the create runs out of `timeout_secs`, check for the secret before trying again.
+
+Key Vault keeps tags on each version. An Azure `update()` copies the current version's tags to the new one, and not its content type or expiry.
+
 ## Kubernetes Secret
 
 The `kubernetes` provider reads and writes the data keys of one named Secret from inside a pod. A path is a data key, so `get("http", provider="kubernetes")` reads `data.http`. It uses the pod's service account, re-reading the token on every request because the kubelet rotates it, and checks the API server against the service account CA.
@@ -112,6 +118,8 @@ rules:
 ```
 
 A write reads the Secret, changes one key and replaces the object with the `resourceVersion` it read. On a 409 it starts again from a fresh read, up to `conflict_retries` (5) times, then raises `ProviderError`, as a write to a missing Secret does. A key outside the Secret key rule (letters, digits, `-`, `_` and `.`, at most 253 characters, not `.` or starting `..`) raises `ValueError` before any request. `tags` are ignored, and a value's version is the Secret's `resourceVersion`.
+
+A write the API server rejects as invalid, or an admission webhook denies, raises `ProviderError` with the status code, the reason, the top-level fields at fault (`data`, `metadata`) and the admission webhook's name. The server's message is left out, because it can quote the Secret's data.
 
 A read answered 429 or 5xx, or not answered, is tried 3 times in all, honouring `Retry-After` up to 2 s. A replace is never repeated, because one whose answer was lost may have landed. The health check logs a warning with the reason when the Secret stops being readable, and one info line when it recovers.
 

@@ -107,7 +107,16 @@ class DiskCache:
         self._disk_enabled = config.enabled and (self._enc_key is not None or plaintext)
 
         if self._disk_enabled:
-            self._directory.mkdir(parents=True, exist_ok=True)
+            try:
+                self._directory.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                # A read-only filesystem must not stop a read reaching its provider.
+                logger.warning("Secrets disk cache is off, its directory cannot be created", extra={"error": str(e)})
+                self._disk_enabled = False
+        elif config.enabled:
+            logger.debug("Secrets disk cache is off (no encryption_key); caching in memory only")
+
+        if self._disk_enabled:
             # Tighten dir perms even if mkdir's mode arg was ignored
             # under umask. No-op on Windows (chmod sets read-only only).
             try:
@@ -119,8 +128,6 @@ class DiskCache:
                     "Secrets disk cache is writing UNENCRYPTED secrets (allow_plaintext_disk_cache, no encryption_key)",
                     extra={"directory": str(self._directory)},
                 )
-        elif config.enabled:
-            logger.debug("Secrets disk cache is off (no encryption_key); caching in memory only")
 
     def salt(self) -> bytes:
         """Return the 16 random bytes this directory salts its credential digests with.
@@ -393,14 +400,20 @@ class DiskCache:
             Number of entries deleted.
 
         Raises:
-            OSError: An entry exists and cannot be removed, so it could still be served.
+            OSError: An entry exists and cannot be removed, so this cache could still serve it.
         """
         count = 0
         for directory in self._directories():
             if not directory.exists():
                 continue
             for cache_file in directory.glob(f"{self._digest(group)}-*.cache"):
-                cache_file.unlink(missing_ok=True)
+                try:
+                    cache_file.unlink(missing_ok=True)
+                except OSError as e:
+                    if self._disk_enabled:
+                        raise
+                    logger.warning("An old secrets cache entry cannot be removed", extra={"error": str(e)})
+                    continue
                 count += 1
         return count
 

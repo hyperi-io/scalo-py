@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import time
+import traceback
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -37,7 +38,7 @@ from scalo.secrets import (
     SecretPermissionError,
     SecretsManager,
 )
-from scalo.secrets.providers.kubernetes import check_data_key
+from scalo.secrets.providers.kubernetes import _status_summary, check_data_key
 
 NAMESPACE = "dfe"
 SECRET = "ingest-bearer-tokens"
@@ -78,8 +79,7 @@ def provider(kube_api: FakeKubeApi, token_file: Path) -> Iterator[KubernetesProv
     kube_api.add_secret(NAMESPACE, SECRET, {"http": b"cred-a:token-a\n"})
     p = KubernetesProvider(_config(kube_api, token_file))
     yield p
-    if p._sync_client is not None:
-        p._sync_client.close()
+    p._sync_client.close()
 
 
 class TestRead:
@@ -252,8 +252,64 @@ class TestKeys:
             incoming["data"]["grpc"] = "!!not-base64!!"
 
         kube_api.before_put = corrupt
-        with pytest.raises(ProviderError, match="refused as invalid: .*illegal base64 data"):
+        with pytest.raises(ProviderError, match="refused as invalid: HTTP 400$"):
             provider.create_sync("grpc", b"x")
+
+
+_LEAK = "made-up-credential"
+# A Status the API server answers a write with, and what the error says of it
+REFUSALS = [
+    ({"message": f"error found in ...{_LEAK}...", "reason": "BadRequest"}, "HTTP 422 BadRequest"),
+    (
+        {
+            "message": f"Secret is invalid: {_LEAK}",
+            "reason": "Invalid",
+            "details": {
+                "causes": [
+                    {"reason": "FieldValueForbidden", "message": _LEAK, "field": "data"},
+                    {"reason": "FieldValueInvalid", "field": f"metadata.labels[{_LEAK}]"},
+                ]
+            },
+        },
+        "HTTP 422 Invalid (data FieldValueForbidden, metadata FieldValueInvalid)",
+    ),
+    (
+        {"message": f'admission webhook "policy.example.com" denied the request: {_LEAK}'},
+        "HTTP 422, denied by admission webhook policy.example.com",
+    ),
+    # Only characters a real reason and field can hold
+    ({"reason": "Password", "details": {"causes": [{"field": "Password", "reason": "Password"}]}}, "HTTP 422"),
+    ({"details": {"causes": [{"field": "data.Password", "reason": "Password"}, _LEAK, None]}}, "HTTP 422 (data)"),
+    ({"reason": 1, "details": {"causes": _LEAK}, "message": None}, "HTTP 422"),
+    ({"details": {"causes": [{"field": "data"}] * 6}}, "HTTP 422 (data, data, data, data, data)"),
+    ({"details": _LEAK}, "HTTP 422"),
+    ([_LEAK], "HTTP 422"),
+]
+
+
+@pytest.mark.parametrize(("status", "expected"), REFUSALS)
+def test_a_refusal_never_quotes_the_message(status, expected):
+    """Both the API server and an admission webhook can put the Secret's data in it."""
+    assert _status_summary(httpx2.Response(422, json=status)) == expected
+
+
+def test_a_refusal_that_is_not_json_is_not_quoted():
+    assert _status_summary(httpx2.Response(400, text=_LEAK)) == "HTTP 400"
+
+
+@pytest.mark.parametrize(
+    ("message", "error", "says"),
+    [
+        ('admission webhook "policy.example.com" denied the request: no', ProviderError, "webhook policy.example.com$"),
+        ("secrets is forbidden", SecretPermissionError, "through a Role"),
+    ],
+    ids=["webhook", "rbac"],
+)
+def test_a_403_from_an_admission_webhook_is_not_a_missing_role(provider, message, error, says):
+    refusal = provider._refusal(httpx2.Response(403, json={"message": message, "reason": "Forbidden"}), "update")
+    assert type(refusal) is error
+    with pytest.raises(error, match=says):
+        raise refusal
 
 
 # Retry-After, the wait the provider takes or None for its own backoff
@@ -447,13 +503,40 @@ class TestInCluster:
         with pytest.raises(ProviderError, match="no namespace"):
             p.get_sync("http")
 
-    def test_malformed_namespace_file_is_refused(self, kube_api, token_file, tmp_path):
+    @pytest.mark.parametrize(
+        ("content", "says"),
+        [(b"Not/A/Namespace", "namespace: its content is not a DNS-1123 label$"), (b"\xff", "not UTF-8 text")],
+    )
+    def test_malformed_namespace_file_is_refused(self, kube_api, token_file, tmp_path, content, says):
         namespace_file = tmp_path / "namespace"
-        namespace_file.write_text("Not/A/Namespace", encoding="utf-8")
+        namespace_file.write_bytes(content)
         p = KubernetesProvider(_config(kube_api, token_file, namespace=None, namespace_path=str(namespace_file)))
-        with pytest.raises(ProviderError, match="DNS-1123 label"):
+        with pytest.raises(ProviderError, match=says) as caught:
             p.get_sync("http")
+        assert "Not/A/Namespace" not in "".join(traceback.format_exception(caught.value))
+        assert caught.value.__suppress_context__, "the hidden error quotes the file"
+        assert p.health_check_sync() is False
         assert kube_api.requests == []
+
+    def test_the_cache_identity_names_the_pods_namespace_and_api_server(self, tmp_path, monkeypatch):
+        """Two pods sharing a disk cache would otherwise read each other's Secret."""
+        monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
+        # Every pod mounts its namespace at the same path.
+        path = tmp_path / "namespace"
+
+        def identity(host: str, mounted: str | None, **config) -> tuple[str, ...]:
+            monkeypatch.setenv("KUBERNETES_SERVICE_HOST", host)
+            path.unlink(missing_ok=True)
+            if mounted is not None:
+                path.write_text(mounted, encoding="utf-8")
+            config = KubernetesConfig(secret_name=SECRET, namespace_path=str(path), **config)
+            return KubernetesProvider(config).cache_identity(b"salt")
+
+        first = identity("10.0.0.1", "a")
+        assert first == identity("10.0.0.1", "a") == identity("10.0.0.1", "b", namespace="a")
+        # A pod that cannot read its namespace shares with nobody, one in the same state included.
+        others = [("10.0.0.1", "b"), ("10.0.0.2", "a"), ("10.0.0.1", None), ("10.0.0.1", None)]
+        assert len({first, *(identity(*pod) for pod in others)}) == 5
 
     def test_an_api_server_the_ca_does_not_vouch_for_is_refused(self, kube_api, token_file):
         kube_api.add_secret(NAMESPACE, SECRET, {"http": b"x"})

@@ -6,6 +6,7 @@ import fnmatch
 import json
 import logging
 import ssl
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from ..exceptions import (
     SecretVersionNotFoundError,
 )
 from ..types import OpenBaoConfig, SecretFilter, SecretMetadata, SecretValue, clean_credential
-from .base import HealthLog, LoopClients, NoAnswerError, VersionedProvider, credential_digest
+from .base import HealthLog, LoopClients, NoAnswerError, SharedClient, VersionedProvider, credential_digest
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +102,10 @@ class OpenBaoProvider(VersionedProvider):
         self._config = config
         self._token: str | None = config.token
         self._token_expires_at: datetime | None = None
+        # Reentrant, because a signal handler can log in on the thread holding it.
+        self._token_lock = threading.RLock()
         self._clients = LoopClients(self._build_async_client, lambda client: client.aclose())
-        self._sync_client: httpx2.Client | None = None
+        self._sync_client = SharedClient(self._build_sync_client, lambda client: client.close())
         self._health = HealthLog(logger, self.name)
 
     @property
@@ -169,19 +172,25 @@ class OpenBaoProvider(VersionedProvider):
         )
 
     async def _get_async_client(self) -> httpx2.AsyncClient:
-        """Get or create the running event loop's HTTP client."""
-        return self._clients.get()
+        """Get or create the running event loop's HTTP client, with the token of the last login on any thread."""
+        return self._with_token(self._clients.get())
+
+    def _build_sync_client(self) -> httpx2.Client:
+        return httpx2.Client(
+            base_url=self._config.address,
+            headers=self._get_base_headers(),
+            timeout=self._timeout(),
+            verify=self._get_ssl_context(),
+        )
 
     def _get_sync_client(self) -> httpx2.Client:
-        """Get or create sync HTTP client."""
-        if self._sync_client is None:
-            self._sync_client = httpx2.Client(
-                base_url=self._config.address,
-                headers=self._get_base_headers(),
-                timeout=self._timeout(),
-                verify=self._get_ssl_context(),
-            )
-        return self._sync_client
+        """Get or create sync HTTP client, with the token of the last login on any thread."""
+        return self._with_token(self._sync_client.get())
+
+    def _with_token[C: (httpx2.Client, httpx2.AsyncClient)](self, client: C) -> C:
+        if token := self._token:
+            client.headers["X-Vault-Token"] = token
+        return client
 
     async def _authenticate_async(self) -> None:
         """Authenticate and obtain a token."""
@@ -257,13 +266,15 @@ class OpenBaoProvider(VersionedProvider):
         """Return the service account token Kubernetes login sends.
 
         Raises:
-            AuthenticationError: The file is missing, or the token holds a control character.
+            AuthenticationError: The file is missing or can't be read, or the token holds a control character.
         """
         token_path = Path(self._config.token_path)
-        if not token_path.exists():
-            raise AuthenticationError(self.name, f"Service account token not found: {token_path}")
         try:
             return clean_credential(token_path.read_text(encoding="utf-8"), "service account token") or ""
+        except FileNotFoundError:
+            raise AuthenticationError(self.name, f"Service account token not found: {token_path}") from None
+        except OSError as e:
+            raise AuthenticationError(self.name, f"cannot read {token_path}: {e.strerror}") from None
         except ValueError as e:
             raise AuthenticationError(self.name, str(e)) from None
 
@@ -326,19 +337,14 @@ class OpenBaoProvider(VersionedProvider):
         token = auth.get("client_token")
         if not isinstance(token, str) or not token:
             raise AuthenticationError(self.name, "no client_token in auth response")
-        self._token = token
-
+        expires_at = None
         lease_duration = auth.get("lease_duration", 0)
         if type(lease_duration) is int and lease_duration > 0:
             # A lease past datetime's range is no expiry worth tracking.
             with contextlib.suppress(OverflowError):
-                self._token_expires_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=lease_duration)
-
-        # Update client headers
-        for client in self._clients.live():
-            client.headers["X-Vault-Token"] = self._token
-        if self._sync_client:
-            self._sync_client.headers["X-Vault-Token"] = self._token
+                expires_at = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=lease_duration)
+        with self._token_lock:
+            self._token, self._token_expires_at = token, expires_at
 
     def _is_token_expired(self) -> bool:
         """Check if token needs renewal."""
@@ -535,13 +541,7 @@ class OpenBaoProvider(VersionedProvider):
     async def close(self) -> None:
         """Close HTTP clients."""
         await self._clients.close()
-        await run_blocking(self._close_sync)
-
-    def _close_sync(self) -> None:
-        """Close the sync client."""
-        if self._sync_client:
-            self._sync_client.close()
-            self._sync_client = None
+        await run_blocking(self._sync_client.close)
 
     # --- Helpers for Tier 1+2 ---
 
@@ -607,8 +607,9 @@ class OpenBaoProvider(VersionedProvider):
         if lookup_status == 200:
             exc: ProviderError = SecretPermissionError(self.name, operation, path, self._permission_hint(hint))
         elif lookup_status in (401, 403):
-            if self._config.auth_method != "token":
-                self._token = None
+            with self._token_lock:
+                if self._config.auth_method != "token" and self._token == self._sent_token(refused):
+                    self._token = None
             exc = AuthenticationError(self.name, f"{operation} {path} refused: the token is expired or revoked")
         else:
             detail = f"HTTP {lookup_status}" if lookup_status is not None else "no answer"
@@ -616,11 +617,17 @@ class OpenBaoProvider(VersionedProvider):
         exc.__cause__ = httpx2.HTTPStatusError(f"HTTP {refused.status_code}", request=refused.request, response=refused)
         return exc
 
+    @staticmethod
+    def _sent_token(refused: httpx2.Response) -> str:
+        """The token a refused request went out with, which a login on another thread may have replaced since."""
+        return refused.request.headers.get("X-Vault-Token", "")
+
     async def _denied_async(self, refused: httpx2.Response, operation: str, path: str, hint: str) -> ProviderError:
         """Return the exception for a 403 on ``operation``, after asking OpenBao whether the token is still valid."""
         client = await self._get_async_client()
         try:
-            status: int | None = (await client.get(_LOOKUP_SELF)).status_code
+            headers = {"X-Vault-Token": self._sent_token(refused)}
+            status: int | None = (await client.get(_LOOKUP_SELF, headers=headers)).status_code
         except httpx2.HTTPError:
             status = None
         return self._refusal(refused, status, operation, path, hint)
@@ -628,7 +635,8 @@ class OpenBaoProvider(VersionedProvider):
     def _denied_sync(self, refused: httpx2.Response, operation: str, path: str, hint: str) -> ProviderError:
         """Return the exception for a 403 on ``operation`` (sync). See ``_denied_async``."""
         try:
-            status: int | None = self._get_sync_client().get(_LOOKUP_SELF).status_code
+            headers = {"X-Vault-Token": self._sent_token(refused)}
+            status: int | None = self._get_sync_client().get(_LOOKUP_SELF, headers=headers).status_code
         except httpx2.HTTPError:
             status = None
         return self._refusal(refused, status, operation, path, hint)

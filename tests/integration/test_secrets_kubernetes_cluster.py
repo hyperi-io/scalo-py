@@ -191,7 +191,7 @@ class TestRefusals:
     def test_a_value_that_is_not_base64_is_refused_as_invalid(self, namespace, make_provider, monkeypatch):
         namespace.create_secret(SECRET, {"http": b"a"})
         monkeypatch.setattr(kubernetes_module, "_encode", lambda _value: "!!not-base64!!")
-        with pytest.raises(ProviderError, match="refused as invalid: .*illegal base64 data"):
+        with pytest.raises(ProviderError, match="refused as invalid: HTTP 400 BadRequest$"):
             make_provider().create_sync("grpc", b"x")
         assert namespace.data(SECRET) == {"http": b"a"}
 

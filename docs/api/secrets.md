@@ -131,7 +131,7 @@ paths = await sm.list(
 )
 ```
 
-Which filters run where is in the [provider matrix](#provider-matrix): AWS and GCP filter the prefix and tags on the server, OpenBao and the file provider need a prefix and ignore tags, Azure filters the prefix and tags in process, and Kubernetes filters the prefix in process and ignores tags. `pattern` is a client-side fnmatch.
+Which filters run where is in the [provider matrix](#provider-matrix): AWS and GCP filter the prefix and tags on the server and scalo checks AWS tag pairs and the GCP prefix again, OpenBao and the file provider need a prefix and ignore tags, Azure filters the prefix and tags in process, and Kubernetes filters the prefix in process and ignores tags. `pattern` is a client-side fnmatch.
 
 `get_metadata(path, provider=...)` returns `SecretMetadata` without fetching the value: `created_at`, `updated_at`, `expires_at`, `version`, `version_count`, `tags`.
 

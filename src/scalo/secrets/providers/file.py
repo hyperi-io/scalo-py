@@ -1,5 +1,6 @@
 """File-based secret provider (always available)."""
 
+import contextlib
 import fnmatch
 import logging
 import os
@@ -54,15 +55,19 @@ def _write_private(path: Path, value: bytes, *, replace: bool) -> None:
 
     Raises:
         FileExistsError: ``replace`` is False and ``path`` exists.
+        FileNotFoundError: ``replace`` is True and ``path`` does not exist.
         PermissionError: The existing file is not writable or not this user's, or the directory cannot take
             the sibling.
         OSError: The write or the rename failed.
     """
-    if replace and not os.access(path, os.W_OK):
-        raise PermissionError(f"{path} is not writable")
-    # The rename would hand another user's file to this process, which chmod refuses.
-    if replace and os.name != "nt" and os.geteuid() not in (0, path.stat().st_uid):
-        raise PermissionError(f"{path} belongs to another user")
+    if replace:
+        # Read first, because os.access answers False for a file that has gone.
+        owner = path.stat().st_uid
+        if not os.access(path, os.W_OK):
+            raise PermissionError(f"{path} is not writable")
+        # The rename would hand another user's file to this process, which chmod refuses.
+        if os.name != "nt" and os.geteuid() not in (0, owner):
+            raise PermissionError(f"{path} belongs to another user")
     staged = path.with_name(f".{path.name}.{os.urandom(6).hex()}.tmp")
     # O_BINARY exists only on Windows, where its absence would translate newlines.
     fd = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), _FILE_MODE)
@@ -122,15 +127,24 @@ class FileProvider(SecretProvider):
 
         Raises:
             SecretPermissionError: ``root`` is set and ``path`` resolves outside it.
+            SecretNotFoundError: ``root`` is set and no file can have this name, one with a NUL byte for example.
+            ProviderError: The same name, for a create.
         """
         if self._root is None:
             return Path(path)
         joined = self._root / path
-        if not joined.resolve().is_relative_to(self._root):
+        try:
+            resolved = joined.resolve()
+        except ValueError as e:
+            # Raised here, because a create would make the parent directories, which may be outside root.
+            if operation == "create":
+                raise ProviderError(self.name, f"failed to create {path}: {e}") from None
+            raise SecretNotFoundError(path, self.name) from None
+        if not resolved.is_relative_to(self._root):
             raise SecretPermissionError(self.name, operation, path, f"the file provider is confined to {self._root}")
         return joined
 
-    def _require(self, file_path: Path, path: str) -> None:
+    def _require(self, file_path: Path, path: str, operation: str = "read") -> None:
         """Raise unless ``file_path`` can be stated, telling a missing file from one this process may not reach.
 
         ``Path.exists`` answers False for both, and the manager drops its cache differently for each.
@@ -145,9 +159,24 @@ class FileProvider(SecretProvider):
         except FileNotFoundError, NotADirectoryError, ValueError:
             raise SecretNotFoundError(path, self.name) from None
         except PermissionError:
-            raise SecretPermissionError(self.name, "read", path, f"check filesystem permissions on '{path}'") from None
+            raise SecretPermissionError(
+                self.name, operation, path, f"check filesystem permissions on '{path}'"
+            ) from None
         except OSError as e:
-            raise ProviderError(self.name, f"failed to read {path}: {e}") from e
+            raise ProviderError(self.name, f"failed to {operation} {path}: {e}") from e
+
+    @staticmethod
+    def _is_file(entry: Path) -> bool:
+        """Return whether a directory entry is a file or a link to one.
+
+        Raises:
+            PermissionError: The directory cannot be searched, for which ``Path.is_file`` answers False.
+        """
+        if entry.is_file():
+            return True
+        with contextlib.suppress(FileNotFoundError):
+            entry.lstat()
+        return False
 
     def _compute_version(self, path: Path) -> str:
         """Compute version from file mtime and size."""
@@ -204,6 +233,8 @@ class FileProvider(SecretProvider):
 
         except SecretNotFoundError, ProviderError:
             raise
+        except FileNotFoundError:
+            raise SecretNotFoundError(path, self.name)
         except PermissionError:
             raise SecretPermissionError(self.name, "read", path, f"check filesystem permissions on '{path}'")
         except OSError as e:
@@ -221,16 +252,25 @@ class FileProvider(SecretProvider):
         prefix is treated as a directory path. Files in that directory are listed.
         pattern applies fnmatch glob filtering on filenames.
         tags are ignored (filesystem has no tag concept).
+
+        Raises:
+            SecretPermissionError: This process may not read the directory.
+            ProviderError: The filesystem could not list it.
         """
-        if filter and filter.prefix:
-            base = self._path(filter.prefix, "list")
-        else:
+        if not filter or not filter.prefix:
             return []  # No prefix = no directory to list
 
-        if not base.is_dir():
+        try:
+            base = self._path(filter.prefix, "list")
+            results = [str(p) for p in base.iterdir() if self._is_file(p)]
+        except FileNotFoundError, NotADirectoryError, SecretNotFoundError, ValueError:
             return []
-
-        results = [str(p) for p in base.iterdir() if p.is_file()]
+        except PermissionError:
+            raise SecretPermissionError(
+                self.name, "list", filter.prefix, f"check filesystem permissions on '{filter.prefix}'"
+            ) from None
+        except OSError as e:
+            raise ProviderError(self.name, f"failed to list {filter.prefix}: {e}") from e
 
         if filter and filter.pattern:
             results = [r for r in results if fnmatch.fnmatch(Path(r).name, filter.pattern)]
@@ -250,6 +290,10 @@ class FileProvider(SecretProvider):
 
         try:
             return self._build_metadata(file_path)
+        except FileNotFoundError:
+            raise SecretNotFoundError(path, self.name)
+        except PermissionError:
+            raise SecretPermissionError(self.name, "read", path, f"check filesystem permissions on '{path}'")
         except OSError as e:
             raise ProviderError(self.name, f"failed to stat {path}: {e}")
 
@@ -269,14 +313,13 @@ class FileProvider(SecretProvider):
         try:
             _make_private_dirs(file_path.parent)
             _write_private(file_path, value, replace=False)
+            return self._build_metadata(file_path)
         except FileExistsError:
             raise SecretAlreadyExistsError(path, self.name)
         except PermissionError:
             raise SecretPermissionError(self.name, "create", path, f"check filesystem permissions on '{path}'")
-        except OSError as e:
+        except (OSError, ValueError) as e:
             raise ProviderError(self.name, f"failed to create {path}: {e}")
-
-        return self._build_metadata(file_path)
 
     # --- Update ---
 
@@ -287,20 +330,17 @@ class FileProvider(SecretProvider):
     def update_sync(self, path: str, value: bytes) -> SecretMetadata:
         """Update an existing secret file, setting its mode to 0o600. Fails if file doesn't exist."""
         file_path = self._path(path, "update")
-
-        if not file_path.exists():
-            raise SecretNotFoundError(path, self.name)
+        self._require(file_path, path, "update")
 
         try:
             _write_private(file_path.resolve(), value, replace=True)
+            return self._build_metadata(file_path)
         except FileNotFoundError:
             raise SecretNotFoundError(path, self.name)
         except PermissionError:
             raise SecretPermissionError(self.name, "update", path, f"check filesystem permissions on '{path}'")
         except OSError as e:
             raise ProviderError(self.name, f"failed to update {path}: {e}")
-
-        return self._build_metadata(file_path)
 
     # --- Delete ---
 
@@ -311,12 +351,12 @@ class FileProvider(SecretProvider):
     def delete_sync(self, path: str) -> None:
         """Delete a secret file."""
         file_path = self._path(path, "delete")
-
-        if not file_path.exists():
-            raise SecretNotFoundError(path, self.name)
+        self._require(file_path, path, "delete")
 
         try:
             file_path.unlink()
+        except FileNotFoundError:
+            raise SecretNotFoundError(path, self.name)
         except PermissionError:
             raise SecretPermissionError(self.name, "delete", path, f"check filesystem permissions on '{path}'")
         except OSError as e:

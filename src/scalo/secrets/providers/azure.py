@@ -12,7 +12,14 @@ import logging
 from datetime import UTC, datetime
 from typing import override
 
-from scalo.secrets.providers.base import HealthLog, VersionedProvider, credential_digest, deadline, json_key
+from scalo.secrets.providers.base import (
+    HealthLog,
+    SharedClient,
+    VersionedProvider,
+    credential_digest,
+    deadline,
+    json_key,
+)
 
 from ...concurrency import run_blocking
 from ..exceptions import (
@@ -82,7 +89,7 @@ class AzureProvider(VersionedProvider):
                 "pip install scalo[secrets-azure]",
             )
         self._config = config
-        self._sync_client = None
+        self._sync_client = SharedClient(self._build_sync_client, lambda client: client.close())
         self._health = HealthLog(logger, self.name)
 
     @property
@@ -110,18 +117,15 @@ class AzureProvider(VersionedProvider):
             )
         return DefaultAzureCredential()
 
+    def _build_sync_client(self):
+        limit = self._config.timeout_secs
+        # azure-core waits 300 s by default, which would hold a thread the deadline has left behind.
+        timeouts = {"connection_timeout": limit, "read_timeout": limit} if limit else {}
+        return SecretClient(vault_url=self._config.vault_url, credential=self._sync_credential(), **timeouts)
+
     def _get_sync_client(self):
         """Get or create sync Key Vault client."""
-        if self._sync_client is None:
-            limit = self._config.timeout_secs
-            # azure-core waits 300 s by default, which would hold a thread the deadline has left behind.
-            timeouts = {"connection_timeout": limit, "read_timeout": limit} if limit else {}
-            self._sync_client = SecretClient(
-                vault_url=self._config.vault_url,
-                credential=self._sync_credential(),
-                **timeouts,
-            )
-        return self._sync_client
+        return self._sync_client.get()
 
     def _async_credential(self):
         """Return async credential -- explicit service principal or DefaultAzureCredential."""
@@ -237,9 +241,7 @@ class AzureProvider(VersionedProvider):
 
     async def close(self) -> None:
         """Close sync client and release credentials."""
-        if self._sync_client is not None:
-            self._sync_client.close()
-            self._sync_client = None
+        await run_blocking(self._sync_client.close)
 
     # --- Helpers for Tier 1+2 ---
 
@@ -482,18 +484,19 @@ class AzureProvider(VersionedProvider):
     async def update_async(self, path: str, value: bytes) -> SecretMetadata:
         """Update by writing a new version (Azure ``set_secret`` is upsert).
 
-        Pre-checks existence to map "missing" cleanly to ``SecretNotFoundError``.
+        Reads the secret first, to raise ``SecretNotFoundError`` for a missing one and to carry its tags
+        over, because Key Vault keeps tags on each version.
         """
         if not AZURE_ASYNC_AVAILABLE:
             return await run_blocking(self.update_sync, path, value)
 
-        await self.get_metadata_async(path)  # raises SecretNotFoundError if absent
-        return await self._set_secret_async(path, value, tags=None)
+        current = await self.get_metadata_async(path)
+        return await self._set_secret_async(path, value, tags=current.tags)
 
     @override
     def update_sync(self, path: str, value: bytes) -> SecretMetadata:
-        self.get_metadata_sync(path)
-        return self._set_secret_sync(path, value, tags=None)
+        current = self.get_metadata_sync(path)
+        return self._set_secret_sync(path, value, tags=current.tags)
 
     # --- Delete ---
 
