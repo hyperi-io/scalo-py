@@ -37,7 +37,7 @@ The first three are pinned by digest in `scalo.deployment.test_support.services`
 - The controller names the run before any worker starts. The first worker to ask for a service creates it, named `<prefix>-integration-<service>-r<run>`, under a lock in `.tmp/shared-services/<run>/`, and the rest join it. `<prefix>` is `HYPERI_TEST_CONTAINER_PREFIX`, else `scalo-py-test`.
 - The controller removes the run's containers when the session ends. A watcher started with each container removes it if the controller dies first.
 - Containers carry `io.hyperi.test.suite=scalo-py-integration`, `io.hyperi.test.run`, and the owner: `owner-host`, `owner-pidns`, `owner-pid`, `owner-start` and `lease-until`. Each create sweeps the suite's containers whose owner has gone on this host, and another host's only once their 4-hour lease has lapsed.
-- Ports bind 127.0.0.1 on the daemon host. An `ssh://` daemon or docker context gets an `ssh -L` tunnel per port, and a remote `tcp://` daemon is refused unless `HYPERI_TEST_DOCKER_BIND` names a private address on it.
+- Ports bind 127.0.0.1 on the daemon host. An `ssh://` daemon or docker context gets an `ssh -L` tunnel per port, and a remote `tcp://` daemon is rejected unless `HYPERI_TEST_DOCKER_BIND` names one address on it. Use a private one.
 - Each start and removal goes to `.tmp/shared-services-<run>.log`, which hyperi-ci prints after the tests (`test.logs`).
 
 Tests keep to their own databases, topics, consumer groups, secret paths and namespaces. `kafka_topics` and `clickhouse_database` make run-prefixed ones and drop them afterwards.
