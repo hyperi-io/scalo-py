@@ -234,7 +234,7 @@ tier without per-app wiring. `service.instance.id` is the first of
 endpoint that accepts the connection and never answers holds the
 exporter open past the next interval and the attempts overlap.
 
-On the `http` protocol the OTLP signal path (`/v1/metrics`) is appended to the endpoint for you, before a query if it has one. The SDK does that for an endpoint it reads from the environment, and uses one passed in verbatim, so a base URL would POST to the collector's root.
+On the `http` protocol the OTLP signal path (`/v1/metrics`) is appended to the endpoint for you, before a query if it has one. The SDK does that for an endpoint it reads from the environment, and uses one passed in verbatim, so a base URL would POST to the collector's root. An endpoint whose query ends in the signal path forwards to that URL, so it is sent as written.
 
 At shutdown, the backend's `atexit` hook flushes pending metrics, with the SDK's hook turned off. See [shutdown.md](shutdown.md#otel-and-log-flush).
 

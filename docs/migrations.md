@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.61 -- An OTLP endpoint whose query ends in the signal path and a slash is sent as written (BEHAVIOUR CHANGE)
+
+2.32.60 added the signal path to `https://gateway.example/forward?url=http://collector:4318/v1/traces/`, before the `?`. It now sends it as written, as it does without the last slash. An endpoint with the signal path before the `?` loses a slash after that path, whatever its query ends in.
+
+**Consumer adjustment** -- none for a gateway that forwards. An endpoint whose query ends that way for another reason, such as `https://collector.example/otlp?tenant=/v1/traces/`, moves to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, each with its full URL.
+
 ## 2.32.60 -- An APT repo's `keyring` must be an absolute path ending in `.gpg` (BEHAVIOUR CHANGE)
 
 An empty `keyring`, a relative path, a directory or a path with a space passed validation and the image build failed. The contract now rejects each one, naming the field. It also rejects `.asc`, because the build writes the key in binary and APT reads that name as text. Each part of the path takes letters, digits, `.`, `_` and `-`, and can't start with a dot. A `keyring` in a directory the base image doesn't have also failed the build, which now makes the directory.

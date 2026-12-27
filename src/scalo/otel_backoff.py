@@ -128,13 +128,14 @@ def append_signal_path(endpoint: str, signal_path: str) -> str:
     forwards to it, so it is sent as written. gRPC has no per-signal path, so
     this applies to the HTTP protocol only.
     """
-    if endpoint.endswith(f"/{signal_path}"):
-        return endpoint
+    suffix = f"/{signal_path}"
     base, mark, query = endpoint.partition("?")
     trimmed = base.rstrip("/")
-    if not trimmed.endswith(f"/{signal_path}"):
-        trimmed = f"{trimmed}/{signal_path}"
-    return f"{trimmed}{mark}{query}"
+    if trimmed.endswith(suffix):
+        return f"{trimmed}{mark}{query}"
+    if query.rstrip("/").endswith(suffix):
+        return endpoint
+    return f"{trimmed}{suffix}{mark}{query}"
 
 
 def _log(level: str, message: str) -> None:

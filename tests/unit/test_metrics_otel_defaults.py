@@ -213,6 +213,20 @@ class TestSignalPath:
             pytest.param(
                 "https://c/f?u=http://d/v1/traces", "https://c/f?u=http://d/v1/traces", id="query_ends_in_path"
             ),
+            pytest.param(
+                "https://c/f?u=http://d/v1/traces/", "https://c/f?u=http://d/v1/traces/", id="query_ends_in_path_slash"
+            ),
+            pytest.param(
+                "https://c/f/?u=http://d/v1/traces",
+                "https://c/f/?u=http://d/v1/traces",
+                id="query_ends_in_path_base_slash",
+            ),
+            pytest.param(
+                "https://c/v1/traces/?u=http://d/v1/traces",
+                "https://c/v1/traces?u=http://d/v1/traces",
+                id="path_and_query_both_end_in_it",
+            ),
+            pytest.param("https://c/f?v1/traces", "https://c/f/v1/traces?v1/traces", id="query_lookalike"),
             pytest.param("https://c?u=/v1/traces&t=a", "https://c/v1/traces?u=/v1/traces&t=a", id="path_inside_query"),
             pytest.param("https://c/v1/traces?tenant=a", "https://c/v1/traces?tenant=a", id="names_the_signal_query"),
         ],
