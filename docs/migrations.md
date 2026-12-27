@@ -12,6 +12,12 @@ The container manifest lists a repo's `install_env` when it has one, and the con
 
 **Consumer adjustment** -- run `generate-artefacts`. Give each `keyring` an absolute path ending in `.gpg`, such as `/usr/share/keyrings/vendor.gpg`.
 
+## 2.32.60 -- A pushed gauge loses `_ratio` from its name (BEHAVIOUR CHANGE)
+
+Every counter and gauge was pushed over OTLP with the unit `1`, and so was a histogram not in seconds. On a gauge that marks a ratio, so Prometheus stored `process_open_fds` as `process_open_fds_ratio`. They are pushed with no unit now. The scraped `/metrics` names don't change.
+
+**Consumer adjustment** -- take the added `_ratio` off the names of pushed gauges in dashboards and alerts.
+
 ## 2.32.59 -- The HTTP client is httpx2, and it limits a response's size (API CHANGE)
 
 `HttpClient`, `AsyncHttpClient` and `in_cluster_client()` return `httpx2` responses and raise `httpx2` errors. httpx through 0.29.0 unpacks a small compressed reply into any amount of memory ([GHSA-f8mw-528c-5fc8](https://github.com/advisories/GHSA-f8mw-528c-5fc8)) and has no fix. The `http`, `secrets-vault` and `secrets-kubernetes` extras install `httpx2` 2.18.0 or later and no longer install `httpx`, and nor does `dev`. The `mcp` extra needs 2.18.0 too, up from 2.13.1.

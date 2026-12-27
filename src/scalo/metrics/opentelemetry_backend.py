@@ -585,7 +585,6 @@ class OpenTelemetryBackend(MetricsBackend):
             counter = self._meter.create_counter(
                 name=otel_name,
                 description=description,
-                unit="1",
             )
 
             adapter = OtelCounterAdapter(counter, self._convert_labels, name, labels or ())
@@ -596,7 +595,9 @@ class OpenTelemetryBackend(MetricsBackend):
         """Create or get an OpenTelemetry Gauge.
 
         Exported as an OTLP Gauge, the same data type scalo-rs emits, so a
-        collector files it with every other service's gauges.
+        collector files it with every other service's gauges. It has no unit,
+        because Prometheus stores a pushed gauge with the unit ``1`` under
+        its name with ``_ratio`` added.
 
         Automatically converts Prometheus metric names to OTEL semantic conventions.
 
@@ -623,7 +624,6 @@ class OpenTelemetryBackend(MetricsBackend):
                 callbacks=[adapter.observe],
                 description=description,
                 name=otel_name,
-                unit="1",
             )
             self._metrics_cache[cache_key] = adapter
             return adapter
@@ -654,7 +654,6 @@ class OpenTelemetryBackend(MetricsBackend):
                     callbacks=[observe],
                     description=description,
                     name=name,
-                    unit="1",
                 )
                 self._metrics_cache[cache_key] = observe
         return True
@@ -697,7 +696,7 @@ class OpenTelemetryBackend(MetricsBackend):
                 description=description,
                 explicit_bucket_boundaries_advisory=_bucket_boundaries(name, buckets),
                 name=otel_name,
-                unit="s" if name.endswith("_seconds") else "1",
+                unit="s" if name.endswith("_seconds") else "",
             )
 
             adapter = OtelHistogramAdapter(histogram, self._convert_labels, name, labels or ())
