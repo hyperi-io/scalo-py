@@ -104,11 +104,16 @@ def clickhouse_spec() -> ServiceSpec:
     )
 
 
-def _write_kafka_start_script(container: SharedContainer) -> None:
-    """Advertise the published port, which only exists once the container runs."""
-    advertised = f"PLAINTEXT://{container.host}:{container.port(KAFKA_PORT)},BROKER://localhost:9093"
+def _write_kafka_start_script(container: SharedContainer, protocol: str = "PLAINTEXT") -> None:
+    """Advertise the published port, which only exists once the container runs.
+
+    The script is renamed into place, because the container runs it as soon as
+    the name exists and a file still open for writing can't be executed.
+    """
+    advertised = f"{protocol}://{container.host}:{container.port(KAFKA_PORT)},BROKER://localhost:9093"
     script = f"#!/usr/bin/env bash\nexport KAFKA_ADVERTISED_LISTENERS={advertised}\nexec /etc/kafka/docker/run\n"
-    container.exec("sh", "-c", f"printf '%s' '{script}' > {_KAFKA_START_SCRIPT}")
+    partial = f"{_KAFKA_START_SCRIPT}.part"
+    container.exec("sh", "-c", f"printf '%s' '{script}' > {partial} && mv {partial} {_KAFKA_START_SCRIPT}")
 
 
 def kafka_spec(host_port: int | None = None) -> ServiceSpec:
