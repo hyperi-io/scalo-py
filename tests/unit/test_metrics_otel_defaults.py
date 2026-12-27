@@ -197,15 +197,29 @@ class TestSignalPath:
     """The HTTP protocol needs the signal path; the SDK only appends it to the
     endpoint IT reads from the environment, and scalo passes one in."""
 
-    def test_path_is_appended_to_a_base_endpoint(self):
-        assert append_signal_path("http://localhost:4318", "v1/metrics") == "http://localhost:4318/v1/metrics"
-
-    def test_trailing_slash_does_not_double_up(self):
-        assert append_signal_path("http://localhost:4318/", "v1/traces") == "http://localhost:4318/v1/traces"
-
-    def test_an_endpoint_that_already_names_the_signal_is_left_alone(self):
-        endpoint = "http://collector:4318/v1/metrics"
-        assert append_signal_path(endpoint, "v1/metrics") == endpoint
+    @pytest.mark.parametrize("signal", ["v1/traces", "v1/metrics"])
+    @pytest.mark.parametrize(
+        ("endpoint", "want"),
+        [
+            pytest.param("http://c:4318", "http://c:4318/v1/traces", id="base"),
+            pytest.param("http://c:4318/", "http://c:4318/v1/traces", id="trailing_slash"),
+            pytest.param("https://c/otlp/", "https://c/otlp/v1/traces", id="path_prefix"),
+            pytest.param("http://c:4318/v1/traces", "http://c:4318/v1/traces", id="names_the_signal"),
+            pytest.param("http://c:4318/v1/traces/", "http://c:4318/v1/traces", id="names_the_signal_slash"),
+            pytest.param("http://c:4318/xv1/traces", "http://c:4318/xv1/traces/v1/traces", id="lookalike"),
+            pytest.param("https://c/otlp?tenant=a", "https://c/otlp/v1/traces?tenant=a", id="query"),
+            pytest.param("https://c/otlp/?p=a/b/", "https://c/otlp/v1/traces?p=a/b/", id="query_with_slashes"),
+            pytest.param("https://c/otlp?p=a?b", "https://c/otlp/v1/traces?p=a?b", id="query_with_question_mark"),
+            pytest.param(
+                "https://c/f?u=http://d/v1/traces", "https://c/f?u=http://d/v1/traces", id="query_ends_in_path"
+            ),
+            pytest.param("https://c?u=/v1/traces&t=a", "https://c/v1/traces?u=/v1/traces&t=a", id="path_inside_query"),
+            pytest.param("https://c/v1/traces?tenant=a", "https://c/v1/traces?tenant=a", id="names_the_signal_query"),
+        ],
+    )
+    def test_the_path_goes_on_a_base_endpoint_once_and_before_a_query(self, endpoint, want, signal):
+        endpoint, want = (url.replace("v1/traces", signal) for url in (endpoint, want))
+        assert append_signal_path(endpoint, signal) == want
 
 
 @pytest.fixture

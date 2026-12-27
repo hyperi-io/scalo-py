@@ -18,6 +18,12 @@ Every counter and gauge was pushed over OTLP with the unit `1`, and so was a his
 
 **Consumer adjustment** -- take the added `_ratio` off the names of pushed gauges in dashboards and alerts.
 
+## 2.32.60 -- An OTLP endpoint can have a query (BEHAVIOUR CHANGE)
+
+Under HTTP the signal path went after the query, so `https://gateway.example/otlp?tenant=a` sent to `/otlp?tenant=a/v1/traces`. The path now goes before the `?`, for metrics and spans.
+
+**Consumer adjustment** -- an endpoint that needs the path at the end of its query, such as `https://gateway.example/forward?url=http://collector:4318`, moves to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, each with its full URL. Those are sent as written.
+
 ## 2.32.59 -- The HTTP client is httpx2, and it limits a response's size (API CHANGE)
 
 `HttpClient`, `AsyncHttpClient` and `in_cluster_client()` return `httpx2` responses and raise `httpx2` errors. httpx through 0.29.0 unpacks a small compressed reply into any amount of memory ([GHSA-f8mw-528c-5fc8](https://github.com/advisories/GHSA-f8mw-528c-5fc8)) and has no fix. The `http`, `secrets-vault` and `secrets-kubernetes` extras install `httpx2` 2.18.0 or later and no longer install `httpx`, and nor does `dev`. The `mcp` extra needs 2.18.0 too, up from 2.13.1.
