@@ -3,6 +3,14 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.61](https://github.com/hyperi-io/scalo-py/compare/v2.32.60...v2.32.61) (2026-12-27)
+
+### Bug Fixes
+
+* **deployment:** return no APT package for scalo-rs features ([63e8fde](https://github.com/hyperi-io/scalo-py/commit/63e8fded4fac0ae728e8094ef17a4cf710e68665))
+* **deps:** vendor scalo-rs v2.14.91 ([2762283](https://github.com/hyperi-io/scalo-py/commit/2762283ecf31865ebf1346d2dedd842b22d2626e))
+* **otel:** send endpoints that forward by query as written ([171a394](https://github.com/hyperi-io/scalo-py/commit/171a394dbdac1fd6ed17d5b2836e81e4dc93abc2))
+
 ## [2.32.60](https://github.com/hyperi-io/scalo-py/compare/v2.32.59...v2.32.60) (2026-12-27)
 
 ### Bug Fixes
