@@ -3,6 +3,18 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.60](https://github.com/hyperi-io/scalo-py/compare/v2.32.59...v2.32.60) (2026-12-27)
+
+### Bug Fixes
+
+* **deployment:** rename the Kafka start script into place ([e67379a](https://github.com/hyperi-io/scalo-py/commit/e67379aedb50d07c44cfd0ad59fbdb7c2a970aee))
+* **deployment:** require a .gpg path for an APT repo's keyring ([5c4cef0](https://github.com/hyperi-io/scalo-py/commit/5c4cef0f24ca29f23a71c0f9e3945bd9f90bf0b2))
+* **deps:** vendor scalo-rs v2.14.88 ([0174a0e](https://github.com/hyperi-io/scalo-py/commit/0174a0e85854a6251e183e5f26e8c0f5e909bd99))
+* **deps:** vendor scalo-rs v2.14.89 ([aacd1fc](https://github.com/hyperi-io/scalo-py/commit/aacd1fc80f5fcac4f351ffbcc7f8264f34e1bcd1))
+* **deps:** vendor scalo-rs v2.14.90 ([0fa18ad](https://github.com/hyperi-io/scalo-py/commit/0fa18ad4c8d7536289674174f738accb7db093d6))
+* **metrics:** push metrics with no unit ([5463681](https://github.com/hyperi-io/scalo-py/commit/546368138db0c69b6d3002e6669da031a1daf783))
+* **otel:** put the OTLP signal path before a query ([3b41b51](https://github.com/hyperi-io/scalo-py/commit/3b41b51c0154b8b633659039fbe5c92afd63b47a))
+
 ## [2.32.59](https://github.com/hyperi-io/scalo-py/compare/v2.32.58...v2.32.59) (2026-12-27)
 
 ### Bug Fixes
