@@ -53,13 +53,13 @@ A custom APT repository, for a package no distro suite has.
 | --- | --- | --- |
 | `key_url` | yes | GPG key URL -- fetched via `curl -fsSL` |
 | `key_fingerprint` | no | OpenPGP fingerprint of the primary key |
-| `keyring` | yes | Local path |
+| `keyring` | yes | Absolute path of the key file in the image, ending in `.gpg` |
 | `url` | yes | Base URL after `deb` |
 | `codename` | no | The repository's suite |
 | `packages` | no | Packages installed from this specific repo |
 | `install_env` | no | Environment for this repo's `apt-get install` |
 
-`key_fingerprint` is the primary key's fingerprint, uppercase hex with no spaces. The build fails when the downloaded file doesn't hold that key, and trusts no other key in the file. An empty value skips the check and trusts them all. The basename of `keyring`, without the extension, names the sources-list file, so two repos can't share it. `codename`, for example `noble`, falls back to the contract's `distro_codename` when empty. `install_env` applies to the `apt-get install` of this repo's packages only, never an image `ENV`, and is left out of the contract JSON when empty.
+`key_fingerprint` is the primary key's fingerprint, uppercase hex with no spaces. The build fails when the downloaded file doesn't hold that key, and trusts no other key in the file. An empty value skips the check and trusts them all. The basename of `keyring`, without the extension, names the sources-list file, so two repos can't share it. Each part of its path takes letters, digits, `.`, `_` and `-`, and can't start with a dot. The build makes its directory. `codename`, for example `noble`, falls back to the contract's `distro_codename` when empty. `install_env` applies to the `apt-get install` of this repo's packages only, never an image `ENV`, and is left out of the contract JSON when empty.
 
 A package that refuses to install until a licence is accepted takes `install_env: {"ACCEPT_EULA": "Y"}`, and its repo gets its own install line, `&& ACCEPT_EULA='Y' apt-get install -y --no-install-recommends <packages>`. Keys are sorted and values single-quoted, as scalo-rs writes them.
 

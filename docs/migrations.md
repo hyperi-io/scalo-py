@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.60 -- An APT repo's `keyring` must be an absolute path ending in `.gpg` (BEHAVIOUR CHANGE)
+
+An empty `keyring`, a relative path, a directory or a path with a space passed validation and the image build failed. The contract now rejects each one, naming the field. It also rejects `.asc`, because the build writes the key in binary and APT reads that name as text. Each part of the path takes letters, digits, `.`, `_` and `-`, and can't start with a dot. A `keyring` in a directory the base image doesn't have also failed the build, which now makes the directory.
+
+The container manifest lists a repo's `install_env` when it has one, and the contract's `distro_codename` for a repo with no `codename`. It left the first out and wrote the second as empty.
+
+**Consumer adjustment** -- run `generate-artefacts`. Give each `keyring` an absolute path ending in `.gpg`, such as `/usr/share/keyrings/vendor.gpg`.
+
 ## 2.32.59 -- The HTTP client is httpx2, and it limits a response's size (API CHANGE)
 
 `HttpClient`, `AsyncHttpClient` and `in_cluster_client()` return `httpx2` responses and raise `httpx2` errors. httpx through 0.29.0 unpacks a small compressed reply into any amount of memory ([GHSA-f8mw-528c-5fc8](https://github.com/advisories/GHSA-f8mw-528c-5fc8)) and has no fix. The `http`, `secrets-vault` and `secrets-kubernetes` extras install `httpx2` 2.18.0 or later and no longer install `httpx`, and nor does `dev`. The `mcp` extra needs 2.18.0 too, up from 2.13.1.
