@@ -137,6 +137,6 @@ dependencies = ["scalo[kafka,metrics,secrets,deployment,dev]"]
 
 ## Native deps and pinning
 
-No extra needs an apt package. The wheels hold their C libraries (confluent-kafka bundles librdkafka, and grippo, a base dependency, ships a compiled Rust wheel), and the Dockerfile scalo generates always installs `ca-certificates`. `NativeDepsContract.for_scalo_extras(extras, base_image)` therefore maps no extra to a package and records the distro release alone. `for_scalo_features`, for an app that re-binds a scalo-rs core, adds libgit2 for `directory-config-git`. See [deployment/native-deps.md](deployment/native-deps.md).
+No extra needs an apt package. The wheels hold their C libraries (confluent-kafka bundles librdkafka, and grippo, a base dependency, ships a compiled Rust wheel), and the Dockerfile scalo generates always installs `ca-certificates`. `NativeDepsContract.for_scalo_extras(extras, base_image)` therefore maps no extra to a package and records the distro release alone, and so does `for_scalo_features`, for an app that re-binds a scalo-rs core. See [deployment/native-deps.md](deployment/native-deps.md).
 
 scalo-py pins minimum versions and no maximum, except where a dependency has a known breaking boundary: `grippo<0.6` in the base install. `pyproject.toml` holds the current bounds.

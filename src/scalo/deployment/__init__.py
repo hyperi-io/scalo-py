@@ -149,7 +149,6 @@ else:
         AptRepoContract,
         BaseDistro,
         NativeDepsContract,
-        libgit2_runtime_package,
     )
     from .registry import (
         DEFAULT_BASE_IMAGE,
@@ -243,7 +242,6 @@ __all__ = [
     "generate_dockerignore",
     "generate_runtime_stage",
     "image_registry_from_cascade",
-    "libgit2_runtime_package",
     "validate_base_image",
     "validate_dockerfile",
 ]

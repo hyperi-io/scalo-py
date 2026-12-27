@@ -41,7 +41,8 @@ def py_contract() -> DeploymentContract:
 
 def deps_with_repo(base_image: str, *, distro_codename: str = DEFAULT_DISTRO_CODENAME) -> NativeDepsContract:
     """A distro package plus a signed vendor repo with no codename of its own: every step of the apt block."""
-    deps = NativeDepsContract.for_scalo_features(["directory-config-git"], base_image, distro_codename=distro_codename)
+    deps = NativeDepsContract.for_scalo_extras([], base_image, distro_codename=distro_codename)
+    deps.apt_packages.append("libjemalloc2")
     deps.apt_repos.append(
         AptRepoContract(
             key_url="https://apt.vendor.example/archive.key",

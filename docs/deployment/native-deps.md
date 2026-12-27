@@ -23,7 +23,7 @@ The fields, with the type and default of each:
 | `contradicted_base_image` | `str \| None` | `None`, left out when unset |
 | `distro_codename` | `str` | `resolute` |
 
-Three fields mirror scalo-rs's audit record. `distro` holds the release the package names were resolved for (`resolute`, `trixie`, `bookworm`, `noble`, `jammy` or `focal`). `unresolved_base_image` records an image whose release could not be derived, and `contradicted_base_image` one that names a different release from the one config stated. Both factories set `distro` from `distro_codename` when scalo knows that release. A contract that names `distro` but not `distro_codename` takes `distro_codename` from it.
+Three fields mirror scalo-rs's audit record. `distro` holds the release the packages are for (`resolute`, `trixie`, `bookworm`, `noble`, `jammy` or `focal`). `unresolved_base_image` records an image whose release could not be derived, and `contradicted_base_image` one that names a different release from the one config stated. Both factories set `distro` from `distro_codename` when scalo knows that release. A contract that names `distro` but not `distro_codename` takes `distro_codename` from it.
 
 - `is_empty()` -- shortcut the Dockerfile generator uses to emit a
   smaller APT block when there's nothing extra.
@@ -32,16 +32,15 @@ Three fields mirror scalo-rs's audit record. `distro` holds the release the pack
 - `for_scalo_features(features, base_image, *, distro_codename=...)`
   -- factory for polyglot apps that re-bind a scalo-rs core.
 
-`distro_codename` names the base-image suite the package names were
-selected for, and is recorded in the emitted contract so CI can audit
-which suite an image targets. It defaults to `resolute` (Ubuntu 26.04),
+`distro_codename` names the base-image suite the packages are for, and
+is recorded in the emitted contract so CI can audit which suite an image
+targets. It defaults to `resolute` (Ubuntu 26.04),
 the release of the default base image. Set it when `base_image` is on another release.
 
 State it explicitly -- never sniff it out of the base-image string.
 `debian:13-slim`, `debian:stable-slim` and any digest-pinned reference
-all defeat substring matching, and getting it wrong produces a package
-name that doesn't exist in the target suite (see
-[`for_scalo_features`](#for_scalo_features-polyglot-apps)).
+all defeat substring matching, and an APT repository with no `codename`
+then names the wrong suite.
 
 `for_scalo_extras(extras, base_image)` takes your `pyproject.toml` extras list, the same strings used in `pip install "scalo[...]"`. No extra, `kafka` included, maps to a package, so the contract records only the release (`distro_codename`) for CI to audit.
 
@@ -65,29 +64,13 @@ A package that refuses to install until a licence is accepted takes `install_env
 
 `codename` is the suite the repository publishes, which is not always the base image's suite. Leave it empty to take the contract's release.
 
-For distro-versioned package names (`libgit2-1.9` vs `libgit2-1.7`) use
-`distro_codename` on the contract instead -- never this field.
-
 ## `for_scalo_features` (polyglot apps)
 
-For a service with a Rust core re-bound to Python, `for_scalo_features(features, base_image)` takes scalo-rs Cargo feature names and maps them to runtime APT packages. The scalo-rs release build links librdkafka, OpenSSL, zlib and zstd statically, so only `directory-config-git` installs a package.
+For a service with a Rust core re-bound to Python. A scalo-rs release build links every C library it uses into the binary (librdkafka, OpenSSL, zlib, zstd and libgit2), so no Cargo feature maps to a package and the result is the same as `for_scalo_extras`.
 
-| Cargo feature | APT packages |
-| --- | --- |
-| `directory-config-git` | `libgit2-*`, by release |
-| any other | - |
+scalo-rs's `NativeDepsContract::for_scalo_features` derives the release from `base_image` and records `unresolved_base_image` or `contradicted_base_image`, where scalo-py takes `distro_codename` as given and ignores `base_image`.
 
-`directory-config-git` installs:
-
-- `libgit2-1.9` on resolute and trixie
-- `libgit2-1.5` on bookworm
-- `libgit2-1.7` on noble
-- `libgit2-1.1` on jammy
-- `libgit2-28` on focal
-
-The libgit2 name comes from `distro_codename` via `libgit2_runtime_package()`, which raises `ValueError` for a release outside `BaseDistro`. A soname-versioned package has no alias to fall back on, so the name must match the release.
-
-scalo-rs's `NativeDepsContract::for_scalo_features` names the same packages. It derives the release from `base_image` and records `unresolved_base_image` or `contradicted_base_image`, where scalo-py takes `distro_codename` as given and ignores `base_image`.
+The app adds its own packages to `apt_packages`. A name can hold the library's version, such as `libgit2-1.9` on resolute and `libgit2-1.7` on noble, so it must match the release.
 
 Check a package name by building the image on the target base, never by reading a distribution's package pages or search UI. A name that resolves through a `Provides:` alias doesn't show on those pages, so a name that looks missing there can still install.
 

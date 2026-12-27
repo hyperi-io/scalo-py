@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.61 -- No scalo-rs feature adds an APT package (API CHANGE)
+
+scalo-rs 2.14.91 compiles libgit2 into the binary. `libgit2_runtime_package` is gone, and `NativeDepsContract.for_scalo_features` returns no package for `directory-config-git`, or for any other feature. It no longer raises `ValueError` for a `distro_codename` it doesn't know.
+
+**Consumer adjustment** -- run `generate-artefacts`. An app whose Rust core is on scalo-rs 2.14.90 or older, with `directory-config-git` linked to the distro's libgit2, adds that package itself: `deps.apt_packages.append("libgit2-1.9")` on resolute or trixie, `libgit2-1.5` on bookworm, `libgit2-1.7` on noble, `libgit2-1.1` on jammy or `libgit2-28` on focal.
+
 ## 2.32.61 -- An OTLP endpoint whose query ends in the signal path and a slash is sent as written (BEHAVIOUR CHANGE)
 
 2.32.60 added the signal path to `https://gateway.example/forward?url=http://collector:4318/v1/traces/`, before the `?`. It now sends it as written, as it does without the last slash. An endpoint with the signal path before the `?` loses a slash after that path, whatever its query ends in.

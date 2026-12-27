@@ -31,7 +31,6 @@ from scalo.deployment import (
     KedaConfig,
     KedaContract,
     MemoryReading,
-    NativeDepsContract,
     OneOfCondition,
     PortContract,
     ResourceList,
@@ -708,19 +707,6 @@ def test_a_gated_port_serialises_in_the_scalo_rs_shape() -> None:
         "path": "config.t",
         "value": "direct",
     }
-
-
-def test_native_deps_constructors_record_the_distro() -> None:
-    assert NativeDepsContract.for_scalo_extras(["kafka"], "ubuntu:26.04").distro is BaseDistro.RESOLUTE
-    bookworm = NativeDepsContract.for_scalo_features(
-        ["directory-config-git"], "debian:bookworm-slim", distro_codename="bookworm"
-    )
-    assert bookworm.distro is BaseDistro.BOOKWORM
-    assert NativeDepsContract.for_scalo_extras([], "x", distro_codename="plucky").distro is None
-    resolute = NativeDepsContract.for_scalo_features(
-        ["directory-config-git"], "ubuntu:26.04", distro_codename="resolute"
-    )
-    assert (resolute.distro, resolute.apt_packages) == (BaseDistro.RESOLUTE, ["libgit2-1.9"])
 
 
 @pytest.mark.parametrize("case", COMPOSE["cases"], ids=[case["name"] for case in COMPOSE["cases"]])

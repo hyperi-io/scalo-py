@@ -20,6 +20,7 @@ import yaml
 
 from scalo.deployment import (
     DEFAULT_BASE_IMAGE,
+    BaseDistro,
     DeploymentContract,
     EnabledCondition,
     EqualsCondition,
@@ -44,7 +45,16 @@ from .support import deps_with_repo, memory_profile_json
 
 # Every C library these link is in the wheel or the static binary, so none installs a package.
 STATICALLY_LINKED_EXTRAS = ["kafka", "opentelemetry", "http", "secrets-aws", "secrets-vault", "expression", "metrics"]
-STATICALLY_LINKED_FEATURES = ["transport-kafka", "dlq-kafka", "spool", "tiered-sink", "http", "secrets", "otel"]
+STATICALLY_LINKED_FEATURES = [
+    "transport-kafka",
+    "dlq-kafka",
+    "directory-config-git",
+    "spool",
+    "tiered-sink",
+    "http",
+    "secrets",
+    "otel",
+]
 
 
 # -----------------------------------------------------------------------------
@@ -194,7 +204,7 @@ class TestGenerateDockerfile:
         assert "https://apt.vendor.example/deb" in df
         assert "signed-by=/usr/share/keyrings/vendor.gpg" in df
         assert "vendor-runtime" in df
-        assert "libgit2-1.9" in df
+        assert "libjemalloc2" in df
 
     def test_statically_linked_extras_and_features_install_nothing(self):
         c = _full_contract()
@@ -204,7 +214,16 @@ class TestGenerateDockerfile:
         ):
             c.native_deps = deps
             for image in (generate_dockerfile(c), generate_runtime_stage(c)):
-                for absent in ("librdkafka", "libssl", "zlib1g", "libzstd", "confluent", "signed-by", "gnupg"):
+                for absent in (
+                    "librdkafka",
+                    "libgit2",
+                    "libssl",
+                    "zlib1g",
+                    "libzstd",
+                    "confluent",
+                    "signed-by",
+                    "gnupg",
+                ):
                     assert absent not in image, absent
                 # The linked-in OpenSSL reads the CA store ca-certificates installs.
                 assert " ca-certificates" in image
@@ -437,7 +456,7 @@ class TestGenerateContainerManifest:
         manifest = json.loads(generate_container_manifest(c))
         assert len(manifest["runtime_packages"]["apt_repos"]) == 1
         assert manifest["runtime_packages"]["apt_repos"][0]["url"] == "https://apt.vendor.example/deb"
-        assert manifest["runtime_packages"]["apt_packages"] == ["libgit2-1.9"]
+        assert manifest["runtime_packages"]["apt_packages"] == ["libjemalloc2"]
 
     def test_oci_labels_default_to_app_name(self):
         manifest = json.loads(generate_container_manifest(_full_contract()))
@@ -645,32 +664,36 @@ class TestKedaContract:
 # -----------------------------------------------------------------------------
 
 
-class TestNativeDepsForPylibExtras:
-    @pytest.mark.parametrize("extras", [[], ["kafka"], STATICALLY_LINKED_EXTRAS], ids=["none", "kafka", "all"])
-    def test_no_extra_installs_a_package(self, extras):
-        deps = NativeDepsContract.for_scalo_extras(extras, "ubuntu:24.04")
-        assert deps.is_empty()
-        assert deps.distro_codename == "resolute"
-
-
-class TestNativeDepsForRustlibFeatures:
-    """Polyglot path -- when a Python app re-binds a Rust core via PyO3."""
+class TestNativeDepsFactories:
+    """The extras of a Python app, and the Cargo features of a Rust core it re-binds."""
 
     @pytest.mark.parametrize(
-        ("features", "codename", "packages"),
+        ("factory", "names"),
         [
-            pytest.param(STATICALLY_LINKED_FEATURES, "trixie", [], id="statically-linked"),
-            pytest.param(["directory-config-git", "transport-kafka"], "trixie", ["libgit2-1.9"], id="libgit2-trixie"),
-            pytest.param(["directory-config-git"], "bookworm", ["libgit2-1.5"], id="libgit2-bookworm"),
-            pytest.param(["directory-config-git"], "noble", ["libgit2-1.7"], id="libgit2-noble"),
-            pytest.param(["directory-config-git"], "jammy", ["libgit2-1.1"], id="libgit2-jammy"),
-            pytest.param(["directory-config-git"], "focal", ["libgit2-28"], id="libgit2-focal"),
+            pytest.param(NativeDepsContract.for_scalo_extras, [], id="no-extras"),
+            pytest.param(NativeDepsContract.for_scalo_extras, STATICALLY_LINKED_EXTRAS, id="extras"),
+            pytest.param(NativeDepsContract.for_scalo_features, STATICALLY_LINKED_FEATURES, id="features"),
+            pytest.param(NativeDepsContract.for_scalo_features, ["directory-config-git"], id="git-alone"),
         ],
     )
-    def test_only_libgit2_installs_a_package(self, features, codename, packages):
-        deps = NativeDepsContract.for_scalo_features(features, "ubuntu:24.04", distro_codename=codename)
-        assert deps.apt_packages == packages
-        assert deps.apt_repos == []
+    @pytest.mark.parametrize(
+        ("base_image", "stated", "codename", "distro"),
+        [
+            # The image's tag never decides the release.
+            pytest.param("ubuntu:24.04", {}, "resolute", BaseDistro.RESOLUTE, id="default"),
+            pytest.param("debian:stable-slim", {}, "resolute", BaseDistro.RESOLUTE, id="rolling-tag"),
+            pytest.param("debian:bookworm-slim", {}, "resolute", BaseDistro.RESOLUTE, id="tag-names-another"),
+            pytest.param("x", {"distro_codename": "bookworm"}, "bookworm", BaseDistro.BOOKWORM, id="stated"),
+            pytest.param("x", {"distro_codename": "plucky"}, "plucky", None, id="unknown-release"),
+            pytest.param("x", {"distro_codename": "Trixie"}, "Trixie", None, id="wrong-case"),
+            pytest.param("x", {"distro_codename": ""}, "", None, id="empty"),
+        ],
+    )
+    def test_no_package_and_the_stated_release(self, factory, names, base_image, stated, codename, distro):
+        deps = factory(names, base_image, **stated)
+        assert deps.is_empty()
+        assert (deps.distro_codename, deps.distro) == (codename, distro)
+        assert (deps.unresolved_base_image, deps.contradicted_base_image) == (None, None)
 
 
 # -----------------------------------------------------------------------------
