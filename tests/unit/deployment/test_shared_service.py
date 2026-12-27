@@ -18,11 +18,12 @@ from pathlib import Path
 
 import pytest
 
-from scalo.deployment.test_support import pytest_plugin
+from scalo.deployment.test_support import pytest_plugin, services
 from scalo.deployment.test_support.shared_service import (
     LEASE_SECONDS,
     Labelled,
     LocalDaemon,
+    SharedContainer,
     SharedServiceError,
     SshDaemon,
     Suite,
@@ -283,3 +284,26 @@ def test_a_create_retries_only_a_transient_pull(monkeypatch, results, calls, ret
 
     assert len(seen) == calls
     assert out.returncode == returncode
+
+
+def test_the_brokers_start_script_lands_whole(tmp_path, monkeypatch):
+    """The container runs the script as soon as the name exists, so the write must never reach that name open."""
+    monkeypatch.setattr(services, "_KAFKA_START_SCRIPT", "./start.sh")
+    script, witness = tmp_path / "start.sh", tmp_path / "witness"
+    script.write_text("before", encoding="utf-8")
+    witness.hardlink_to(script)
+
+    def run(*argv: str) -> str:
+        return subprocess.run(argv, cwd=tmp_path, check=True, capture_output=True, encoding="utf-8", timeout=60).stdout
+
+    class Local(SharedContainer):
+        def exec(self, *argv: str) -> str:
+            return run(*(arg.replace("/etc/kafka/docker/run", "printenv KAFKA_ADVERTISED_LISTENERS") for arg in argv))
+
+    spec = services.kafka_spec()
+    assert spec.after_start is not None
+    spec.after_start(Local("n", "h", {services.KAFKA_PORT: 7}))
+
+    # A write in place would show through the old file's other name.
+    assert witness.read_text(encoding="utf-8") == "before"
+    assert run(str(spec.entrypoint), *spec.args) == "PLAINTEXT://h:7,BROKER://localhost:9093\n"

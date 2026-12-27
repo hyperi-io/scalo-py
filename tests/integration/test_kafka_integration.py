@@ -1396,7 +1396,6 @@ class TestSamplingIntegration:
 # =============================================================================
 
 _TLS_SECRETS = "/etc/kafka/secrets"
-_TLS_START_SCRIPT = "/opt/kafka/hyperi_start.sh"
 _TLS_PASSWORD = b"scalo-test-keystore"
 
 
@@ -1475,11 +1474,6 @@ def tls_broker(pytestconfig, tmp_path_factory):
             (f"{_TLS_SECRETS}/key_creds", _TLS_PASSWORD),
         ]
 
-    def advertise(container) -> None:
-        advertised = f"SSL://{container.host}:{container.port(services.KAFKA_PORT)},BROKER://localhost:9093"
-        script = f"#!/usr/bin/env bash\nexport KAFKA_ADVERTISED_LISTENERS={advertised}\nexec /etc/kafka/docker/run\n"
-        container.exec("sh", "-c", f"printf '%s' '{script}' > {_TLS_START_SCRIPT}")
-
     base = services.kafka_spec()
     env = {
         **base.env,
@@ -1492,6 +1486,7 @@ def tls_broker(pytestconfig, tmp_path_factory):
         "KAFKA_SSL_CLIENT_AUTH": "none",
         "KAFKA_AUTO_CREATE_TOPICS_ENABLE": "true",
     }
+    advertise = partial(services._write_kafka_start_script, protocol="SSL")
     spec = dataclasses.replace(base, service="kafka-tls", env=env, files=files, after_start=advertise)
     suite = suite_for(pytestconfig)
     try:
