@@ -5,6 +5,7 @@ Tests both Prometheus and OpenTelemetry backends with unified API.
 """
 
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -187,8 +188,12 @@ depth.labels(shard="a").set(7)
 depth.labels(shard="a").inc(3)
 depth.labels(shard="a").dec(1)
 depth.set(5)
+metrics.counter("jobs_total", "Jobs").inc()
+metrics.histogram("batch_rows", "Rows in a batch").observe(3)
+metrics.observable_gauge("open_files", "Open files", lambda: 4.0)
 metrics.update()
 metrics.update()
+print(metrics.get_metrics().decode())
 """
 
 
@@ -217,7 +222,7 @@ def _run_export_script(script: str) -> tuple[subprocess.CompletedProcess, list[b
     server = _OtlpServer()
     threading.Thread(daemon=True, target=server.serve_forever).start()
     env = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items() if not key.startswith("OTEL_")},
         "OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
         "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
     }
@@ -350,6 +355,12 @@ class TestOpenTelemetryBackend:
                 labels = tuple((attribute.key, attribute.value.string_value) for attribute in point.attributes)
                 values[labels] = point.as_double
             assert values == {(("shard", "a"),): 9.0, (): 5.0}
+
+        # Prometheus stores a pushed gauge with the unit "1" as `<name>_ratio`.
+        for name in ("queue_depth", "open_files", "jobs_total", "batch_rows"):
+            assert {metric.unit for metric in _exported_metrics(bodies=bodies, name=name)} == {""}, name
+        for name in ("queue_depth", "open_files", "jobs_total", "batch_rows_count"):
+            assert re.search(rf"^{name}[{{ ]", result.stdout, re.MULTILINE), f"{name} not on /metrics"
 
     @otel_required
     def test_histogram_exports_its_buckets_in_seconds(self):
