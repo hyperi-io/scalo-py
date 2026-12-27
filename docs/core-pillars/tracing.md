@@ -60,7 +60,7 @@ gRPC, 4318 for http).
 report every service in the fleet as "scalo". The name `setup()` is given wins over config, and `OTEL_SERVICE_NAME` wins over both.
 
 On the `http` protocol the signal path (`/v1/traces`) is appended to a
-generic or configured endpoint for you, for the same reason as metrics.
+generic or configured endpoint for you, before a query if it has one, for the same reason as metrics.
 
 The sampler is parent-based over a ratio well under 1.0. A request sampled upstream is always kept, so distributed traces stay whole, and the ratio governs the traces that START here and no others. A busy service creates spans at request rate and exporting all of them costs more than the traces are worth.
 

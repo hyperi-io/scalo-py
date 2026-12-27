@@ -124,12 +124,17 @@ def append_signal_path(endpoint: str, signal_path: str) -> str:
     base endpoint itself, so it has to append the path itself too, or every
     HTTP-protocol export POSTs to the collector's root.
 
-    gRPC has no per-signal path, so this applies to the HTTP protocol only.
+    The path goes before a query. An endpoint whose query ends in the path
+    forwards to it, so it is sent as written. gRPC has no per-signal path, so
+    this applies to the HTTP protocol only.
     """
-    trimmed = endpoint.rstrip("/")
-    if trimmed.endswith(f"/{signal_path}"):
-        return trimmed
-    return f"{trimmed}/{signal_path}"
+    if endpoint.endswith(f"/{signal_path}"):
+        return endpoint
+    base, mark, query = endpoint.partition("?")
+    trimmed = base.rstrip("/")
+    if not trimmed.endswith(f"/{signal_path}"):
+        trimmed = f"{trimmed}/{signal_path}"
+    return f"{trimmed}{mark}{query}"
 
 
 def _log(level: str, message: str) -> None:

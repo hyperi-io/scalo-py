@@ -568,14 +568,24 @@ class TestTheExporterMatchesTheProtocol:
         finally:
             exporter.shutdown()
 
-    def test_http_posts_to_the_traces_path(self):
-        exporter = otel_tracing._build_span_exporter(
-            OtelTracingConfig(endpoint="http://collector:4318", protocol="http")
-        )
+    @pytest.mark.parametrize(
+        ("endpoint", "want"),
+        [
+            pytest.param("http://collector:4318", "http://collector:4318/{}", id="base"),
+            pytest.param("http://gateway/otlp?tenant=a", "http://gateway/otlp/{}?tenant=a", id="query"),
+        ],
+    )
+    def test_http_posts_to_the_signal_path(self, endpoint, want):
+        from scalo.metrics.opentelemetry_backend import _create_otlp_exporter
+
+        spans = otel_tracing._build_span_exporter(OtelTracingConfig(endpoint=endpoint, protocol="http"))
+        metrics = _create_otlp_exporter("http", endpoint, 10_000, {})
         try:
-            assert exporter._endpoint == "http://collector:4318/v1/traces"
+            assert spans._endpoint == want.format("v1/traces")
+            assert metrics._endpoint == want.format("v1/metrics")
         finally:
-            exporter.shutdown()
+            spans.shutdown()
+            metrics.shutdown()
 
     def test_setup_installs_only_a_grpc_exporter_when_just_the_endpoint_is_set(self, monkeypatch):
         """The deployment shape in scalo-py#79: the endpoint env var set, the protocol left at its default."""
