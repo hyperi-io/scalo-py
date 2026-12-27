@@ -105,7 +105,7 @@ class AptRepoContract(BaseModel):
     """
 
     keyring: str
-    """Local keyring file path (e.g., ``/usr/share/keyrings/vendor.gpg``)."""
+    """Absolute path of the keyring file, ending in ``.gpg`` (e.g., ``/usr/share/keyrings/vendor.gpg``)."""
 
     url: str
     """Repository base URL (e.g., ``https://apt.vendor.example/deb``)."""
@@ -139,10 +139,22 @@ class AptRepoContract(BaseModel):
             )
         return value
 
+    @field_validator("keyring")
+    @classmethod
+    def _keyring_is_an_absolute_gpg_path(cls, value: str) -> str:
+        """Refuse a path that breaks the Dockerfile, or that APT ignores or reads as another key format."""
+        if not re.fullmatch(r"(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\.gpg", value):
+            raise ValueError(
+                f"{json.dumps(value)} is not a keyring path: write an absolute path ending in .gpg, such as "
+                '/usr/share/keyrings/vendor.gpg. Each part takes letters, digits, ".", "_" and "-", '
+                "and can't start with a dot"
+            )
+        return value
+
 
 def sources_list_stem(repo: AptRepoContract) -> str:
     """Return the name of the repo's sources list, its keyring's file name without the extension."""
-    return Path(repo.keyring).stem or "custom-repo"
+    return Path(repo.keyring).stem
 
 
 class NativeDepsContract(BaseModel):

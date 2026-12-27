@@ -432,8 +432,8 @@ def _apt_repos(*keyrings: str) -> list[dict[str, str]]:
         ("config_mount_path", "", "hot_paths: names config paths, but the contract mounts no config file"),
         (
             "native_deps.apt_repos",
-            _apt_repos("/usr/share/keyrings/vendor.gpg", "/etc/apt/keyrings/vendor.asc"),
-            'apt_repos[1].keyring: "/etc/apt/keyrings/vendor.asc" has the file name of apt_repos[0]\'s',
+            _apt_repos("/usr/share/keyrings/vendor.gpg", "/etc/apt/keyrings/vendor.gpg"),
+            'apt_repos[1].keyring: "/etc/apt/keyrings/vendor.gpg" has the file name of apt_repos[0]\'s',
         ),
         (
             "native_deps.apt_repos",
@@ -456,6 +456,47 @@ def test_a_contract_breaking_a_cross_field_rule_is_refused(path: str, value: Any
 def test_a_fingerprint_gpg_would_not_print_is_refused(value: str) -> None:
     path = "native_deps.apt_repos.0.key_fingerprint"
     assert _error_locs(_set(_raw(), path, value)) == [("value_error", path)]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "/",
+        "vendor.gpg",
+        "./vendor.gpg",
+        "/usr/share/keyrings",
+        "/usr/share/keyrings/",
+        "/usr/share/keyrings/vendor.asc",
+        "/usr/share/keyrings/.gpg",
+        "/usr/share/keyrings/.vendor.gpg",
+        "/opt/../etc/vendor.gpg",
+        "/opt//vendor.gpg",
+        "/opt/.keys/vendor.gpg",
+        "/opt/vendor.GPG",
+        "/opt/a b.gpg",
+        "/opt/a;b.gpg",
+        "/opt/$(id).gpg",
+        "/opt/a].gpg",
+        "/opt/vendor.gpg\n",
+    ],
+)
+def test_a_keyring_the_build_or_apt_cannot_use_is_refused(value: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        DeploymentContract.model_validate(_set(_raw(), "native_deps.apt_repos.0.keyring", value))
+    (error,) = caught.value.errors()
+    assert ".".join(map(str, error["loc"])) == "native_deps.apt_repos.0.keyring"
+    assert error["msg"] == (
+        f"Value error, {json.dumps(value)} is not a keyring path: write an absolute path ending in .gpg, "
+        'such as /usr/share/keyrings/vendor.gpg. Each part takes letters, digits, ".", "_" and "-", '
+        "and can't start with a dot"
+    )
+
+
+@pytest.mark.parametrize("value", ["/v.gpg", "/etc/apt/keyrings/my-vendor_2.1.gpg", "/Opt/_a/-b/0C.gpg"])
+def test_a_keyring_the_build_can_use_is_taken(value: str) -> None:
+    contract = DeploymentContract.model_validate(_set(_raw(), "native_deps.apt_repos.0.keyring", value))
+    assert contract.native_deps.apt_repos[0].keyring == value
 
 
 @pytest.mark.parametrize("value", ["", "AB" * 20, "AB" * 32])

@@ -328,7 +328,7 @@ class TestNoFetchToolsInProduction:
         deps.apt_repos.append(
             AptRepoContract(
                 key_url="https://apt.gated.example/key",
-                keyring="/usr/share/keyrings/gated.gpg",
+                keyring="/opt/gated/gated.gpg",
                 url="https://apt.gated.example/deb",
                 packages=["gated"],
                 install_env={"ACCEPT_EULA": "Y"},
@@ -341,6 +341,7 @@ class TestNoFetchToolsInProduction:
             f"FROM {base} AS apt-keys\n"
             "RUN apt-get update && apt-get install -y --no-install-recommends \\\n"
             "    ca-certificates curl gnupg \\\n"
+            "    && mkdir -p /usr/share/keyrings /opt/gated \\\n"
             "    && curl -fsSL https://apt.vendor.example/archive.key -o /tmp/repo-key.asc \\\n"
             '    && GNUPGHOME="$(mktemp -d)" && export GNUPGHOME \\\n'
             "    && gpg --batch --import /tmp/repo-key.asc \\\n"
@@ -349,7 +350,7 @@ class TestNoFetchToolsInProduction:
             '    && test "$(awk -F: \'/^(pub|sub):/ { kind = $1 } /^fpr:/ && kind == "pub" { print $10 }\''
             f' /tmp/repo-key.info)" = "{VENDOR_FINGERPRINT}" \\\n'
             "    && curl -fsSL https://apt.gated.example/key -o /tmp/repo-key.asc \\\n"
-            "    && gpg --dearmor -o /usr/share/keyrings/gated.gpg /tmp/repo-key.asc \\\n"
+            "    && gpg --dearmor -o /opt/gated/gated.gpg /tmp/repo-key.asc \\\n"
             "    && rm -rf /var/lib/apt/lists/*\n\n"
         )
         before_install = runtime.split("RUN apt-get update")[0]
@@ -435,7 +436,7 @@ class TestAptRepoKeyIsPinned:
                 AptRepoContract(
                     key_url=(_FIXTURES / f"{file}.asc").as_uri(),
                     key_fingerprint=fingerprint,
-                    keyring=f"{n}.gpg",
+                    keyring=f"/new/keys/{n}.gpg",
                     url="https://apt.vendor.example/deb",
                 )
                 for n, (file, fingerprint) in enumerate(repos)
@@ -443,8 +444,10 @@ class TestAptRepoKeyIsPinned:
         )
         stage = generate_runtime_stage(py_contract().model_copy(update={"native_deps": deps})).split("\n\n", 1)[0]
         script = stage.split("ca-certificates curl gnupg \\\n    && ", 1)[1].replace("/tmp/repo-key", "repo-key")
+        script = script.replace("/new/keys", "new/keys")
         script, cleanup = script.rsplit(" \\\n    && ", 1)
         assert cleanup == "rm -rf /var/lib/apt/lists/*"
+        assert script.startswith("mkdir -p new/keys \\\n")
         assert not re.search(r"\brm\b", script)
         env = {**os.environ, "LC_ALL": "C", "LANGUAGE": ""}
         env |= dict.fromkeys(("HOME", "CURL_HOME", "GNUPGHOME", "TMPDIR"), str(tmp_path))
@@ -469,18 +472,24 @@ class TestAptRepoKeyIsPinned:
             return
         assert built.returncode == 0, built.stderr
         for n, trusted in enumerate(keyrings):
-            shown = run("gpg", "--show-keys", "--with-colons", f"{n}.gpg")
+            shown = run("gpg", "--show-keys", "--with-colons", f"new/keys/{n}.gpg")
             assert re.findall(r"^fpr:+(\w+):", shown.stdout, re.MULTILINE) == trusted
 
-    def test_the_manifest_records_the_pin(self):
-        """CI reads the manifest, so the pin has to survive the round trip."""
+    def test_the_manifest_has_what_the_dockerfile_installs_with(self):
+        """An image built from the manifest needs the pin, the release and the install environment."""
         from scalo.deployment import generate_container_manifest
 
-        contract = py_contract().model_copy(update={"native_deps": deps_with_repo(DEFAULT_BASE_IMAGE)})
+        deps = deps_with_repo("debian:trixie-slim", distro_codename="trixie")
+        gated = {"keyring": "/opt/gated.gpg", "codename": "noble", "install_env": {"NOTE": "n", "ACCEPT_EULA": "Y"}}
+        deps.apt_repos.append(deps.apt_repos[0].model_copy(update=gated))
+        contract = py_contract().model_copy(update={"native_deps": deps})
         manifest = json.loads(generate_container_manifest(contract))
         repos = manifest["runtime_packages"]["apt_repos"]
-        assert repos, "the manifest lost the APT repo"
-        assert repos[0]["key_fingerprint"] == VENDOR_FINGERPRINT
+        assert [repo["key_fingerprint"] for repo in repos] == [VENDOR_FINGERPRINT] * 2
+        assert "install_env" not in repos[0]
+        assert list(repos[1])[-2:] == ["packages", "install_env"]
+        assert list(repos[1]["install_env"].items()) == [("ACCEPT_EULA", "Y"), ("NOTE", "n")]
+        assert [repo["codename"] for repo in repos] == ["trixie", "noble"]
 
 
 class TestAlpineGuard:

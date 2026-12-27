@@ -23,6 +23,7 @@ timestamps/random ids) so golden snapshots and CI drift-diffs are stable.
 """
 
 import json
+from pathlib import PurePosixPath
 
 from scalo.deployment.addon import ADDON_ARCHES
 
@@ -190,11 +191,13 @@ def _apt_key_stage(contract: DeploymentContract) -> str:
     repos = contract.native_deps.apt_repos
     if not repos:
         return ""
+    keyring_dirs = dict.fromkeys(str(PurePosixPath(repo.keyring).parent) for repo in repos)
     parts = [
         "# The APT repositories' signing keys. curl and gnupg stay in this stage.\n",
         f"FROM {contract.effective_base_image()} AS apt-keys\n",
         "RUN apt-get update && apt-get install -y --no-install-recommends \\\n",
         "    ca-certificates curl gnupg",
+        f" \\\n    && mkdir -p {' '.join(keyring_dirs)}",
     ]
     for repo in repos:
         # Download to a file rather than piping into gpg: `sh` has no pipefail,
@@ -363,8 +366,9 @@ def generate_container_manifest(
             "key_fingerprint": r.key_fingerprint,
             "keyring": r.keyring,
             "url": r.url,
-            "codename": r.codename,
+            "codename": r.codename or contract.native_deps.distro_codename,
             "packages": list(r.packages),
+            **({"install_env": dict(sorted(r.install_env.items()))} if r.install_env else {}),
         }
         for r in contract.native_deps.apt_repos
     ]

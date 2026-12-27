@@ -61,10 +61,11 @@ def _require_docker_daemon() -> None:
 
 
 # A signed repo with a release for the default base image, and one small library from it.
+# No base image has the keyring's directory.
 _POSTGRES_REPO = AptRepoContract(
     key_url="https://www.postgresql.org/media/keys/ACCC4CF8.asc",
     key_fingerprint="B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8",
-    keyring="/usr/share/keyrings/pgdg.gpg",
+    keyring="/opt/pgdg/keys/pgdg.gpg",
     url="https://apt.postgresql.org/pub/repos/apt",
     codename=f"{DEFAULT_DISTRO_CODENAME}-pgdg",
     packages=["libpq5"],
