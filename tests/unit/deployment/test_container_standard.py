@@ -38,7 +38,6 @@ from scalo.deployment import (
     generate_compose_fragment,
     generate_dockerignore,
     generate_runtime_stage,
-    libgit2_runtime_package,
     validate_base_image,
 )
 
@@ -51,98 +50,10 @@ _PINNED_FINGERPRINT = "8E9182F4256BED5CBEC62D21CEABA32127480BF8"
 _OTHER_FINGERPRINT = "B05685C8DB1AF67EBA5DA2EA58D1135B1E104FBD"
 _SUBKEY_FINGERPRINT = "30706322627DF5AFEA3A4DAA54F29AF3F43509EF"
 
-# Packages that do NOT exist in a given suite. Soname-versioned libraries are
-# the case where Debian's `Provides:` aliasing does not save you, so a wrong
-# name here is an outright build failure (`Unable to locate package`).
-ABSENT_FROM_SUITE = {
-    "trixie": {"libgit2-1.7"},
-    "bookworm": {"libgit2-1.7", "libgit2-1.9"},
-    "jammy": {"libgit2-1.7"},
-    "focal": {"libgit2-1.7"},
-}
 
-LIBGIT2_BY_SUITE = {
-    "resolute": "libgit2-1.9",
-    "trixie": "libgit2-1.9",
-    "bookworm": "libgit2-1.5",
-    "noble": "libgit2-1.7",
-    "jammy": "libgit2-1.1",
-    "focal": "libgit2-28",
-}
-
-
-class TestLibgit2SuiteResolution:
-    """Each release carries a different libgit2 soname package, and none aliases another."""
-
-    @pytest.mark.parametrize(("codename", "package"), sorted(LIBGIT2_BY_SUITE.items()))
-    def test_each_suite_gets_its_own_package(self, codename: str, package: str):
-        assert libgit2_runtime_package(codename) == package
-
-    @pytest.mark.parametrize("codename", ["", "sid", "stable", "Trixie", "24.04"])
-    def test_unknown_suite_is_rejected(self, codename: str):
-        with pytest.raises(ValueError, match="No libgit2 package is known"):
-            libgit2_runtime_package(codename)
-
-    def test_default_codename_is_the_default_image_s_release(self):
-        assert re.fullmatch(r"ubuntu:26\.04@sha256:[0-9a-f]{64}", DEFAULT_BASE_IMAGE)
-        assert DEFAULT_DISTRO_CODENAME == "resolute"
-
-    def test_git_feature_emits_the_default_release_s_package(self):
-        deps = NativeDepsContract.for_scalo_features(["directory-config-git"], DEFAULT_BASE_IMAGE)
-        assert "libgit2-1.9" in deps.apt_packages
-        assert "libgit2-1.7" not in deps.apt_packages
-
-    def test_explicit_codename_overrides(self):
-        deps = NativeDepsContract.for_scalo_features(
-            ["directory-config-git"],
-            "python:3.12-slim",
-            distro_codename="bookworm",
-        )
-        assert deps.apt_packages == ["libgit2-1.5"]
-        assert deps.distro_codename == "bookworm"
-
-    def test_codename_is_not_sniffed_from_base_image(self):
-        # The regression this guards: deriving the suite by substring-matching
-        # the base image breaks on debian:13-slim / stable-slim / digest pins.
-        for base in ("debian:13-slim", "debian:stable-slim", "python:3.12-slim@sha256:abc"):
-            deps = NativeDepsContract.for_scalo_features(["directory-config-git"], base)
-            assert "libgit2-1.9" in deps.apt_packages, base
-
-
-class TestNoPackageAbsentFromTargetSuite:
-    """No emitted apt package may be absent from the target suite."""
-
-    @pytest.mark.parametrize("codename", sorted(ABSENT_FROM_SUITE))
-    def test_scalo_rs_features_emit_nothing_absent_from_suite(self, codename: str):
-        features = [
-            "directory-config-git",
-            "transport-kafka",
-            "spool",
-            "tiered-sink",
-            "http",
-            "secrets-vault",
-            "config-postgres",
-            "otel",
-        ]
-        deps = NativeDepsContract.for_scalo_features(features, DEFAULT_BASE_IMAGE, distro_codename=codename)
-        emitted = set(deps.apt_packages)
-        for repo in deps.apt_repos:
-            emitted.update(repo.packages)
-        assert not (emitted & ABSENT_FROM_SUITE[codename]), (
-            f"emitted a package absent from {codename}: {emitted & ABSENT_FROM_SUITE[codename]}"
-        )
-
-    @pytest.mark.parametrize("codename", sorted(ABSENT_FROM_SUITE))
-    def test_scalo_py_extras_emit_nothing_absent_from_suite(self, codename: str):
-        deps = NativeDepsContract.for_scalo_extras(
-            ["kafka", "opentelemetry", "http", "secrets-vault"],
-            DEFAULT_BASE_IMAGE,
-            distro_codename=codename,
-        )
-        emitted = set(deps.apt_packages)
-        for repo in deps.apt_repos:
-            emitted.update(repo.packages)
-        assert not (emitted & ABSENT_FROM_SUITE[codename])
+def test_default_codename_is_the_default_image_s_release():
+    assert re.fullmatch(r"ubuntu:26\.04@sha256:[0-9a-f]{64}", DEFAULT_BASE_IMAGE)
+    assert DEFAULT_DISTRO_CODENAME == "resolute"
 
 
 class TestBuilderStageLayerCache:

@@ -43,6 +43,7 @@ from scalo.deployment.contract import (
 from scalo.deployment.emit import DIAL_KEYWORD, config_schema_json, emit_config_artifacts
 from scalo.deployment.keda import KedaContract
 from scalo.deployment.memory_profile import MemoryProfile
+from scalo.deployment.native_deps import BaseDistro
 
 from .support import memory_profile_json
 
@@ -119,6 +120,10 @@ def _full_contract() -> DeploymentContract:
 
 
 # ---- The vendored schema is scalo-rs's, for the version scalo-py writes ----------
+
+
+def test_the_distro_releases_are_the_schema_s() -> None:
+    assert list(BaseDistro) == [release["const"] for release in _schema()["$defs"]["BaseDistro"]["oneOf"]]
 
 
 def test_the_vendored_schema_matches_its_lock() -> None:

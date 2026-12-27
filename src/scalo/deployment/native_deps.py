@@ -30,7 +30,7 @@ from .registry import DEFAULT_DISTRO_CODENAME
 
 
 class BaseDistro(StrEnum):
-    """A distro release scalo resolves runtime package names for (scalo-rs ``BaseDistro``)."""
+    """A distro release scalo knows by its codename (scalo-rs ``BaseDistro``)."""
 
     RESOLUTE = "resolute"
     TRIXIE = "trixie"
@@ -41,46 +41,11 @@ class BaseDistro(StrEnum):
 
 
 def _known_distro(codename: str) -> BaseDistro | None:
-    """The release ``codename`` names, or None for one scalo has no package names for."""
+    """The release ``codename`` names, or None for one scalo doesn't know."""
     try:
         return BaseDistro(codename)
     except ValueError:
         return None
-
-
-_LIBGIT2_PACKAGES: dict[BaseDistro, str] = {
-    BaseDistro.RESOLUTE: "libgit2-1.9",
-    BaseDistro.TRIXIE: "libgit2-1.9",
-    BaseDistro.BOOKWORM: "libgit2-1.5",
-    BaseDistro.NOBLE: "libgit2-1.7",
-    BaseDistro.JAMMY: "libgit2-1.1",
-    BaseDistro.FOCAL: "libgit2-28",
-}
-
-
-def libgit2_runtime_package(codename: str) -> str:
-    """Runtime libgit2 package name for a Debian/Ubuntu suite.
-
-    The library version is part of the package name and there is no virtual
-    provider, so each release has its own: resolute and trixie ``libgit2-1.9``,
-    bookworm ``libgit2-1.5``, noble ``libgit2-1.7``, jammy ``libgit2-1.1`` and
-    focal ``libgit2-28``. This is the same table as scalo-rs's ``libgit2_package``.
-
-    Args:
-        codename: Release codename, one of the ``BaseDistro`` values.
-
-    Returns:
-        The apt package name for that release.
-
-    Raises:
-        ValueError: If ``codename`` is not a release scalo knows. A guessed
-            name fails the image build with ``Unable to locate package``.
-    """
-    distro = _known_distro(codename)
-    if distro is None:
-        known = ", ".join(sorted(BaseDistro))
-        raise ValueError(f"No libgit2 package is known for release {codename!r}, expected one of: {known}")
-    return _LIBGIT2_PACKAGES[distro]
 
 
 class AptRepoContract(BaseModel):
@@ -196,8 +161,8 @@ class NativeDepsContract(BaseModel):
 
     Stated explicitly rather than sniffed from the base-image string, and
     recorded in the emitted contract so CI can audit which suite an image
-    targets. Drives soname-versioned package names (e.g. libgit2). A contract
-    that names ``distro`` but not this takes it from ``distro``.
+    targets. An APT repo with no ``codename`` takes it. A contract that names
+    ``distro`` but not this takes it from ``distro``.
     """
 
     @model_validator(mode="after")
@@ -246,20 +211,17 @@ class NativeDepsContract(BaseModel):
     def for_scalo_features(
         cls,
         features: list[str],
-        base_image: str,  # noqa: ARG003, V107 -- the release comes from distro_codename, never sniffed from the image
+        base_image: str,
         *,
         distro_codename: str = DEFAULT_DISTRO_CODENAME,
     ) -> Self:
         """Build runtime native deps from a list of scalo-rs feature flags.
 
-        Mirrors scalo-rs's ``NativeDepsContract::for_scalo_features`` for
-        polyglot apps that re-bind Rust cores. Feature strings match Cargo
-        feature names exactly. The scalo-rs release build links librdkafka,
-        OpenSSL, zlib and zstd statically, so only ``directory-config-git``
-        installs a package: libgit2, named for ``distro_codename``.
+        For polyglot apps that re-bind a Rust core. A scalo-rs release build
+        links every C library it uses into the binary, so no feature maps to a
+        package and this returns what :meth:`for_scalo_extras` does.
         """
-        packages = [libgit2_runtime_package(distro_codename)] if "directory-config-git" in features else []
-        return cls(apt_packages=packages, distro=_known_distro(distro_codename), distro_codename=distro_codename)
+        return cls.for_scalo_extras(features, base_image, distro_codename=distro_codename)
 
 
 __all__ = [
@@ -267,5 +229,4 @@ __all__ = [
     "AptRepoContract",
     "BaseDistro",
     "NativeDepsContract",
-    "libgit2_runtime_package",
 ]
