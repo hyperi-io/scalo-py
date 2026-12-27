@@ -3,6 +3,16 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.59](https://github.com/hyperi-io/scalo-py/compare/v2.32.58...v2.32.59) (2026-12-27)
+
+### Bug Fixes
+
+* **cli:** stop a generated CLI calling a repeated write safe ([c445267](https://github.com/hyperi-io/scalo-py/commit/c44526703ce804d5ee47ebe2ee3ca35f952efea1))
+* **config:** stop a merge from changing a second key on a YAML anchor ([79b6ea6](https://github.com/hyperi-io/scalo-py/commit/79b6ea62060c2b87c6c77d2ac35d1449862771a3))
+* **deployment:** give the errors and versions without pydantic ([b62dd0f](https://github.com/hyperi-io/scalo-py/commit/b62dd0fafec65f3183ded0d411ca1343400d5065))
+* **http:** move to httpx2 and limit a response's size ([5e2f330](https://github.com/hyperi-io/scalo-py/commit/5e2f3306c3c2b7f73010a9c8d2c4c5e66ded9e18))
+* **secrets:** correct provider listing and error handling ([ba6e611](https://github.com/hyperi-io/scalo-py/commit/ba6e611211e6984725ace09096c4f89975cacc64))
+
 ## [2.32.58](https://github.com/hyperi-io/scalo-py/compare/v2.32.57...v2.32.58) (2026-12-26)
 
 ### Bug Fixes
