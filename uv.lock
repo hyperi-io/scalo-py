@@ -2004,6 +2004,7 @@ mcp = [
     { name = "starlette" },
 ]
 metrics = [
+    { name = "cryptography" },
     { name = "opentelemetry-api" },
     { name = "opentelemetry-exporter-otlp" },
     { name = "opentelemetry-exporter-prometheus" },
@@ -2078,6 +2079,7 @@ requires-dist = [
     { name = "botocore", marker = "extra == 'secrets-aws'", specifier = ">=1.43.0" },
     { name = "confluent-kafka", marker = "extra == 'kafka'", specifier = ">=2.16.2" },
     { name = "cryptography", marker = "extra == 'dev'", specifier = ">=51.0.1" },
+    { name = "cryptography", marker = "extra == 'metrics'", specifier = ">=50.0.0" },
     { name = "dulwich", specifier = ">=1.2.15" },
     { name = "dynaconf", specifier = ">=3.2.13" },
     { name = "faker", marker = "extra == 'dev'", specifier = ">=40.0.0" },

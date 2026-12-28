@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.62 -- A TLS listener reports when its certificates expire (additive)
+
+A context from `server_ssl_context` given `metrics=` sets `tls_certificate_expiry_timestamp_seconds{listener, certificate}`, the metric scalo-rs 2.14.90 added. With or without `metrics=`, it logs a warning a day from 30 days before the expiry. The `metrics` extra installs `cryptography` 50.0.0 or later to read the dates. See [api/crypto.md](api/crypto.md#certificate-expiry).
+
+A certificate or client CA the app loads into the context while a reload runs is kept. The new context could go into service without it.
+
+**Consumer adjustment** -- none. Alert on `tls_certificate_expiry_timestamp_seconds - time()`, and pass `connection=` to name the listener.
+
 ## 2.32.61 -- No scalo-rs feature adds an APT package (API CHANGE)
 
 scalo-rs 2.14.91 compiles libgit2 into the binary. `libgit2_runtime_package` is gone, and `NativeDepsContract.for_scalo_features` returns no package for `directory-config-git`, or for any other feature. It no longer raises `ValueError` for a `distro_codename` it doesn't know.

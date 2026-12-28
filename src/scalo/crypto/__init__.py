@@ -220,11 +220,13 @@ def server_ssl_context(
         client_auth: ``none`` asks for no client certificate, ``optional`` checks one when presented,
             and ``required`` refuses a client without one.
         exception: What this listener adds to the profile, logged once with its reason.
-        connection: The listener, named in the exception's log line.
+        connection: The listener, named in the exception's log line, the expiry warning and the
+            ``listener`` label.
         reload_interval_secs: The least time between looks at the files, which happen as a connection
             arrives. 0 loads them once.
-        metrics: A ``MetricsManager`` to count reloads on, as ``tls_certificate_reloads_total``, label
-            ``result``.
+        metrics: A ``MetricsManager``. It counts reloads as ``tls_certificate_reloads_total``, label
+            ``result``, and holds the first expiry as ``tls_certificate_expiry_timestamp_seconds``,
+            labels ``listener`` and ``certificate``.
 
     Returns:
         The context.
@@ -260,12 +262,8 @@ def server_ssl_context(
             ctx.load_verify_locations(cafile=ca)
         ctx.verify_mode = verify_mode
 
-    if not reload_interval_secs:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        load(ctx)
-        return ctx
     reloading = ReloadingServerContext(ssl.PROTOCOL_TLS_SERVER)
-    reloading.watch(load, [cert_file, key_file, *cas], reload_interval_secs, metrics)
+    reloading.watch(load, [cert_file, key_file, *cas], reload_interval_secs, metrics, connection)
     return reloading
 
 
