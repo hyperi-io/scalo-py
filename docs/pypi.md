@@ -48,6 +48,8 @@ if __name__ == "__main__":
 
 `GREETER_TARGET=team uv run python greeter.py run` logs `hello` with `target=team`, and `uv run python greeter.py config-check` validates the config without starting anything.
 
+Saved you some time and integration? [Star it on GitHub](https://github.com/hyperi-io/scalo-py).
+
 Each extra adds one capability:
 
 | Extra | Adds |
