@@ -21,16 +21,17 @@ from cryptography.x509.oid import NameOID
 class Pki:
     """A private CA on P-384, and the certificates it issues."""
 
-    def __init__(self, directory: Path, name: str) -> None:
+    def __init__(self, directory: Path, name: str, days: float = 1) -> None:
         self._dir = directory
         self._name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
         self._key = ec.generate_private_key(ec.SECP384R1())
-        self.ca = self._write("ca.pem", self._sign(self._name, self._key.public_key(), ca=True))
+        self.ca = self._write("ca.pem", self._sign(self._name, self._key.public_key(), ca=True, days=days))
 
-    def issue(self, name: str, key: Any = None) -> tuple[str, str]:
-        """Return the certificate and key paths of a leaf for localhost."""
+    def issue(self, name: str, key: Any = None, days: float = 1) -> tuple[str, str]:
+        """Return the certificate and key paths of a leaf for localhost that expires in ``days``."""
         key = key or ec.generate_private_key(ec.SECP384R1())
-        cert = self._sign(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]), key.public_key(), ca=False)
+        subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+        cert = self._sign(subject, key.public_key(), ca=False, days=days)
         pem = key.private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
         )
@@ -52,7 +53,7 @@ class Pki:
             builder = builder.add_revoked_certificate(entry.build())
         return builder.sign(self._key, hashes.SHA384()).public_bytes(serialization.Encoding.PEM)
 
-    def _sign(self, subject: x509.Name, public_key: Any, *, ca: bool) -> x509.Certificate:
+    def _sign(self, subject: x509.Name, public_key: Any, *, ca: bool, days: float) -> x509.Certificate:
         now = datetime.datetime.now(datetime.UTC)
         return (
             x509.CertificateBuilder()
@@ -61,7 +62,7 @@ class Pki:
             .public_key(public_key)
             .serial_number(x509.random_serial_number())
             .not_valid_before(now - datetime.timedelta(days=1))
-            .not_valid_after(now + datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=days))
             .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
             .add_extension(
                 x509.KeyUsage(

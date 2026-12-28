@@ -99,6 +99,8 @@ http = [
 ]
 # Has the OTel SDK because the default backend is "opentelemetry" (OTLP push + Prometheus scrape).
 metrics = [
+    # Reads when a TLS listener's certificates expire.
+    "cryptography>=50.0.0",
     "prometheus-client>=0.26.0",
     "psutil>=7.2.0",
     "opentelemetry-api>=1.41.0",

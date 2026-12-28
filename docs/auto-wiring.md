@@ -50,7 +50,7 @@ Each install and what it adds:
 | Install | Adds |
 | --- | --- |
 | `scalo` (base) | the base modules, plus `expression` and `rules` on grippo |
-| `scalo[metrics]` | `metrics` + `prometheus-client` + `psutil` + OTel |
+| `scalo[metrics]` | `metrics` + `prometheus-client` + `psutil` + `cryptography` + OTel |
 | `scalo[opentelemetry]` | OTel SDK + exporters |
 | `scalo[http]` | `http` + `httpx2` + `stamina` |
 | `scalo[kafka]` | `kafka` + `confluent-kafka` + `genson` |

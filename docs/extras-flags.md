@@ -30,7 +30,7 @@ Feature extras, with the packages each adds, any native dependency and the page 
 
 | Extra | Adds | Native deps | Doc |
 | --- | --- | --- | --- |
-| `metrics` | `prometheus-client`, `psutil`, the four OTel packages | - | [core-pillars/metrics.md](core-pillars/metrics.md) |
+| `metrics` | `prometheus-client`, `psutil`, `cryptography`, OTel packages | - | [core-pillars/metrics.md](core-pillars/metrics.md) |
 | `opentelemetry` | the four OTel packages | - | [core-pillars/metrics.md](core-pillars/metrics.md) |
 | `resilience` | `stamina` | - | [api/resilience.md](api/resilience.md) |
 | `http` | `httpx2`, `stamina` | - | [api/http-client.md](api/http-client.md) |

@@ -136,4 +136,16 @@ Anything else you set goes back to scalo's value, a cipher, group or signature l
 
 A scalo-rs `ServerTls` polls on a timer, so it reloads with no traffic. scalo-py reloads and counts only when a client connects.
 
+## Certificate expiry
+
+With `metrics=`, `tls_certificate_expiry_timestamp_seconds{listener, certificate}` is the Unix time the first of a listener's certificates expires, as in scalo-rs. `certificate` is `server` for the chain served and `client_ca` for the client CAs. OpenSSL reads a CA in a `capath` directory only when a client needs it, so give the file with `cafile` to have it counted. A client's own certificate trusted in place of a CA isn't counted. `listener` is the `connection=` you pass, so name each listener when a process has two. The gauge is set as the context is built, so an alert needs no traffic:
+
+```promql
+tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400
+```
+
+From 30 days before the expiry a warning names the certificate's subject and the first 8 hex digits of its SHA-256. It is logged as the context is built, then at most once a day as a client connects.
+
+Both need the `cryptography` package, which the `metrics` extra installs. Without it the listener logs that it can't report the expiry, and still takes connections.
+
 Up: [README.md](../README.md).
