@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.62](https://github.com/hyperi-io/scalo-py/compare/v2.32.61...v2.32.62) (2026-12-28)
+
+### Bug Fixes
+
+* **tls:** report when a listener's certificates expire ([ee2ef05](https://github.com/hyperi-io/scalo-py/commit/ee2ef05bbfbc77f0d27810e9913a4425f5d9254c))
+
 ## [2.32.61](https://github.com/hyperi-io/scalo-py/compare/v2.32.60...v2.32.61) (2026-12-27)
 
 ### Bug Fixes
