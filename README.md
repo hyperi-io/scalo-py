@@ -52,6 +52,8 @@ logger.flush()
 2026-12-18T19:54:15.283Z | INFO     | __main__:<module>:7 - started db_host=db.local
 ```
 
+Saved you some time and integration? [Star it on GitHub](https://github.com/hyperi-io/scalo-py).
+
 Every extra is listed in [docs/extras-flags.md](docs/extras-flags.md). Each secrets backend has its own extra, so pick the one you use rather than `secrets`, which installs every cloud SDK.
 
 ## Wired together
