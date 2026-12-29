@@ -95,7 +95,7 @@ admin.reset_offsets_to_time(
 
 `alter_config()` uses `incremental_alter_configs` so unspecified keys
 keep their current values rather than reverting to broker defaults.
-`KafkaAdminError` wraps the exception of a failed admin future.
+`KafkaAdminError` wraps the exception of a failed admin call.
 
 ## Async clients
 

@@ -28,6 +28,12 @@ An uncaught error in `run_service` or `run_service_async` left one plain line on
 
 **Consumer adjustment** -- none. An app that sets `threading.excepthook` before `run` keeps its own.
 
+## 2.32.65 -- `KafkaAdmin` raises one error type (BEHAVIOUR CHANGE)
+
+`list_topic_names()` and `committed_offsets()` let a `KafkaException` through when the broker didn't answer. Both now raise `KafkaAdminError`, as the other calls do. `committed_offsets()` also raises it for a topic that doesn't exist or can't be described, where it returned `{}`.
+
+**Consumer adjustment** -- a caller that catches `KafkaException` around either one catches `KafkaAdminError`.
+
 ## 2.32.65 -- `DirectoryConfigStore` reports a file that appears (BEHAVIOUR CHANGE)
 
 An `on_change` callback never fired for a table whose file first appeared after the store started, or was removed and put back. It now does, as in scalo-rs.
