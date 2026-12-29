@@ -40,6 +40,10 @@ An `on_change` callback never fired for a table whose file first appeared after 
 
 **Consumer adjustment** -- a callback that relied on the first version of a new file being silent now gets it.
 
+## 2.32.65 -- A metrics backend from your own project (additive)
+
+`Plugins.register_metrics` adds a backend that `metrics.backend` picks by name, and `plugins check` tests it. `MetricsBackend` is exported from `scalo.metrics`, and a subclass needs only `counter`, `gauge` and `histogram`. See [api/plugins.md](api/plugins.md).
+
 ## 2.32.64 -- A systemd service's own limits are reported (BEHAVIOUR CHANGE)
 
 `container_memory_limit_bytes`, `container_memory_usage_bytes` and the other `container_*` metrics now read `MemoryMax` and `CPUQuota` on a systemd service or a slice above it, as scalo-rs 2.15.1 does. They were read where a container has them, so a service had none. See [core-pillars/metrics.md](core-pillars/metrics.md).

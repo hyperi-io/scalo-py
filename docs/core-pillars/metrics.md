@@ -62,6 +62,7 @@ hard-codes no brand.
 | --- | --- | --- |
 | `opentelemetry` | Default, on the `[metrics]` extra | Prometheus scrape AND OTLP push |
 | `prometheus` | Explicit, or OTel SDK missing | Prometheus scrape, no OTLP push |
+| A name of your own | Explicit, once registered | Whatever your [plug-in](../api/plugins.md) does |
 
 The OTel backend pushes over OTLP to a local collector by default and keeps serving `/metrics`, so a Prometheus-only estate loses nothing, and scalo-rs does the same. Span export is wired separately, by `logger.setup()` (see [tracing.md](tracing.md)).
 

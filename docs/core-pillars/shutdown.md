@@ -168,4 +168,4 @@ flowchart TB
 - Flush Kafka producers on SIGTERM. The producer lifecycle is app-specific.
 - Auto-close database pools. Connection ownership lives in app code.
 
-The `atexit` hooks scalo-py registers are the two OTel flushes, once metrics or span export is set up. The buffered console log writer adds fork and child-exit hooks. They replace the SDK's hooks, which have a 30-second timeout an unreachable collector would spend in full.
+The `atexit` hooks scalo-py registers are the two OTel flushes, once metrics or span export is set up, and the stop of a [metrics backend of your own](../api/plugins.md), which you bound yourself. The buffered console log writer adds fork and child-exit hooks. They replace the SDK's hooks, which have a 30-second timeout an unreachable collector would spend in full.

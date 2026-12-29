@@ -152,6 +152,25 @@ def _stop_span_export():
         otel_trace._TRACER_PROVIDER_SET_ONCE._done = done
 
 
+@pytest.fixture
+def own_logger(monkeypatch):
+    """Let a test set the logger up, and leave the next one the environment, sinks and scrubber it would have had."""
+    from common.log_capture import LOGGER_ENV_VARS, preserved_stdlib_logging
+
+    from scalo.logger import logger
+
+    for name in (*LOGGER_ENV_VARS, "LOG_LEVEL", "CLI_CONFIG", "METRICS_BACKEND"):
+        # Set first, because monkeypatch puts back only what it changed.
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+    # Blank turns the push off, and unset dials localhost.
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+    monkeypatch.setattr(sys.modules["scalo.logger.logger"], "_span_scrubber", None)
+    with preserved_stdlib_logging():
+        yield
+        logger.remove()
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _drop_logger_sinks_at_session_end():
     """Remove every loguru sink once the session ends.
