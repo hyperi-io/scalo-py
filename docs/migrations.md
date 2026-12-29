@@ -28,6 +28,12 @@ An uncaught error in `run_service` or `run_service_async` left one plain line on
 
 **Consumer adjustment** -- none. An app that sets `threading.excepthook` before `run` keeps its own.
 
+## 2.32.65 -- `DirectoryConfigStore` reports a file that appears (BEHAVIOUR CHANGE)
+
+An `on_change` callback never fired for a table whose file first appeared after the store started, or was removed and put back. It now does, as in scalo-rs.
+
+**Consumer adjustment** -- a callback that relied on the first version of a new file being silent now gets it.
+
 ## 2.32.64 -- A systemd service's own limits are reported (BEHAVIOUR CHANGE)
 
 `container_memory_limit_bytes`, `container_memory_usage_bytes` and the other `container_*` metrics now read `MemoryMax` and `CPUQuota` on a systemd service or a slice above it, as scalo-rs 2.15.1 does. They were read where a container has them, so a service had none. See [core-pillars/metrics.md](core-pillars/metrics.md).
