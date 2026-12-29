@@ -47,7 +47,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from scalo.deployment.test_support import services
+from scalo.deployment.test_support import docker_unreachable_reason, services
 from scalo.deployment.test_support.shared_service import (
     LEASE_SECONDS,
     ServiceSpec,
@@ -56,7 +56,6 @@ from scalo.deployment.test_support.shared_service import (
     Suite,
     acquire,
     begin_run,
-    docker,
     locked,
     lookup,
     pets_allowed,
@@ -136,8 +135,8 @@ def unavailable(reason: str) -> None:
 
 
 def _acquire_or_unavailable(suite: Suite, spec: ServiceSpec) -> SharedContainer:
-    if shutil.which("docker") is None or docker("info", "--format", "{{.ServerVersion}}").returncode != 0:
-        unavailable(f"no Docker daemon answers for the shared {spec.service}")
+    if reason := docker_unreachable_reason():
+        unavailable(f"no Docker daemon answers for the shared {spec.service}: {reason}")
     try:
         return acquire(suite, spec)
     except SharedServiceError as exc:
