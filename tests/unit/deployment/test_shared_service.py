@@ -14,6 +14,7 @@ The container itself is pinned by tests/integration/test_shared_service_containe
 import os
 import re
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,8 @@ from scalo.deployment.test_support.shared_service import (
     LEASE_SECONDS,
     Labelled,
     LocalDaemon,
+    LogReady,
+    ServiceSpec,
     SharedContainer,
     SharedServiceError,
     SshDaemon,
@@ -38,6 +41,7 @@ from scalo.deployment.test_support.shared_service import (
     run_id,
     run_owner_pid,
     shared_name,
+    start_alone,
     sweep_removes,
     transient_pull_error,
 )
@@ -284,6 +288,49 @@ def test_a_create_retries_only_a_transient_pull(monkeypatch, results, calls, ret
 
     assert len(seen) == calls
     assert out.returncode == returncode
+
+
+_PORT_TAKEN = (
+    "Error response from daemon: failed to set up container networking: driver failed programming external "
+    "connectivity on endpoint n (bd43dbc2): failed to listen on TCP socket: address already in use"
+)
+_NO_COMMAND = "Error response from daemon: failed to create task for container: exec: no such file or directory"
+
+
+@pytest.mark.parametrize(
+    ("starts", "error"),
+    [
+        pytest.param([""], None, id="started-first-time"),
+        pytest.param([_PORT_TAKEN, _PORT_TAKEN, ""], None, id="third-port-free"),
+        pytest.param(
+            [_PORT_TAKEN, _PORT_TAKEN, f"last: {_PORT_TAKEN}"], f"last: {_PORT_TAKEN}", id="three-ports-taken"
+        ),
+        pytest.param([_NO_COMMAND], _NO_COMMAND, id="other-fault-not-retried"),
+        pytest.param([_PORT_TAKEN, _NO_COMMAND], _NO_COMMAND, id="other-fault-after-a-taken-port"),
+    ],
+)
+def test_a_container_starts_again_only_when_its_port_was_taken(suite, monkeypatch, starts, error):
+    from scalo.deployment.test_support import shared_service
+
+    script = list(starts)
+
+    def scripted(*args, env=None, timeout=0.0):
+        stderr = ""
+        if args[0] == "start":
+            assert args == ("start", "n")
+            stderr = script.pop(0)
+        return subprocess.CompletedProcess(
+            ["docker", *args], 1 if stderr else 0, "up" if args[0] == "logs" else "", stderr
+        )
+
+    monkeypatch.setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
+    monkeypatch.setattr(shared_service, "docker", scripted)
+    monkeypatch.setattr(shared_service, "spawn_watcher", lambda *_args, **_kwargs: None)
+    spec = ServiceSpec(service="s", image="img", startup_timeout=5, ready=LogReady("up"))
+
+    with pytest.raises(SharedServiceError, match=re.escape(error)) if error else nullcontext():
+        assert start_alone(suite, spec, "n").container.name == "n"
+    assert script == []
 
 
 def test_the_brokers_start_script_lands_whole(tmp_path, monkeypatch):

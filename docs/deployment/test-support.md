@@ -52,7 +52,7 @@ What each fixture gives:
 - `shared_openbao` gives `OpenBaoService`: address and root token.
 
 - The controller names the run, the first worker to ask starts each container under a lock in `<rootdir>/.tmp/shared-services/<run>/`, and the rest join it. The controller removes them at the end, and a watcher removes each one if the controller dies first.
-- Ports bind 127.0.0.1 on the daemon host. An `ssh://` daemon gets an `ssh -L` tunnel per port, and a remote `tcp://` daemon needs `HYPERI_TEST_DOCKER_BIND`.
+- Ports bind 127.0.0.1 on the daemon host, and a start whose port another process took first is tried again, on a new port unless the spec pins one. An `ssh://` daemon gets an `ssh -L` tunnel per port, and a remote `tcp://` daemon needs `HYPERI_TEST_DOCKER_BIND`.
 - The ClickHouse password and the OpenBao token are generated per run and never logged.
 - Containers have `io.hyperi.test.*` owner labels, and each create removes the suite's containers whose owner has gone.
 - ClickHouse and Kafka use the always-present pet named by `HYPERI_TEST_*` settings (the environment, then `.env`, then the file `HYPERI_TEST_ENV_FILE` names) when a quick probe answers, never in CI or under the full tier. A Kafka pet's groups take `HYPERI_TEST_KAFKA_GROUP_PREFIX`, else its topic prefix.
