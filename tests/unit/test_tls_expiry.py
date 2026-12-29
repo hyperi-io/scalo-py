@@ -22,6 +22,8 @@ import pytest
 from common.pki import Pki
 from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric import mldsa
+from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.serialization import Encoding
 
 from scalo.crypto import server_ssl_context, ssl_context
 from scalo.crypto.expiry import ExpiryWatch
@@ -208,38 +210,78 @@ def test_what_the_app_loads_during_a_reload_is_kept_and_reported(pki, near_ca, m
     assert _gauge(metrics) == {("", "server"): served, **trusted}
 
 
-def test_a_warning_comes_once_a_day_from_thirty_days_out(tmp_path, pki, caplog):
-    leaves = [pki.issue(f"day-{days}", days=days)[0] for days in (100, 110)]
+def test_each_certificate_has_a_warning_a_day_from_thirty_days_out(tmp_path, pki, caplog):
+    leaves = [pki.issue(f"day-{days}", days=days)[0] for days in (110, 100)]
     chain = tmp_path / "chain.pem"
     chain.write_bytes(b"".join(Path(leaf).read_bytes() for leaf in leaves))
     watch, end = ExpiryWatch("api"), _ends(chain)
     watch.serve(chain)
-    for days_left, want in (
-        (30, None),
-        (29.9, "expires in 29 days"),
-        (29, None),
-        (28.8, "expires in 28 days"),
-        (19.5, "(2 expired or within 30 days of it)"),
-        (0.5, "expires in 0 days"),
-        (-0.6, "has expired"),
-        # The clock was set back.
-        (20, "expires in 20 days"),
-    ):
+
+    def warned(now: float) -> list[str]:
         caplog.clear()
-        watch.report(checks_clients=False, now=end - days_left * DAY)
-        warnings = _warnings(caplog)
-        assert len(warnings) == (want is not None), days_left
-        if want is not None:
-            assert want in warnings[0]
-            assert "CN=day-100" in warnings[0]
-            # The same first one isn't named twice in a day because another was loaded.
+        watch.report(checks_clients=False, now=now)
+        return _warnings(caplog)
+
+    for days_left, want in (
+        (30, []),
+        (29.9, ["expires in 29 days: CN=day-100"]),
+        (29, []),
+        (28.8, ["expires in 28 days: CN=day-100"]),
+        (19.5, ["expires in 19 days: CN=day-100", "expires in 29 days: CN=day-110"]),
+        (0.5, ["expires in 0 days: CN=day-100", "expires in 10 days: CN=day-110"]),
+        (-0.6, ["has expired: CN=day-100", "expires in 9 days: CN=day-110"]),
+        # The clock was set back.
+        (20.1, ["expires in 20 days: CN=day-100"]),
+    ):
+        now = end - days_left * DAY
+        warnings = warned(now)
+        assert len(warnings) == len(want), days_left
+        for text, warning in zip(want, warnings, strict=True):
+            assert text in warning
+            assert f"({len(want)} expired or within 30 days of it)" in warning
+        if want:
+            # Another load names none of them twice in a day.
             watch.serve(chain, pki.issue("extra", mldsa.MLDSA87PrivateKey.generate(), days=365)[0])
-            watch.report(checks_clients=False, now=end - days_left * DAY + 60)
-            assert len(_warnings(caplog)) == 1
-    # Another first one is named at once.
-    watch.serve(pki.issue("sooner", days=1)[0], fresh=True)
-    watch.report(checks_clients=False, now=end - 20 * DAY + 60)
-    assert "CN=sooner" in _warnings(caplog)[-1]
+            assert warned(now + 60) == []
+
+    # A new one is named at once, alone, and one that comes back isn't named again.
+    now = end - 20.1 * DAY + 60
+    watch.serve(chain, pki.issue("sooner", mldsa.MLDSA87PrivateKey.generate(), days=1)[0], fresh=True)
+    (sooner,) = warned(now)
+    assert "CN=sooner" in sooner
+    assert "(2 expired or within 30 days of it)" in sooner
+    watch.serve(pki.issue("alone", days=365)[0], fresh=True)
+    assert warned(now) == []
+    watch.serve(chain, fresh=True)
+    assert warned(now) == []
+
+
+def test_each_client_ca_has_its_warning_and_a_reload_repeats_none(tmp_path_factory, near_ca, caplog):
+    other = Pki(tmp_path_factory.mktemp("other"), "other CA", days=20)
+    cas = [x509.load_pem_x509_certificate(Path(pki.ca).read_bytes()) for pki in (near_ca, other)]
+    ders = [ca.public_bytes(Encoding.DER) for ca in cas]
+    watch = ExpiryWatch("api")
+    for _reload in range(2):
+        watch.trust(ders)
+        watch.report(checks_clients=True)
+    warnings = _warnings(caplog)
+    assert len(warnings) == 2
+    for name, ca, warning in zip(("near CA", "other CA"), cas, warnings, strict=True):
+        assert f"CN={name}, SHA-256 {ca.fingerprint(SHA256()).hex()[:8]} (2 " in warning
+
+
+def test_an_intermediate_two_chains_share_is_named_and_counted_once(tmp_path, pki, near_ca, caplog):
+    chains = []
+    for name, key in (("ec", None), ("mldsa", mldsa.MLDSA87PrivateKey.generate())):
+        leaf = pki.issue(name, key, days=365)[0]
+        chains.append(tmp_path / f"{name}.pem")
+        chains[-1].write_bytes(Path(leaf).read_bytes() + Path(near_ca.ca).read_bytes())
+    watch = ExpiryWatch("api")
+    watch.serve(*chains)
+    watch.report(checks_clients=False)
+    (warning,) = _warnings(caplog)
+    assert "CN=near CA" in warning
+    assert "(1 expired or within 30 days of it)" in warning
 
 
 @pytest.mark.parametrize("interval", [0, 7 * DAY])

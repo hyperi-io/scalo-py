@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.64 -- Each certificate near its expiry has its own warning (BEHAVIOUR CHANGE)
+
+A TLS listener warned once a day about the first certificate to expire and counted the others. Each one within 30 days of its expiry now has a warning a day, as in scalo-rs 2.15.1. A reload doesn't repeat it, though a new certificate near its expiry gets one at once.
+
+**Consumer adjustment** -- none.
+
 ## 2.32.62 -- A TLS listener reports when its certificates expire (additive)
 
 A context from `server_ssl_context` given `metrics=` sets `tls_certificate_expiry_timestamp_seconds{listener, certificate}`, the metric scalo-rs 2.14.90 added. With or without `metrics=`, it logs a warning a day from 30 days before the expiry. The `metrics` extra installs `cryptography` 50.0.0 or later to read the dates. See [api/crypto.md](api/crypto.md#certificate-expiry).

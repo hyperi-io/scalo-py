@@ -41,7 +41,7 @@ _IN_WORDS = {Role.SERVER: "certificate", Role.CLIENT_CA: "client CA"}
 
 @dataclass(frozen=True, slots=True, order=True)
 class _Expiry:
-    """One certificate's expiry in Unix seconds, its subject and the start of its SHA-256."""
+    """One certificate's expiry in Unix seconds, its subject and its SHA-256."""
 
     at: float
     subject: str
@@ -50,19 +50,20 @@ class _Expiry:
 
 @dataclass(slots=True)
 class _Held:
-    """The certificates in one role, the first to expire first, and when a warning last named one."""
+    """The certificates in one role, the first to expire first, and when a warning last named each."""
 
     expiries: list[_Expiry] = field(default_factory=list)
-    warned: float | None = None
+    warned: dict[_Expiry, float] = field(default_factory=dict)
 
-    def due(self, now: float) -> int:
-        """Return how many to warn about: those near or past their expiry, or 0 inside a day of the last warning."""
-        near = sum(expiry.at - now < _WARN_FROM for expiry in self.expiries)
-        # A clock set back leaves the last warning in the future, which counts for nothing.
-        if not near or (self.warned is not None and 0 <= now - self.warned < _DAY):
-            return 0
-        self.warned = now
-        return near
+    def due(self, now: float) -> tuple[list[_Expiry], int]:
+        """Return those near or past their expiry that no warning has named in the last day, and how many are near."""
+        # A clock set back leaves a warning in the future, which counts for nothing.
+        self.warned = {expiry: at for expiry, at in self.warned.items() if 0 <= now - at < _DAY}
+        # Two chains can share an intermediate.
+        near = [expiry for expiry in dict.fromkeys(self.expiries) if expiry.at - now < _WARN_FROM]
+        due = [expiry for expiry in near if expiry not in self.warned]
+        self.warned |= dict.fromkeys(due, now)
+        return due, len(near)
 
 
 def _expiry(cert: Any) -> _Expiry:
@@ -70,7 +71,7 @@ def _expiry(cert: Any) -> _Expiry:
     from cryptography.hazmat.primitives.hashes import SHA256
 
     return _Expiry(
-        cert.not_valid_after_utc.timestamp(), cert.subject.rfc4514_string(), cert.fingerprint(SHA256()).hex()[:8]
+        cert.not_valid_after_utc.timestamp(), cert.subject.rfc4514_string(), cert.fingerprint(SHA256()).hex()
     )
 
 
@@ -117,7 +118,7 @@ class ExpiryWatch:
             except Exception as e:  # An unread date never stops a listener, whatever an older package raises.
                 logger.warning("Can't read when the TLS certificate in %s expires: %s", path, e)
         self._chains = chains if fresh else self._chains | chains
-        self._hold(Role.SERVER, [expiry for chain in self._chains.values() for expiry in chain])
+        self._held[Role.SERVER].expiries = sorted(expiry for chain in self._chains.values() for expiry in chain)
 
     def trust(self, cas: Iterable[bytes]) -> None:
         """Hold these DER client CAs in place of the ones held."""
@@ -129,17 +130,10 @@ class ExpiryWatch:
                 expiries.append(_expiry(self._x509.load_der_x509_certificate(der)))
             except Exception as e:
                 logger.warning("Can't read when a client CA of listener `%s` expires: %s", self._listener, e)
-        self._hold(Role.CLIENT_CA, expiries)
-
-    def _hold(self, role: Role, expiries: list[_Expiry]) -> None:
-        """Swap in ``expiries``. The last warning still counts while the first to expire is the same."""
-        held, expiries = self._held[role], sorted(expiries)
-        if expiries[:1] != held.expiries[:1]:
-            held.warned = None
-        held.expiries = expiries
+        self._held[Role.CLIENT_CA].expiries = sorted(expiries)
 
     def report(self, *, checks_clients: bool, now: float | None = None) -> None:
-        """Set the gauge, and warn once a day about a certificate within 30 days of its expiry or past it.
+        """Set the gauge, and warn once a day about each certificate within 30 days of its expiry or past it.
 
         Args:
             checks_clients: Whether the listener asks for a client certificate. When it doesn't, its
@@ -153,10 +147,10 @@ class ExpiryWatch:
                 if role in self._published:
                     self._publish(role, math.nan)
                 continue
-            first = held.expiries[0]
-            self._publish(role, first.at)
-            if near := held.due(now):
-                self._warn(role, first, near, now)
+            self._publish(role, held.expiries[0].at)
+            due, near = held.due(now)
+            for expiry in due:
+                self._warn(role, expiry, near, now)
 
     def _publish(self, role: Role, at: float) -> None:
         """Set the gauge's series for ``role``, when there is a gauge."""
@@ -164,9 +158,9 @@ class ExpiryWatch:
             self._gauge.labels(listener=self._listener, certificate=role.value).set(at)
             self._published.add(role)
 
-    def _warn(self, role: Role, first: _Expiry, near: int, now: float) -> None:
-        """Log which certificate expires first, and how many are near or past their expiry."""
-        days = math.floor((first.at - now) / _DAY)
+    def _warn(self, role: Role, expiry: _Expiry, near: int, now: float) -> None:
+        """Log when a certificate expires, and how many are near or past their expiry."""
+        days = math.floor((expiry.at - now) / _DAY)
         when = "has expired" if days < 0 else f"expires in {days} days"
         # Never as `certificate=...`, which the log scrubber masks.
         logger.warning(
@@ -174,7 +168,7 @@ class ExpiryWatch:
             _IN_WORDS[role],
             self._listener,
             when,
-            first.subject,
-            first.sha256,
+            expiry.subject,
+            expiry.sha256[:8],
             near,
         )
