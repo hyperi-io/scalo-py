@@ -175,6 +175,7 @@ class CommonArgs:
         service_name: str | None = None,
         otel_tracing: bool = True,
         service_version: str | None = None,
+        plugins: Plugins | None = None,
     ) -> None:
         """Initialise the scalo logger with settings resolved from the cascade.
 
@@ -200,6 +201,8 @@ class CommonArgs:
             otel_tracing: Compose span export in. False for the one-shot
                 subcommands, which have no business dialling a collector to
                 print a config summary or a manifest.
+            plugins: The app's own parts, whose scrubber ``logger.scrub.type``
+                may name.
 
         Raises:
             LoggerError: If logger initialisation fails.
@@ -227,6 +230,7 @@ class CommonArgs:
                 service_name=service_name,
                 otel_tracing=otel_tracing,
                 service_version=service_version,
+                plugins=plugins,
             )
         except Exception as exc:
             raise LoggerError(str(exc)) from exc
@@ -446,7 +450,7 @@ class ServiceApp(ABC):
     def plugins(self) -> Plugins:
         """Return the parts this app adds to scalo. Overriding it adds the ``plugins check`` command.
 
-        ``run`` uses a metrics backend registered here. Pass a secrets provider on yourself::
+        ``run`` uses a metrics backend and a log scrubber registered here. Pass a secrets provider on yourself::
 
             def plugins(self):
                 plugins = Plugins()
@@ -711,7 +715,10 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
 
             info = service_app.version_info()
             service_version = os.environ.get("SERVICE_VERSION") or info.version
-            args.init_logger(config=config, service_name=service_app.name, service_version=service_version)
+            plugins = service_app.plugins()
+            args.init_logger(
+                config=config, service_name=service_app.name, service_version=service_version, plugins=plugins
+            )
 
         from scalo.logger import logger
 
@@ -731,7 +738,6 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
         from scalo.metrics.manager import chosen_backend, running_backend
 
         served_metrics: MetricsManager | None = None
-        plugins = service_app.plugins()
         try:
             metrics_section = _metrics_section(config)
             # Backend knob, then the cascade, then opentelemetry. The OTel
@@ -763,10 +769,13 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
                     metrics=metrics_manager,
                     service_name=service_app.name,
                     service_version=service_version,
+                    plugins=plugins,
                 )
             except Exception as exc:
                 print_error(_scrubbed(f"scrub-metrics logger re-init failed: {exc}"))
-                args.init_logger(config=config, service_name=service_app.name, service_version=service_version)
+                args.init_logger(
+                    config=config, service_name=service_app.name, service_version=service_version, plugins=plugins
+                )
             app_metrics = AppMetrics(metrics_manager, info.version, info.commit or "unknown")
             ResourceMetrics(mgr=metrics_manager)
             service_app._metrics = served_metrics = metrics_manager
@@ -933,7 +942,7 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
         # hard-coded default rather than what the cascade yields.
         with hold_log():
             config = args.load_config(service_app.env_prefix, service_app.managed_source)
-            args.init_logger(config=config, otel_tracing=False)
+            args.init_logger(config=config, otel_tracing=False, plugins=service_app.plugins())
         _run_check_config(service_app, config)
         _check_scalo_settings(service_app, args, config)
 
@@ -962,17 +971,35 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
         forget_ignored()
 
 
+class _Unbuilt:
+    """In place of an app's scrubber that can't be built: the logger withholds what it can't scrub."""
+
+    def __init__(self, _section: Any):
+        pass
+
+    def scrub(self, text: str) -> str:
+        raise RuntimeError("the app's scrubber can't be built")
+
+
 def _handle_plugins_check(service_app: ServiceApp, args: CommonArgs, name: str | None) -> None:
     """Handle the 'plugins check' subcommand: one line a check, then the verdict."""
     from typer import Exit
 
-    from scalo.plugins import check
+    from scalo.plugins import Plugins, check
 
     try:
         with hold_log():
             config = args.load_config(service_app.env_prefix, service_app.managed_source)
-            args.init_logger(config=config, otel_tracing=False)
-        results = check.run(service_app.plugins(), config, name, app_name=service_app.name)
+            plugins = service_app.plugins()
+            try:
+                args.init_logger(config=config, otel_tracing=False, plugins=plugins)
+            except LoggerError:
+                # A scrubber that can't be built is a failed check, and the others still run.
+                stand_ins = Plugins()
+                for scrubber in plugins.scrubber:
+                    stand_ins.register_scrubber(scrubber, _Unbuilt)
+                args.init_logger(config=config, otel_tracing=False, plugins=stand_ins)
+        results = check.run(plugins, config, name, app_name=service_app.name)
     except Exception as exc:
         print_error(_scrubbed(f"nothing checked: {exc}"))
         raise Exit(1) from exc

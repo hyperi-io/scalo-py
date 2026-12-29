@@ -35,9 +35,10 @@ from scalo.secrets.types import SECRETS_SETTINGS
 if TYPE_CHECKING:
     # Loading the metrics package doubles this one's import time, and most apps add no backend.
     from scalo.kafka import KafkaProvider
+    from scalo.logger.scrub import Scrubber
     from scalo.metrics import MetricsBackend
 
-__all__ = ["MetricsConstructor", "Plugins", "SecretsConstructor"]
+__all__ = ["MetricsConstructor", "Plugins", "ScrubberConstructor", "SecretsConstructor"]
 
 type SecretsConstructor = Callable[[Mapping[str, Any]], SecretProvider]
 """Builds a secrets provider from its config section, its keys in lower case, ``{}`` when it is empty."""
@@ -48,6 +49,32 @@ type MetricsConstructor = Callable[[str, dict[str, Any]], MetricsBackend]
 A :class:`~scalo.metrics.MetricsBackend` subclass that keeps the base ``__init__`` is one.
 """
 
+type ScrubberConstructor = Callable[[Mapping[str, Any]], Scrubber]
+"""Builds a log scrubber from its config section, its keys in lower case, ``{}`` when it is empty."""
+
+# The keys of ``logger.scrub``, named here because loading the scrubber loads grippo.
+_SCRUB_SETTINGS = frozenset(
+    {
+        "allow",
+        "allow_marker",
+        "allow_rules",
+        "enabled",
+        "except_fields",
+        "fields",
+        "hash_redaction",
+        "log_fp",
+        "log_levels",
+        "metrics_enabled",
+        "metrics_type_cardinality_cap",
+        "observe_only",
+        "observe_rules",
+        "pii",
+        "secrets",
+        "settings",
+        "skip_log_fp",
+        "type",
+    }
+)
 # Keys of the ``metrics`` section that are no backend's settings.
 _METRICS_SETTINGS = frozenset({"address", "backend", "namespace", "otel"})
 _METRICS_BACKENDS = frozenset({"opentelemetry", "prometheus"})
@@ -98,6 +125,20 @@ def _build_metrics(
     return backend
 
 
+def _build_scrubber(name: str, constructor: ScrubberConstructor, section: Mapping[str, Any]) -> Scrubber:
+    """Build a scrubber from its section.
+
+    Raises:
+        TypeError: The constructor returned something with no ``scrub``.
+    """
+    from scalo.logger.scrub import Scrubber
+
+    scrubber = constructor(section)
+    if not isinstance(scrubber, Scrubber):
+        raise TypeError(f"the constructor of scrubber plug-in {name!r} returned a {type(scrubber).__name__}")
+    return scrubber
+
+
 class _Part[T]:
     """One part of scalo that takes plug-ins, and those registered, by the name config picks them by."""
 
@@ -139,6 +180,7 @@ class Plugins:
         )
         self._kafka: _Part[KafkaProvider] = _Part("kafka", _KAFKA_PROVIDERS)
         self._metrics = _Part[MetricsConstructor]("metrics", _METRICS_BACKENDS, settings=_METRICS_SETTINGS)
+        self._scrubber: _Part[ScrubberConstructor] = _Part("logger.scrub", (), settings=_SCRUB_SETTINGS)
 
     @property
     def secrets(self) -> Mapping[str, SecretsConstructor]:
@@ -154,6 +196,11 @@ class Plugins:
     def kafka(self) -> Mapping[str, KafkaProvider]:
         """The registered Kafka providers by name, read-only."""
         return MappingProxyType(self._kafka.held)
+
+    @property
+    def scrubber(self) -> Mapping[str, ScrubberConstructor]:
+        """The registered scrubber constructors by name, read-only."""
+        return MappingProxyType(self._scrubber.held)
 
     def register_kafka(self, name: str, provider: KafkaProvider) -> None:
         """Add a Kafka provider, which ``provider_config`` and the tool configs find by name.
@@ -227,3 +274,17 @@ class Plugins:
             ValueError: No built-in has the name, or it is replaced already.
         """
         self._metrics.swap(name, functools.partial(_build_metrics, name, constructor))
+
+    def register_scrubber(self, name: str, constructor: ScrubberConstructor) -> None:
+        """Add a log scrubber, which config picks as ``logger.scrub.type: <name>``.
+
+        It runs on the text scalo's own scrubber leaves, so it can't unmask anything.
+
+        Args:
+            name: Lowercase letters and digits with single ``_`` between them, so an env var can set its section.
+            constructor: Called with the ``logger.scrub.<name>`` section, each time the logger is set up.
+
+        Raises:
+            ValueError: The name is malformed, registered already or a setting of the ``logger.scrub`` section.
+        """
+        self._scrubber.add(name, functools.partial(_build_scrubber, name, constructor))

@@ -26,8 +26,9 @@ scrubber that returns input unchanged.
 """
 
 import warnings
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from scalo._env_compat import lower_keys
 from scalo._ignored import number_or_default
 
 from .._bools import read_bool
@@ -42,6 +43,9 @@ from .scrub import (
     build_scrubber,
 )
 
+if TYPE_CHECKING:
+    from scalo.plugins import Plugins
+
 
 def resolve_scrubber(
     *,
@@ -51,6 +55,7 @@ def resolve_scrubber(
     masking_level: str | None = None,
     config_dict: dict[str, Any] | None = None,
     metrics: Any | None = None,
+    plugins: Plugins | None = None,
 ) -> Scrubber:
     """Resolve a :class:`Scrubber` from setup args + config dict.
 
@@ -61,6 +66,12 @@ def resolve_scrubber(
     manifest publishes; omit it and they stay no-op. Without this parameter
     there was no path at all from ``setup()`` to ``ScrubMetrics``, so
     ``scrub.metrics_enabled`` was a knob that could not do anything.
+
+    ``plugins`` holds the app's own scrubbers, one of which the config's
+    ``type`` may name.
+
+    Raises:
+        ValueError: ``type`` names no scrubber in ``plugins``.
     """
     scrub_metrics = _build_scrub_metrics(metrics)
 
@@ -70,7 +81,7 @@ def resolve_scrubber(
 
     # 2. Explicit ScrubConfig
     if scrub_config is not None:
-        return build_scrubber(scrub_config, metrics=scrub_metrics)
+        return build_scrubber(scrub_config, metrics=scrub_metrics, then=_own_scrubber(scrub_config, plugins))
 
     # 3. Explicit legacy kwargs override config_dict
     if mask_sensitive is not None or masking_level is not None:
@@ -83,7 +94,8 @@ def resolve_scrubber(
 
     # 4. New schema in config -- `logger.scrub.*`
     if "scrub" in config:
-        return build_scrubber(parse_scrub_config(config["scrub"]), metrics=scrub_metrics)
+        parsed = parse_scrub_config(config["scrub"])
+        return build_scrubber(parsed, metrics=scrub_metrics, then=_own_scrubber(parsed, plugins))
 
     # 5. Legacy schema in config
     if "mask_sensitive_data" in config or "masking_level" in config:
@@ -104,6 +116,20 @@ def resolve_scrubber(
 
     # 6. Defaults
     return build_scrubber(metrics=scrub_metrics)
+
+
+def _own_scrubber(config: ScrubConfig, plugins: Plugins | None) -> Scrubber | None:
+    """Build the scrubber ``config.type`` names, or return None when it names none."""
+    if config.type is None:
+        return None
+    registered = plugins.scrubber if plugins else {}
+    if config.type not in registered:
+        # Falling back to scalo's rules alone would log what the app's own would have masked.
+        raise ValueError(
+            f"logger.scrub.type is {config.type!r}, and no scrubber is registered under that name: "
+            f"{', '.join(sorted(registered)) or 'there are none'}"
+        )
+    return registered[config.type](config.settings)
 
 
 def _build_scrub_metrics(metrics: Any | None) -> Any | None:
@@ -185,8 +211,9 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
         The scrub configuration those keys describe.
 
     Raises:
-        TypeError: If ``d``, or an entry of ``allow`` or ``allow_rules``, is not
-            a mapping, as when ``logger.scrub`` is set to a bare value.
+        TypeError: If ``d``, the section ``type`` names, or an entry of ``allow``
+            or ``allow_rules``, is not a mapping, as when ``logger.scrub`` is set
+            to a bare value.
         ValueError: A boolean key holds something else, or ``allow_marker`` is
             neither ``ignore`` nor ``honour``.
     """
@@ -275,6 +302,11 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
             return "all"
         return tuple(_list_str(value, []))
 
+    own = str(d.get("type") or "").strip() or None
+    settings = d.get(own) if own else None
+    if not isinstance(settings, dict | None):
+        raise TypeError(f"logger.scrub.{own} must be a mapping of settings, not {type(settings).__name__}")
+
     return ScrubConfig(
         enabled=_bool(d.get("enabled"), "enabled", True),
         observe_only=_bool(d.get("observe_only"), "observe_only", False),
@@ -294,4 +326,6 @@ def parse_scrub_config(d: dict[str, Any]) -> ScrubConfig:
         log_fp=_log_fp("log_fp"),
         skip_log_fp=_log_fp("skip_log_fp"),
         except_fields=tuple(_list_str(d.get("except_fields"), [])),
+        type=own,
+        settings=lower_keys(settings),
     )
