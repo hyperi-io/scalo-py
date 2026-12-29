@@ -13,6 +13,7 @@ import warnings
 from .chain import LayeredScrubber
 from .config import ScrubConfig
 from .metrics import ScrubMetrics
+from .types import Scrubber
 
 __all__ = ["build_scrubber"]
 
@@ -44,6 +45,7 @@ def _warn_unimplemented(config: ScrubConfig) -> None:
 def build_scrubber(
     config: ScrubConfig | None = None,
     metrics: ScrubMetrics | None = None,
+    then: Scrubber | None = None,
 ) -> LayeredScrubber:
     """Build a :class:`LayeredScrubber` from the config.
 
@@ -52,6 +54,7 @@ def build_scrubber(
             :class:`ScrubConfig`'s defaults, every layer on.
         metrics: Where the scrubber counts matches and redactions. ``None``, or
             ``config.metrics_enabled`` false, records nothing.
+        then: A scrubber of your own, run on the text this one leaves.
 
     Returns:
         A scrubber ready to call. ``ScrubConfig(enabled=False)`` gives one
@@ -76,4 +79,4 @@ def build_scrubber(
             metrics._backend,
             type_cardinality_cap=config.metrics_type_cardinality_cap,
         )
-    return LayeredScrubber(config=config, metrics=metrics)
+    return LayeredScrubber(config=config, metrics=metrics, then=then)

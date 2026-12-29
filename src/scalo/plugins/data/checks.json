@@ -17,6 +17,13 @@
     {"id": "cache_identity", "text": "two configs never share a disk cache entry"},
     {"id": "close", "text": "it closes without an error"}
   ],
+  "scrubber": [
+    {"id": "text", "text": "it takes any text and returns text"},
+    {"id": "examples", "text": "each example comes back changed"},
+    {"id": "twice", "text": "text it has scrubbed comes back the same"},
+    {"id": "marks", "text": "scalo's own marks come back the same"},
+    {"id": "concurrent", "text": "20 threads at once each get their own answer"}
+  ],
   "metrics": [
     {"id": "counter", "text": "a counter takes every call, with labels and without"},
     {"id": "gauge", "text": "a gauge takes every call, with labels and without"},

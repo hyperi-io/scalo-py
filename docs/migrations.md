@@ -40,6 +40,12 @@ An `on_change` callback never fired for a table whose file first appeared after 
 
 **Consumer adjustment** -- a callback that relied on the first version of a new file being silent now gets it.
 
+## 2.32.65 -- A log scrubber from your own project (additive)
+
+`Plugins.register_scrubber` adds a scrubber that `logger.scrub.type` picks by name, and `plugins check` tests it. It runs on the text scalo's own scrubber leaves. See [api/plugins.md](api/plugins.md).
+
+A scrubber passed as `setup(scrubber=...)` with no `scrub_value` of its own now gets each number in a record's fields as text too. Two field names it masks alike are numbered, where the second replaced the first.
+
 ## 2.32.65 -- A Kafka provider from your own project (additive)
 
 `Plugins.register_kafka` adds a `KafkaProvider` that `provider_config` and the tool configs find by name, given `plugins=`. `plugins check` tests it. See [api/plugins.md](api/plugins.md).

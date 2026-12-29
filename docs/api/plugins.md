@@ -1,6 +1,6 @@
 # Plug-ins
 
-Add a part to scalo from your own project, under a name your config picks it by. A secrets provider, a metrics backend and a Kafka provider are the parts you can add today.
+Add a part to scalo from your own project, under a name your config picks it by. The parts you can add are a secrets provider, a metrics backend, a Kafka provider and a log scrubber.
 
 ## Write a secrets provider
 
@@ -137,6 +137,33 @@ class AutoMQ(KafkaProvider):
 - `transport_overrides` holds librdkafka settings, each one line of text. Anything about the brokers, the login or TLS is refused.
 - `metadata_mode` is KRaft and `schema_registry` is none unless you say otherwise.
 
+## Write a log scrubber
+
+A scrubber is any object with a `scrub` method that takes text and returns it masked. This one hides the names in a file:
+
+```python
+import re
+from pathlib import Path
+
+
+class StaffNames:
+    def __init__(self, section):
+        names = [name.strip() for name in Path(section["file"]).read_text(encoding="utf-8").splitlines()]
+        found = sorted(filter(None, names), key=len, reverse=True)
+        if not found:
+            raise ValueError("the staff file has no names in it")
+        self._names = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, found))})(?!\w)", re.IGNORECASE)
+
+    def scrub(self, text):
+        return self._names.sub("[STAFF_REDACTED]", text)
+```
+
+- It gets each message, traceback, field name and field value after scalo's own scrubber, so it can hide more and never less. A number arrives as text, and stays a number unless you change it.
+- `logger.scrub.enabled: false`, `observe_only` and a level turned off in `log_levels` turn yours off too.
+- When it raises, the logger writes a placeholder in place of the text.
+- Several threads call it at once, and scrubbing a text twice must give the same text as once.
+- Log nothing from `scrub`, because it runs inside the logger. scalo builds the scrubber each time the logger is set up, so open nothing in it that needs closing.
+
 ## Register it
 
 ```python
@@ -169,7 +196,16 @@ plugins.register_kafka("automq", AutoMQ())
 producer = KafkaProducer(provider_config("automq", brokers, username, password, plugins=plugins))
 ```
 
-Config picks the other two by name, and the constructor gets its section with the keys in lower case:
+A `ServiceApp` gives the logger its scrubber itself. Anywhere else, `setup` takes `plugins=`:
+
+```python
+from scalo.logger import setup
+
+plugins.register_scrubber("staff_names", StaffNames)
+setup(plugins=plugins)
+```
+
+Config picks the other three by name, and the constructor gets its section with the keys in lower case:
 
 ```yaml
 secrets:
@@ -180,11 +216,15 @@ secrets:
 metrics:
   backend: statsd
   statsd: {host: statsd.acme.example}
+logger:
+  scrub:
+    type: staff_names
+    staff_names: {file: /etc/acme/staff.txt}
 ```
 
 A source's `path` (or `secret_id`), `key` and `env_fallback` mean what they do for a built-in. Any other key, such as `region`, goes to `get_sync`, and to a `get_async` of your own, as a keyword argument. One they don't take fails when the config loads.
 
-A name is lowercase letters and digits with single `_` between them, so `ACME_SECRETS__ACME_VAULT__TOKEN` can set the token of an app whose prefix is `ACME`. A name that is taken or built in is an error. To swap a built-in for yours, say so with `plugins.replace_secrets("openbao", ...)`, `plugins.replace_metrics("opentelemetry", ...)` or `plugins.replace_kafka("msk", ...)`. A backend that replaces `opentelemetry` gets the `metrics.otel` section. scalo never searches installed packages for plug-ins, so a dependency can't add one unseen.
+A name is lowercase letters and digits with single `_` between them, so `ACME_SECRETS__ACME_VAULT__TOKEN` can set the token of an app whose prefix is `ACME`. A name that is taken or built in is an error. To swap a built-in for yours, say so with `plugins.replace_secrets("openbao", ...)`, `plugins.replace_metrics("opentelemetry", ...)` or `plugins.replace_kafka("msk", ...)`. A backend that replaces `opentelemetry` gets the `metrics.otel` section. A scrubber name nothing is registered under stops the app from starting. scalo never searches installed packages for plug-ins, so a dependency can't add one unseen.
 
 ## Check it
 
@@ -196,13 +236,14 @@ class MyService(ServiceApp):
         plugins = Plugins()
         plugins.register_secrets("acme_vault", AcmeVault.from_config)
         plugins.register_metrics("statsd", StatsD)
+        plugins.register_scrubber("staff_names", StaffNames)
         return plugins
 
     def run_service(self, config):
         secrets = SecretsManager.from_config(config.get("secrets"), plugins=self.plugins())
 ```
 
-That adds a command, which exits 1 when a plug-in breaks a rule or there is none to check. It checks a secrets provider by reading the entries of `secrets.sources` that name it, and skips one no entry names. It checks a metrics backend that the app would run on, or that config has a section for, and every Kafka provider. A failure gives the error's type and the line that raised it, never its text, which can hold a secret:
+That adds a command, which exits 1 when a plug-in breaks a rule or there is none to check. It checks a secrets provider by reading the entries of `secrets.sources` that name it, and skips one no entry names. It checks a metrics backend or a scrubber that the app would run on, or that config has a section for, and every Kafka provider. A failure gives the error's type and the line that raised it, never its text, which can hold a secret:
 
 ```bash
 my-service plugins check               # each plug-in the config uses
@@ -226,4 +267,6 @@ def test_acme_vault(vault, other_vault):
 
 `check.kafka(AutoMQ())` connects to no broker. It gives your settings to a producer and a consumer on scalo's defaults, which refuse one they don't know.
 
-Each check closes a plug-in that has a way to close. It can't know what your backend holds, so assert the values themselves in your own tests. Each result's `id` stays the same when its text changes.
+`check.scrubber(StaffNames(section), ["order for Jane Citizen"])` takes text your scrubber must change. A failure gives an example's number, never its text.
+
+The secrets and metrics checks close what they check. No check can know what your backend holds, so assert the values themselves in your own tests. Each result's `id` stays the same when its text changes.

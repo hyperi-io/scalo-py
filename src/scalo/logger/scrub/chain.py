@@ -29,6 +29,7 @@ from scalo._env_compat import control_var
 from scalo.logger.filters import SensitiveDataFilter, credential_terms
 from scalo.logger.scrub.config import ScrubConfig
 from scalo.logger.scrub.metrics import ScrubMetrics
+from scalo.logger.scrub.types import Scrubber
 
 # The gitleaks rules `patterns="minimal"` keeps, each a high-signal credential format.
 MINIMAL_RULES: tuple[str, ...] = (
@@ -59,6 +60,32 @@ _MIN_HASH_KEY_BYTES = 16
 
 # The metric label for a scrub's own failures and duration, which cover every layer at once.
 _ALL_LAYERS = "all"
+
+
+def scrub_strings(value: Any, scrub: Callable[[str], str]) -> Any:
+    """Return JSON-native ``value`` with every key, string and number passed through ``scrub``.
+
+    A number ``scrub`` changes becomes the text it returned. Keys it makes alike are numbered, as grippo's are.
+    """
+    if isinstance(value, str):
+        return scrub(value)
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            name = masked = scrub(key)
+            repeat = 1
+            while name in out:
+                repeat += 1
+                name = f"{masked}_{repeat}"
+            out[name] = scrub_strings(item, scrub)
+        return out
+    if isinstance(value, list):
+        return [scrub_strings(item, scrub) for item in value]
+    if isinstance(value, int | float):
+        text = str(value)
+        masked = scrub(text)
+        return value if masked == text else masked
+    return value
 
 
 class NoOpScrubber:
@@ -115,6 +142,8 @@ class LayeredScrubber:
         config: The configuration. Defaults to :class:`ScrubConfig`'s.
         metrics: Where matches, redactions, failures and durations are counted.
             Defaults to a no-op.
+        then: A scrubber run on the text this one leaves. It runs only when the
+            config masks text, so not under ``observe_only``.
 
     Raises:
         ValueError: For a ``secrets.patterns`` selector that was removed, a
@@ -124,8 +153,11 @@ class LayeredScrubber:
         OSError: ``secrets.config_file`` can't be read.
     """
 
-    def __init__(self, config: ScrubConfig | None = None, metrics: ScrubMetrics | None = None) -> None:
+    def __init__(
+        self, config: ScrubConfig | None = None, metrics: ScrubMetrics | None = None, then: Scrubber | None = None
+    ) -> None:
         self._config = config if config is not None else ScrubConfig()
+        self._then = None if self._config.observe_only else then
         self._metrics = metrics if metrics is not None else ScrubMetrics.noop()
         secrets_config = self._config.secrets
         if secrets_config.patterns in _REMOVED_SELECTORS:
@@ -286,20 +318,38 @@ class LayeredScrubber:
         self._metrics.observe_duration(_ALL_LAYERS, time.perf_counter() - start)
         return out
 
+    def _finish(self, text: str) -> str:
+        """Return ``text`` through the scrubber that runs after this one, or as it is when it is blank.
+
+        The logger files a message under a blank key, which that scrubber could change.
+
+        Raises:
+            TypeError: That scrubber returned something other than text.
+        """
+        if self._then is None or not text.strip():
+            return text
+        out = self._then.scrub(text)
+        if not isinstance(out, str):
+            raise TypeError(f"{type(self._then).__name__}.scrub returned a {type(out).__name__}")
+        return out
+
+    def _scrub_text(self, text: str) -> tuple[str, grippo.Report]:
+        out, report = self._scrubbers()[0].scrub_text(text)
+        return self._finish(out), report
+
     def scrub(self, text: str) -> str:
         """Return ``text`` with every finding replaced, or unchanged when the config turns scrubbing off.
 
         ``observe_only`` counts what it finds and leaves the text as it is.
 
         Raises:
-            Exception: Whatever grippo raises. The logger withholds the text then.
+            Exception: Whatever grippo or the scrubber after it raises. The logger withholds the text then.
         """
         if not self._config.enabled or not text:
             return text
         if not self._metrics.enabled:
             return self._scrub_uncounted(text)
-        scrubber = self._scrubbers()[0]
-        out, report = self._timed(lambda: scrubber.scrub_text(text))
+        out, report = self._timed(lambda: self._scrub_text(text))
         self._count(report)
         return out
 
@@ -307,7 +357,7 @@ class LayeredScrubber:
         """Return what :meth:`scrub` returns, counting what it masks and not what it leaves for the next scrub to find."""
         if not self._config.enabled or not text or not self._metrics.enabled:
             return self._scrub_uncounted(text)
-        out, report = self._timed(lambda: self._scrubbers()[0].scrub_text(text))
+        out, report = self._timed(lambda: self._scrub_text(text))
         self._count(report, kinds=("redacted",))
         return out
 
@@ -315,7 +365,7 @@ class LayeredScrubber:
         """Return what :meth:`scrub` returns, adding nothing to the match and redaction counters."""
         if not self._config.enabled or not text:
             return text
-        return self._timed(lambda: self._scrubbers()[0].scrub_text_or_none(text)) or text
+        return self._timed(lambda: self._finish(self._scrubbers()[0].scrub_text_or_none(text) or text))
 
     def scrub_value(self, value: object, *, names_only: bool = False, max_depth: int, max_strings: int) -> Any:
         """Return a copy of ``value`` as JSON-native data, scrubbed as a log record's fields are.
@@ -334,14 +384,17 @@ class LayeredScrubber:
             The scrubbed copy, a value JSON can hold.
 
         Raises:
-            Exception: Whatever grippo raises.
+            Exception: Whatever grippo or the scrubber after it raises.
         """
         full, names = self._scrubbers()
         keys_only = names_only or not self._config.enabled or self._config.observe_only
         scrubber = names if keys_only else full
-        out, report = self._timed(
-            lambda: scrubber.scrub_value(value, default=str, max_depth=max_depth, max_strings=max_strings)
-        )
+
+        def run() -> tuple[Any, grippo.Report]:
+            out, report = scrubber.scrub_value(value, default=str, max_depth=max_depth, max_strings=max_strings)
+            return (out if keys_only or self._then is None else scrub_strings(out, self._finish)), report
+
+        out, report = self._timed(run)
         if self._metrics.enabled:
             self._count(report)
             for kind, count in report.stand_ins():

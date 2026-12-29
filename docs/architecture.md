@@ -39,7 +39,7 @@ Each layer in Figure 1 groups modules by what they import.
 Four layers, top to bottom:
 
 - Clients and top layer: the Kafka producer, consumer (sync and async) and admin (sync) clients, the deployment generators (the `DeploymentContract` Pydantic model and the Dockerfile, container manifest, Compose and ArgoCD AppProject generators), `mcp` and `cli`. The scalo-service chart renders the Kubernetes objects from the serialised contract.
-- Feature modules, which an app wires as it needs them: `api`, `ddl`, `expression`, `health`, `http`, `metrics`, `plugins`, `resilience`, `rules`, `scaling`, `secrets` and `version_check`. Most import only the core. `rules` imports `expression`, `plugins` imports `secrets`, `health` and, once it checks one of theirs, `metrics` and `kafka`, `secrets` imports `health` and `metrics`, and `metrics` imports `runtime`.
+- Feature modules, which an app wires as it needs them: `api`, `ddl`, `expression`, `health`, `http`, `metrics`, `plugins`, `resilience`, `rules`, `scaling`, `secrets` and `version_check`. Most import only the core. `rules` imports `expression`, `plugins` imports `secrets` and, once it checks one of theirs, `metrics`, `kafka` and `logger`, `secrets` imports `health` and `metrics`, and `metrics` imports `runtime`.
 - Runtime: environment detection (K8s / Docker / BareMetal) and container-aware paths. `config` runs its container detection at import, which `runtime` reuses, and `metrics` reads `RuntimeEnvironment` for its container gauges.
 - Core: `config` and `logger`, importing each other, with `concurrency` and `crypto`. Nearly every other module imports `config` or `logger`.
 
@@ -71,7 +71,7 @@ An arrow means some module in the box imports one in the next box, and a module 
 | `cli` | most of the library, see below |
 | `metrics` | `config`, `logger`, `runtime` |
 | `deployment` | `config`, `secrets` |
-| `plugins` | `kafka`, `metrics`, `secrets` |
+| `plugins` | `kafka`, `logger`, `metrics`, `secrets` |
 | `rules` | `expression` |
 | `mcp` | `api`, `logger` |
 | `secrets` | `config`, `concurrency`, `crypto`, `health`, `metrics` |
@@ -113,7 +113,7 @@ Each module under `src/scalo/` and what you import from it.
 - `health` exports `HealthManager`, `create_health_router` and `serve_observability`.
 - `http` exports `HttpClient` and `AsyncHttpClient`.
 - `metrics` exports `create_metrics`, `groups/*` and `CardinalityTracker`.
-- `plugins` exports `Plugins`, which holds an app's own secrets providers, metrics backends and Kafka providers, and `check`, which tests them.
+- `plugins` exports `Plugins`, which holds an app's own secrets providers, metrics backends, Kafka providers and log scrubbers, and `check`, which tests them.
 - `resilience` exports `CircuitBreaker`, `CircuitBreakerConfig` and `ReconnectingResilience`.
 - `scaling` exports `ScalingPressure`, `ScalingPressureConfig` and `PressureSnapshot`.
 - `secrets` exports `SecretsManager` and the providers (file/openbao/aws/gcp/azure/kubernetes).

@@ -40,6 +40,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from scalo._aliases import renamed_section
 from scalo._env_compat import lower_keys
 from scalo.plugins import Plugins
 from scalo.secrets import (
@@ -54,9 +55,10 @@ from scalo.secrets.providers.base import json_key, read_async
 
 if TYPE_CHECKING:
     from scalo.kafka import KafkaProvider
+    from scalo.logger.scrub import Scrubber
     from scalo.metrics import MetricsBackend
 
-__all__ = ["CheckResult", "Outcome", "kafka", "metrics", "run", "secrets"]
+__all__ = ["CheckResult", "Outcome", "kafka", "metrics", "run", "scrubber", "secrets"]
 
 _AT_ONCE = 20
 _START_TIMEOUT_SECONDS = 60
@@ -591,6 +593,73 @@ class _KafkaCheck(_Checks):
             raise _Broken(f"one on scalo's defaults doesn't take {' with '.join(named) or 'them'}")
 
 
+# scalo's own marks, which no scrubber should change.
+_KEPT = (
+    "[EMAIL_REDACTED]",
+    "password=[CREDENTIAL_FIELD_REDACTED]",
+    "[EMAIL_a3f5b2c4d6e8f0019c27e4b1d05a6f38]",
+    "<elided>",
+)
+_ANY_TEXT = (
+    "",
+    " ",
+    "two\nlines\t",
+    "na\u00efve \u5317\u4eac \U0001f389",
+    "\x00\x1b[31m",
+    '{"a": ["b", 1]}',
+    "x" * 65536,
+)
+
+
+class _ScrubberCheck(_Checks):
+    """The checks of a log scrubber."""
+
+    needed = "text"
+    unmet = "it didn't take the text"
+
+    def __init__(self, scrubber: Scrubber, examples: Sequence[str]):
+        self._scrubber = scrubber
+        self._examples = examples
+        self._texts = (*_ANY_TEXT, *_KEPT, *examples)
+
+    def text(self) -> None:
+        for text in self._texts:
+            if not isinstance(out := self._scrubber.scrub(text), str):
+                raise _Broken(f"scrub returned a {type(out).__name__}")
+
+    def examples(self) -> None:
+        if not self._examples:
+            raise _Skipped("give check.scrubber(examples=) text it must change")
+        kept = [str(n) for n, text in enumerate(self._examples, 1) if self._scrubber.scrub(text) == text]
+        if kept:
+            raise _Broken(f"example {', '.join(kept)} came back as it was")
+
+    def twice(self) -> None:
+        for text in self._texts:
+            once = self._scrubber.scrub(text)
+            if self._scrubber.scrub(once) != once:
+                raise _Broken("a second scrub changed it")
+
+    def marks(self) -> None:
+        for text in _KEPT:
+            if self._scrubber.scrub(text) != text:
+                raise _Broken(f"it changed {text!r}")
+
+    def concurrent(self) -> None:
+        expected = [self._scrubber.scrub(text) for text in self._texts]
+        start = threading.Barrier(_AT_ONCE, timeout=_START_TIMEOUT_SECONDS)
+
+        def scrub(index: int) -> bool:
+            chosen = index % len(expected)
+            start.wait()
+            return self._scrubber.scrub(self._texts[chosen]) == expected[chosen]
+
+        with ThreadPoolExecutor(_AT_ONCE, thread_name_prefix="scalo-check") as pool:
+            right = list(pool.map(scrub, range(_AT_ONCE)))
+        if not all(right):
+            raise _Broken(f"{right.count(False)} of {_AT_ONCE} got another answer")
+
+
 def _where(error: Exception) -> str:
     """Name an error, those under it and the line that raised it, but none of its text, which can hold a secret."""
     raised = traceback.extract_tb(error.__traceback__)[-1]
@@ -682,6 +751,51 @@ def kafka(provider: KafkaProvider, *, name: str | None = None) -> list[CheckResu
     return _outcomes("kafka", name or provider.name(), lambda: _KafkaCheck(provider))
 
 
+def scrubber(scrubber: Scrubber, examples: Sequence[str] = (), *, name: str | None = None) -> list[CheckResult]:
+    """Check a log scrubber.
+
+    Args:
+        scrubber: The scrubber, built from a config that works.
+        examples: Text it must change. A result gives an example's number, never its text.
+        name: What to call it in the results. None takes its class's name.
+
+    Returns:
+        One result a check.
+    """
+    return _outcomes("scrubber", name or type(scrubber).__name__, lambda: _ScrubberCheck(scrubber, examples))
+
+
+def _scrubbers_to_check(
+    plugins: Plugins, config: Mapping[str, Any], name: str | None
+) -> dict[str, Callable[[], _Checks]]:
+    """Return how to build each scrubber the logger would run or config has a section for.
+
+    Raises:
+        TypeError: ``logger.scrub``, or the section of the scrubber it picks, isn't a mapping.
+    """
+    if name is not None and name not in plugins.scrubber:
+        return {}
+    from scalo.logger.scrub_resolver import parse_scrub_config
+
+    logger = renamed_section(config.get("logger") or {}, config.get("logging") or {}, "logger", "logging")
+    given = logger.get("scrub")
+    section = lower_keys(given) if isinstance(given, Mapping) else given
+    runs = parse_scrub_config(section).type if section is not None else None
+    section = section or {}
+
+    def build(chosen: str) -> _ScrubberCheck:
+        settings = section.get(chosen)
+        if not isinstance(settings, Mapping | None):
+            raise _Broken(f"logger.scrub.{chosen} must be a mapping of settings")
+        return _ScrubberCheck(plugins.scrubber[chosen](lower_keys(settings)), ())
+
+    return {
+        known: functools.partial(build, known)
+        for known in sorted(plugins.scrubber)
+        if (known == runs or known in section) and name in (None, known)
+    }
+
+
 def _metrics_to_check(
     plugins: Plugins, config: Mapping[str, Any], name: str | None, app_name: str
 ) -> dict[str, Callable[[], _Checks]]:
@@ -750,7 +864,12 @@ def run(
         ValueError: The config is one ``SecretsManager.from_config`` refuses, or there is nothing to check: no
             such plug-in, no section for it, or no source that names one.
     """
-    parts = {"kafka": plugins.kafka, "metrics": plugins.metrics, "secrets": plugins.secrets}
+    parts = {
+        "kafka": plugins.kafka,
+        "logger.scrub": plugins.scrubber,
+        "metrics": plugins.metrics,
+        "secrets": plugins.secrets,
+    }
     known = sorted({registered for part in parts.values() for registered in part})
     if name is not None and name not in known:
         raise ValueError(f"no plug-in is registered as {name!r}: {', '.join(known) or 'there are none'}")
@@ -763,6 +882,8 @@ def run(
     }
     if plugins.metrics:
         found["metrics"] = _metrics_to_check(plugins, config, name, app_name)
+    if plugins.scrubber:
+        found["scrubber"] = _scrubbers_to_check(plugins, config, name)
     if plugins.secrets:
         found["secrets"] = _secrets_to_check(plugins, config, name, alone=not any(found.values()))
     if not any(found.values()):

@@ -14,7 +14,7 @@ Each key resolves into an argument of grippo's ``ScrubRules`` or its
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 # A gitleaks allowlist as grippo takes it: ``regexes``, ``stopwords``, ``regexTarget``, ``condition``.
 type Allowlist = Mapping[str, str | Sequence[str]]
@@ -166,6 +166,9 @@ class ScrubConfig:
         except_fields: record field paths left as written, ``"audit.*"`` for
             everything below ``audit``. An exception wins over a credential
             name, and what it hides is still counted.
+        type: the scrubber of the app's own that runs on what this one leaves,
+            by the name it has in ``scalo.plugins.Plugins``. None runs scalo's alone.
+        settings: that scrubber's ``logger.scrub.<type>`` section.
     """
 
     enabled: bool = True
@@ -184,3 +187,5 @@ class ScrubConfig:
     log_fp: tuple[str, ...] | Literal["all"] = ()
     skip_log_fp: tuple[str, ...] | Literal["all"] = ()
     except_fields: tuple[str, ...] = ()
+    type: str | None = None
+    settings: Mapping[str, Any] = field(default_factory=dict)

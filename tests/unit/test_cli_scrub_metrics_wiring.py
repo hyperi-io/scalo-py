@@ -23,6 +23,8 @@ import pytest
 
 from scalo.cli import ServiceApp, VersionInfo
 
+pytestmark = pytest.mark.usefixtures("own_logger")
+
 SECRET_LINE = "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 for a@b.com"
 
 
@@ -70,11 +72,13 @@ class TestServiceAppEmitsScrubMetrics:
 
 class TestInitLoggerSignature:
     def test_accepts_metrics(self):
+        import annotationlib
         import inspect
 
         from scalo.cli.app import CommonArgs
 
-        assert "metrics" in inspect.signature(CommonArgs.init_logger).parameters
+        signature = inspect.signature(CommonArgs.init_logger, annotation_format=annotationlib.Format.FORWARDREF)
+        assert "metrics" in signature.parameters
 
     def test_default_still_works_without_metrics(self):
         from scalo.cli.app import CommonArgs

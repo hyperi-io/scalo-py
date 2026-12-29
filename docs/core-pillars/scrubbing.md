@@ -33,6 +33,12 @@ scrubber = build_scrubber(ScrubConfig(
 setup(scrubber=scrubber)
 ```
 
+## Your own scrubber
+
+`logger.scrub.type` names a scrubber from your own project, which runs on the text these layers leave. See [api/plugins.md](../api/plugins.md#write-a-log-scrubber). In code, `build_scrubber(config, then=yours)` does the same.
+
+`ServiceApp` prints an error that stops it on stderr, through the default scrubber and then through the one your config describes. An error raised before the logger is set up, such as a config file that can't be read, goes through the default one alone.
+
 ## Excluding one Layer 1 rule
 
 Layer 1 applies gitleaks' entropy thresholds and allowlists, but a broad rule can still match ordinary log prose that clears them. `generic-api-key` is the likeliest. Drop the offending rule by id and keep the rest of the set running:
@@ -68,7 +74,7 @@ Each key and what it does:
 - `allow_marker` -- `honour` lets `gitleaks:allow` on a line keep its secrets. Default `ignore`
 - `observe_rules` -- rule ids counted and left as written, as `observe_only` does for every rule
 - `log_fp`, `skip_log_fp` -- grippo's LogFP members (log values a check would take for PII, such as `epoch_ms`): `log_fp` names those to check like any value, and `skip_log_fp` those to leave alone after it (such as `digit_columns`, checked by default). Either takes `all`
-- `except_fields` -- record field paths left as written (`audit.*` for everything below `audit`). It wins over a credential name. grippo records those skips as `excepted_field`, which scalo's `log_scrub_matches_total` does not count
+- `except_fields` -- record field paths left as written (`audit.*` for everything below `audit`). It wins over a credential name, and [your own scrubber](#your-own-scrubber) still gets them. grippo records those skips as `excepted_field`, which scalo's `log_scrub_matches_total` does not count
 - `pii.regions` -- region codes from `grippo.PII_REGIONS`, each adding that region's national id checks
 - `secrets.config_file` -- a gitleaks TOML whose rules replace grippo's bundled set
 
