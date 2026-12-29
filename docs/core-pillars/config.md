@@ -163,7 +163,7 @@ await reloader.start()
 await reloader.stop()
 ```
 
-Each reload loads the cascade into a copy of the settings, and `validate_fn` checks the copy. Only a copy that loads and validates replaces the live `settings`, so a reload that fails to load, fails validation or raises in `validate_fn` leaves the last good config in place. `on_reload` then receives the live `settings`. The reloader reloads the module-level `settings` only, never an object `get_config()` returned. A `ServiceApp`'s `config` is that `settings`, so a reload reaches it.
+Each reload loads the cascade into a copy of the settings, and `validate_fn` checks the copy. Only a copy that loads and validates replaces the live `settings`, so a reload that fails to load, fails validation or raises in `validate_fn` leaves the last good config in place. `on_reload` then receives the live `settings`. An `on_reload` that raises counts as a failed reload, though the new config is live by then. The reloader reloads the module-level `settings` only, never an object `get_config()` returned. A `ServiceApp`'s `config` is that `settings`, so a reload reaches it.
 
 `reload_count_success` and `reload_count_error` are counters you can feed into [AppMetrics.record_config_reload](metrics.md#built-in-metric-groups). The reloader does not do it for you -- it imports nothing from `metrics` or `health`, so read the properties and record them from your code.
 
