@@ -42,6 +42,7 @@ _REPLIES: dict[str, tuple[int, dict[str, str], bytes]] = {
     "/json": (200, {"Content-Type": "application/json"}, b'{"a": 1}'),
     "/moved": (302, {"Location": "/ten"}, b"moved"),
     "/cut-once": (200, {}, b"0123456789"),
+    "/declares-more": (200, {"Content-Length": "5000000000"}, b"0123456789"),
     "/bomb": (200, _TWICE, _BOMB),
     "/bomb-error": (400, _TWICE, _BOMB),
     "/bomb-retryable": (503, _TWICE, _BOMB),
@@ -79,7 +80,7 @@ def server() -> Generator[tuple[str, list[str], set[int]]]:
             if self.path == "/bomb-after-login" and "Authorization" not in self.headers:
                 status, headers, body = 401, _CHALLENGE, b""
             self.send_response(status)
-            for name, value in {**headers, "Content-Length": str(len(body))}.items():
+            for name, value in {"Content-Length": str(len(body)), **headers}.items():
                 self.send_header(name, value)
             self.end_headers()
             if self.path == "/cut-once" and seen.count(self.path) == 1:
@@ -87,6 +88,13 @@ def server() -> Generator[tuple[str, list[str], set[int]]]:
                 self.close_connection = True
             with suppress(ConnectionError):
                 self.wfile.write(body)
+
+        def do_HEAD(self) -> None:
+            status, headers, _body = _REPLIES[self.path]
+            self.send_response(status)
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
 
         def do_POST(self) -> None:
             self.rfile.read(int(self.headers["Content-Length"]))
@@ -141,6 +149,7 @@ def _reading_hooks(asynchronous: bool, bodies: list[bytes]) -> dict[str, list[An
     ("path", "auth", "asked"),
     [
         ("/bomb", None, ["/bomb"]),
+        ("/declares-more", None, ["/declares-more"]),
         ("/bomb-error", None, ["/bomb-error"]),
         ("/bomb-retryable", None, ["/bomb-retryable"]),
         ("/bomb-redirect", None, ["/bomb-redirect"]),
@@ -148,7 +157,7 @@ def _reading_hooks(asynchronous: bool, bodies: list[bytes]) -> dict[str, list[An
         ("/bomb-after-login", _digest, ["/bomb-after-login"] * 2),
         ("/ten", _TokenFirst, ["/bomb"]),
     ],
-    ids=["final", "error", "retryable", "redirect", "challenge", "after-login", "auth-builds-its-own"],
+    ids=["final", "declared", "error", "retryable", "redirect", "challenge", "after-login", "auth-builds-its-own"],
 )
 async def test_a_reply_over_the_limit_is_refused_once(server, peak_memory, asynchronous, hooked, path, auth, asked):
     base_url, seen, _ = server
@@ -466,3 +475,44 @@ def test_the_openapi_cli_names_the_reason_no_password_and_no_retry(server):
     report = report_for(caught.value)
     assert report is not None
     assert (report.error_type, report.retryable) == ("reply_too_large", False)
+
+
+def test_a_declared_length_with_no_body_is_not_a_body(server):
+    base_url, _seen, _ports = server
+    with HttpClient(base_url, trust_env=False, max_response_bytes=100) as client:
+        response = client.head("/declares-more")
+    assert (response.headers["Content-Length"], response.content) == ("5000000000", b"")
+
+
+class _NeverRead(httpx2.ByteStream):
+    def __iter__(self):
+        raise AssertionError("the body was read")
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "over"),
+    [
+        (200, {"Content-Length": "101"}, True),
+        (200, {"Content-Length": "9" * 5000}, True),
+        (200, {"Content-Length": "100"}, False),
+        (200, {"Content-Length": "-101"}, False),
+        (200, {"Content-Length": "ten"}, False),
+        (200, {"Content-Length": "101", "Content-Encoding": "identity"}, False),
+        (200, {"Content-Length": "101", "Transfer-Encoding": "chunked"}, False),
+        (204, {"Content-Length": "101"}, False),
+        (304, {"Content-Length": "101"}, False),
+    ],
+)
+def test_a_declared_length_over_the_limit_is_refused_unread(status, headers, over):
+    request = httpx2.Request("GET", "http://x")
+    stream = (_NeverRead if over else httpx2.ByteStream)(b"hi")
+    response = httpx2.Response(status, headers=headers, stream=stream, request=request)
+    with pytest.raises(ResponseTooLargeError) if over else nullcontext():
+        read_reply(response, 100)
+
+
+@pytest.mark.parametrize("limit", [9, 10])
+def test_a_body_with_no_declared_length_is_counted(limit):
+    response = httpx2.Response(200, stream=httpx2.ByteStream(b"0123456789"), request=httpx2.Request("GET", "http://x"))
+    with pytest.raises(ResponseTooLargeError) if limit < 10 else nullcontext():
+        read_reply(response, limit)

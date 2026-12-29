@@ -40,6 +40,15 @@ class ResponseTooLargeError(httpx2.RequestError):
         return type(self), (self.limit,)
 
 
+def _declares_over(response: httpx2.Response, limit: int) -> bool:
+    """Whether ``Content-Length`` already puts the decoded body over ``limit``."""
+    length = response.headers.get("content-length", "")
+    if not length.isdecimal() or response.headers.keys() & {"content-encoding", "transfer-encoding"}:
+        return False
+    # The reply to a HEAD, a 204 and a 304 can give a length and send no body.
+    return int(length[:20]) > limit and response.status_code not in (204, 304) and response.request.method != "HEAD"
+
+
 class _Body:
     """The decoded chunks of one response, refused once they pass the limit."""
 
@@ -48,6 +57,8 @@ class _Body:
         self._limit = limit
         # One buffer, because a list of many tiny chunks takes far more memory than their bytes.
         self._data = bytearray()
+        if _declares_over(response, limit):
+            raise ResponseTooLargeError(limit, request=response.request)
 
     def add(self, chunk: bytes) -> None:
         if len(self._data) + len(chunk) > self._limit:

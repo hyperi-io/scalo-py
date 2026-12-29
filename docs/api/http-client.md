@@ -78,7 +78,7 @@ scalo-rs makes the same split with `retry_non_idempotent` in its HTTP client con
 
 ### Response size limit
 
-`max_response_bytes` (100 MiB) is the largest body a client reads, counted once unpacked. A larger one raises `scalo.http.ResponseTooLargeError` and isn't retried. 0 sets no limit. Redirects and an `auth=` login's own requests count too. With a limit set, an `event_hooks` response hook runs once the body is read, so it uses `response.content`.
+`max_response_bytes` (100 MiB) is the largest body a client reads, counted once unpacked. A larger one raises `scalo.http.ResponseTooLargeError` and isn't retried, at once where `Content-Length` already says so. 0 sets no limit. Redirects and an `auth=` login's own requests count too. With a limit set, an `event_hooks` response hook runs once the body is read, so it uses `response.content`.
 
 ## Passing through to httpx2, and closing
 
