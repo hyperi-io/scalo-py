@@ -144,7 +144,7 @@ With `metrics=`, `tls_certificate_expiry_timestamp_seconds{listener, certificate
 tls_certificate_expiry_timestamp_seconds - time() < 14 * 86400
 ```
 
-From 30 days before the expiry a warning names the certificate's subject and the first 8 hex digits of its SHA-256. It is logged as the context is built, then at most once a day as a client connects.
+From 30 days before its expiry each certificate has a warning a day, with its subject and the first 8 hex digits of its SHA-256. It is logged as the context is built, and after that as a client connects. A reload that brings in a certificate near its expiry warns about it at once.
 
 Both need the `cryptography` package, which the `metrics` extra installs. Without it the listener logs that it can't report the expiry, and still takes connections.
 
