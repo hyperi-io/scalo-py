@@ -1452,19 +1452,17 @@ def _private_ca_and_keystore(host: str) -> tuple[bytes, bytes]:
 def tls_broker(pytestconfig, tmp_path_factory):
     """Yield (bootstrap, CA file) of a broker this module holds alone, with an SSL listener on a private CA."""
     import dataclasses
-    import shutil
 
-    from scalo.deployment.test_support import services
+    from scalo.deployment.test_support import docker_unreachable_reason, services
     from scalo.deployment.test_support.pytest_plugin import suite_for, unavailable
     from scalo.deployment.test_support.shared_service import (
         SharedServiceError,
         container_name,
-        docker,
         start_alone,
     )
 
-    if shutil.which("docker") is None or docker("info", "--format", "{{.ServerVersion}}").returncode != 0:
-        unavailable("no Docker daemon answers for the TLS Kafka broker")
+    if reason := docker_unreachable_reason():
+        unavailable(f"no Docker daemon answers for the TLS Kafka broker: {reason}")
     ca_file = tmp_path_factory.mktemp("kafka-tls") / "ca.pem"
 
     def files(host: str) -> list[tuple[str, bytes]]:

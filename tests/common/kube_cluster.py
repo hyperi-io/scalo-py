@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx2
 
+from scalo.deployment.test_support import docker_unreachable_reason
 from scalo.deployment.test_support.shared_service import (
     ExecReady,
     ServiceSpec,
@@ -125,6 +126,8 @@ def shared_k3s(suite: Suite, workdir: Path) -> KubeCluster:
     Raises:
         ClusterUnavailable: The container did not start or the admin account could not be made.
     """
+    if reason := docker_unreachable_reason():
+        raise ClusterUnavailable(f"no Docker daemon answers for the shared k3s: {reason}")
     try:
         container = acquire(suite, k3s_spec())
         ca_file = workdir / "ca.crt"

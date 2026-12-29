@@ -21,6 +21,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -222,6 +223,27 @@ def test_docker_probe_waits_out_a_daemon_that_is_slow_or_starting_in_ci(
     assert (reason is None) is reachable
     assert reason is None or reason.startswith("docker version --format")
     assert _calls(calls) >= min_calls
+
+
+@_POSIX_ONLY
+def test_a_shared_service_asks_docker_again_before_it_fails_a_test(
+    fake_docker: Callable[[list[str]], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scalo.deployment import test_support
+    from scalo.deployment.test_support import pytest_plugin, services
+    from scalo.deployment.test_support.shared_service import SharedServiceError
+
+    def acquire(suite: Any, spec: Any) -> None:
+        raise SharedServiceError("asked for once Docker answers")
+
+    monkeypatch.setattr(test_support, "_DOCKER_WAIT_SECONDS", 60.0)
+    monkeypatch.setattr(test_support, "_DOCKER_ATTEMPT_SECONDS", 10.0)
+    monkeypatch.setattr(pytest_plugin, "acquire", acquire)
+    calls = fake_docker(["refuse", "refuse", "ok"])
+    no_suite: Any = None
+    with pytest.raises(pytest.fail.Exception, match="asked for once Docker answers"):
+        pytest_plugin._acquire_or_unavailable(no_suite, services.kafka_spec())
+    assert _calls(calls) >= 3
 
 
 @_POSIX_ONLY
