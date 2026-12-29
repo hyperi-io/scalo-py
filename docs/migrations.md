@@ -22,6 +22,12 @@ Two subclasses with none shared one disk cache entry, so one could read the othe
 
 A `SecretProvider` subclass needs only `name` and `get_sync`. `ProviderType` is a `StrEnum`, and `SourceConfig.provider` may be a plug-in's name.
 
+## 2.32.65 -- A crash is logged with its traceback (BEHAVIOUR CHANGE)
+
+An uncaught error in `run_service` or `run_service_async` left one plain line on stderr, `fatal: <message>`. A `ServiceApp` now logs it first at CRITICAL with its traceback, scrubbed and in the log's own format. An uncaught error in a thread is logged at ERROR, where Python printed it unscrubbed. A `CliError`, `ServiceError` included, still prints as its message alone.
+
+**Consumer adjustment** -- none. An app that sets `threading.excepthook` before `run` keeps its own.
+
 ## 2.32.64 -- A systemd service's own limits are reported (BEHAVIOUR CHANGE)
 
 `container_memory_limit_bytes`, `container_memory_usage_bytes` and the other `container_*` metrics now read `MemoryMax` and `CPUQuota` on a systemd service or a slice above it, as scalo-rs 2.15.1 does. They were read where a container has them, so a service had none. See [core-pillars/metrics.md](core-pillars/metrics.md).
