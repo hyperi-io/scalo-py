@@ -10,7 +10,8 @@
 
 Mirrors scalo-rs's process and container collectors: the same bare names, each
 read fresh at every collection. Container gauges come from the cgroup (v2, else
-v1) and are left out where there is none, as scalo-rs leaves them out.
+v1) with the lowest limit and are left out where there is none, as scalo-rs
+leaves them out.
 """
 
 import os
@@ -18,10 +19,10 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from scalo.metrics._cgroup import CGROUP_ROOT, Cgroups, cpu_cores
+
 if TYPE_CHECKING:
     from ..manager import MetricsManager
-
-CGROUP_ROOT = Path("/sys/fs/cgroup")
 
 # scalo-rs reports an unlimited cgroup ("max") as u64::MAX.
 UNLIMITED = float(2**64 - 1)
@@ -96,7 +97,7 @@ class ResourceMetrics:
     def __init__(self, *, cgroup_root: Path = CGROUP_ROOT, mgr: MetricsManager, prefix: str = "") -> None:
         mgr = mgr.scoped(prefix)
         self._cgroup_root = cgroup_root
-        self._cgroup_v2 = (cgroup_root / "cgroup.controllers").exists()
+        self._cgroups = Cgroups(cgroup_root) if (cgroup_root / "cgroup.controllers").exists() else None
         self._start_time = time.time()
         self._process = _psutil_process()
 
@@ -153,27 +154,24 @@ class ResourceMetrics:
 
     def container_memory_usage_bytes(self) -> float | None:
         """Memory the cgroup is using, or None outside one."""
-        name = "memory.current" if self._cgroup_v2 else "memory/memory.usage_in_bytes"
-        return _read_number(self._cgroup_root / name)
+        if self._cgroups is not None:
+            return _read_number(self._cgroups.memory() / "memory.current")
+        return _read_number(self._cgroup_root / "memory/memory.usage_in_bytes")
 
     def container_memory_limit_bytes(self) -> float | None:
         """The cgroup's memory limit, UNLIMITED when there is none, or None outside a cgroup."""
-        name = "memory.max" if self._cgroup_v2 else "memory/memory.limit_in_bytes"
-        limit = _read_number(self._cgroup_root / name)
+        if self._cgroups is not None:
+            limit = _read_number(self._cgroups.memory() / "memory.max")
+        else:
+            limit = _read_number(self._cgroup_root / "memory/memory.limit_in_bytes")
         if limit is not None and limit >= _V1_UNLIMITED_FLOOR:
             return UNLIMITED
         return limit
 
     def container_cpu_limit_cores(self) -> float | None:
         """The cgroup's CPU quota in cores, or None when unlimited or outside a cgroup."""
-        if self._cgroup_v2:
-            try:
-                quota, period = (self._cgroup_root / "cpu.max").read_text(encoding="utf-8").split()
-            except OSError, ValueError:
-                return None
-            if quota == "max":
-                return None
-            return float(quota) / float(period)
+        if self._cgroups is not None:
+            return cpu_cores(self._cgroups.cpu())
         quota_us = _read_number(self._cgroup_root / "cpu/cpu.cfs_quota_us")
         period_us = _read_number(self._cgroup_root / "cpu/cpu.cfs_period_us")
         if (quota_us is None) or (period_us is None) or (quota_us <= 0) or (period_us <= 0):

@@ -1,7 +1,8 @@
 """Unit tests for scalo.prometheus module."""
 
+import threading
 import time
-from unittest import mock
+from pathlib import Path
 
 import psutil
 import pytest
@@ -13,6 +14,19 @@ try:
     PROMETHEUS_AVAILABLE = True
 except ImportError:
     PROMETHEUS_AVAILABLE = False
+
+SERVICE = "app.slice/my.service"
+
+
+def _mount(root: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str], *, in_container: bool = False) -> None:
+    """Lay out a cgroup v2 mount under ``root`` with this process in ``SERVICE``."""
+    (root / "own").write_text(f"0::/{SERVICE}\n", encoding="utf-8")
+    (root / SERVICE).mkdir(parents=True)
+    for name, text in files.items():
+        (root / name).write_text(f"{text}\n", encoding="utf-8")
+    monkeypatch.setattr("scalo.metrics._cgroup.CGROUP_ROOT", root)
+    monkeypatch.setattr("scalo.metrics._cgroup.OWN_CGROUP", root / "own")
+    monkeypatch.setattr("scalo.runtime.RuntimeEnvironment._is_container", lambda _self: (in_container, "test"))
 
 
 @pytest.mark.skipif(not PROMETHEUS_AVAILABLE, reason="prometheus_client not installed")
@@ -68,96 +82,151 @@ class TestProcessMetrics:
 class TestContainerMetrics:
     """Test ContainerMetrics class."""
 
-    def test_init_not_container(self):
-        """Test ContainerMetrics initialization outside container."""
-        from scalo.metrics.prometheus import ContainerMetrics
-
-        with mock.patch("scalo.metrics.prometheus.RuntimeEnvironment") as mock_runtime:
-            # Mock non-container environment
-            mock_instance = mock_runtime.return_value
-            mock_instance._is_container.return_value = (False, "none")
-
-            metrics = ContainerMetrics(app_name="test-app")
-
-            # Should be disabled outside containers
-            assert metrics.enabled is False
-
-    def test_init_in_container(self):
-        """Test ContainerMetrics initialization in container."""
-        from scalo.metrics.prometheus import ContainerMetrics
-
-        with mock.patch("scalo.metrics.prometheus.RuntimeEnvironment") as mock_runtime:
-            # Mock container environment
-            mock_instance = mock_runtime.return_value
-            mock_instance._is_container.return_value = (True, "kubernetes")
-
-            with mock.patch.object(ContainerMetrics, "_read_container_limits"):
-                metrics = ContainerMetrics(app_name="test-app")
-
-                assert metrics.enabled is True
-                assert metrics.is_container is True
-                assert metrics.detection_method == "kubernetes"
-
-    def test_read_cgroup_memory_limit(self):
-        """Test reading memory limit from cgroups."""
-        from scalo.metrics.prometheus import ContainerMetrics
-
-        with mock.patch("scalo.runtime.RuntimeEnvironment") as mock_runtime:
-            mock_instance = mock_runtime.return_value
-            mock_instance._is_container.return_value = (True, "docker")
-
-            metrics = ContainerMetrics(app_name="test-app")
-
-            # Mock cgroup file reading
-            mock_open = mock.mock_open(read_data="1073741824")  # 1GB
-            with mock.patch("builtins.open", mock_open):
-                limit = metrics._read_cgroup_memory_limit()
-
-                assert limit == 1073741824
-
-    def test_read_cgroup_memory_unlimited(self):
-        """Test reading unlimited memory from cgroups."""
-        from scalo.metrics.prometheus import ContainerMetrics
-
-        with mock.patch("scalo.runtime.RuntimeEnvironment") as mock_runtime:
-            mock_instance = mock_runtime.return_value
-            mock_instance._is_container.return_value = (True, "docker")
-
-            metrics = ContainerMetrics(app_name="test-app")
-
-            # Mock "max" (unlimited) and psutil to avoid /proc/meminfo issues
-            mock_open = mock.mock_open(read_data="max")
-            with (
-                mock.patch("builtins.open", mock_open),
-                mock.patch("psutil.virtual_memory") as mock_vm,
-            ):
-                mock_vm.return_value.total = 16 * 1024 * 1024 * 1024  # 16GB
-                limit = metrics._read_cgroup_memory_limit()
-
-                # Should return system memory
-                assert limit == 16 * 1024 * 1024 * 1024
-
     @pytest.mark.parametrize(
-        ("content", "cores"),
-        [("200000 100000", 2.0), ("max 100000", None), ("max", None)],
-        ids=["quota", "unlimited-v2", "unlimited-bare"],
+        ("in_container", "files", "want"),
+        [
+            pytest.param(
+                True,
+                {"memory.max": "1024", "memory.current": "256", "cpu.max": "200000 100000"},
+                (1024, 256, 2),
+                id="container",
+            ),
+            pytest.param(
+                True,
+                {"memory.max": "max", "memory.current": "256", "cpu.max": "max 100000"},
+                ("host", 256, "host"),
+                id="container-without-limits",
+            ),
+            pytest.param(
+                True,
+                {"memory.max": "bad", "memory.current": "256", "cpu.max": "bad"},
+                (0, 256, 0),
+                id="container-with-limits-it-cannot-read",
+            ),
+            pytest.param(
+                True,
+                {"memory.max": str(1 << 63), "memory.current": "256"},
+                ("host", 256, 0),
+                id="container-with-a-limit-past-any-host",
+            ),
+            pytest.param(False, {}, (None, None, None), id="host"),
+            pytest.param(
+                False,
+                {f"{SERVICE}/memory.max": "max", f"{SERVICE}/cpu.max": "max 100000"},
+                (None, None, None),
+                id="service-without-limits",
+            ),
+            pytest.param(
+                False,
+                {f"{SERVICE}/memory.max": "2048", f"{SERVICE}/memory.current": "512", "app.slice/memory.max": "max"},
+                (2048, 512, None),
+                id="service-memory-limit",
+            ),
+            pytest.param(
+                False,
+                {f"{SERVICE}/cpu.max": "150000 100000", f"{SERVICE}/memory.current": "512"},
+                (None, None, 1.5),
+                id="service-cpu-quota",
+            ),
+            pytest.param(
+                False,
+                {
+                    f"{SERVICE}/memory.max": "2048",
+                    f"{SERVICE}/memory.current": "512",
+                    "app.slice/memory.max": "1024",
+                    "app.slice/memory.current": "768",
+                    f"{SERVICE}/cpu.max": "300000 100000",
+                    "app.slice/cpu.max": "50000 100000",
+                },
+                (1024, 768, 0.5),
+                id="lowest-of-service-and-slice",
+            ),
+        ],
     )
-    def test_read_cgroup_cpu_quota(self, content, cores):
-        """Test reading CPU quota from cgroups."""
+    def test_reports_the_limits_that_hold_the_process(self, tmp_path, monkeypatch, in_container, files, want):
+        """A resource with no limit outside a container has no series, where an unset gauge would export 0."""
         from scalo.metrics.prometheus import ContainerMetrics
 
-        with mock.patch("scalo.runtime.RuntimeEnvironment") as mock_runtime:
-            mock_instance = mock_runtime.return_value
-            mock_instance._is_container.return_value = (True, "docker")
+        _mount(tmp_path, monkeypatch, files, in_container=in_container)
+        registry = CollectorRegistry()
+        metrics = ContainerMetrics(registry=registry, app_name="test-app")
+        metrics.update()
+        assert metrics.enabled is (want != (None, None, None))
+        limit, usage, cores = want
+        limit = psutil.virtual_memory().total if limit == "host" else limit
+        assert registry.get_sample_value("container_memory_limit_bytes") == limit
+        assert registry.get_sample_value("container_memory_usage_bytes") == usage
+        available, pressure = (limit - usage, usage / limit * 100) if limit else (limit, limit)
+        assert registry.get_sample_value("container_memory_available_bytes") == available
+        assert registry.get_sample_value("container_memory_pressure_percent") == pressure
+        assert registry.get_sample_value("container_cpu_quota") == (psutil.cpu_count() if cores == "host" else cores)
+        assert (registry.get_sample_value("container_oom_kills_total") is None) == (limit is None)
+        assert (registry.get_sample_value("container_cpu_throttled_seconds_total") is None) == (cores is None)
 
-            metrics = ContainerMetrics(app_name="test-app")
+    def test_a_limit_changed_on_a_running_service_is_followed(self, tmp_path, monkeypatch):
+        """Kills and throttling come from the cgroup with the limit, and one taken up later adds only what is new."""
+        from scalo.metrics.prometheus import ContainerMetrics
 
-            mock_open = mock.mock_open(read_data=content)
-            with mock.patch("builtins.open", mock_open):
-                quota = metrics._read_cgroup_cpu_quota()
+        def write(files: dict[str, str]) -> None:
+            for name, text in files.items():
+                (tmp_path / name).write_text(f"{text}\n", encoding="utf-8")
 
-                # No limit reads as every core the host has.
-                assert quota == (cores if cores is not None else float(psutil.cpu_count()))
+        def read() -> tuple[float | None, ...]:
+            metrics.update()
+            names = (
+                "memory_limit_bytes",
+                "memory_usage_bytes",
+                "oom_kills_total",
+                "cpu_quota",
+                "cpu_throttled_seconds_total",
+            )
+            return tuple(registry.get_sample_value(f"container_{name}") for name in names)
+
+        _mount(tmp_path, monkeypatch, {})
+        write(
+            {
+                f"{SERVICE}/memory.max": "2048",
+                f"{SERVICE}/memory.current": "512",
+                f"{SERVICE}/memory.events": "oom 9\noom_kill 1",
+                f"{SERVICE}/cpu.max": "50000 100000",
+                f"{SERVICE}/cpu.stat": "usage_usec 5\nthrottled_usec 2000000",
+                "app.slice/memory.current": "768",
+                "app.slice/memory.events": "oom 9\noom_kill 3",
+                "app.slice/cpu.stat": "usage_usec 5\nthrottled_usec 7000000",
+            }
+        )
+        registry = CollectorRegistry()
+        metrics = ContainerMetrics(registry=registry, app_name="test-app")
+        assert read() == (2048, 512, 1, 0.5, 2)
+        write({f"{SERVICE}/memory.max": "4096"})
+        assert read() == (4096, 512, 1, 0.5, 2)
+        assert registry.get_sample_value("container_memory_available_bytes") == 4096 - 512
+        write({"app.slice/memory.max": "1024"})
+        assert read() == (1024, 768, 1, 0.5, 2)
+        write({"app.slice/cpu.max": "25000 100000"})
+        assert read() == (1024, 768, 1, 0.25, 2)
+        write({"app.slice/memory.events": "oom_kill 4", "app.slice/cpu.stat": "throttled_usec 8000000"})
+        assert read() == (1024, 768, 2, 0.25, 3)
+
+    def test_two_updates_at_once_count_a_kill_once(self, tmp_path, monkeypatch):
+        from scalo.metrics.prometheus import ContainerMetrics
+
+        _mount(tmp_path, monkeypatch, {"memory.max": "2048", "memory.events": "oom_kill 1"}, in_container=True)
+        registry = CollectorRegistry()
+        metrics = ContainerMetrics(registry=registry, app_name="test-app")
+        count = metrics.oom_kills_total.inc
+
+        def slow(kills: float) -> None:
+            time.sleep(0.1)
+            count(kills)
+
+        monkeypatch.setattr(metrics.oom_kills_total, "inc", slow)
+        updates = [threading.Thread(target=metrics.update) for _ in range(2)]
+        for update in updates:
+            update.start()
+        for update in updates:
+            update.join(30)
+        assert registry.get_sample_value("container_oom_kills_total") == 1
 
 
 @pytest.mark.skipif(not PROMETHEUS_AVAILABLE, reason="prometheus_client not installed")
@@ -286,12 +355,10 @@ class TestPrometheusMetrics:
         )
 
         try:
-            # Wait for at least one update
-            time.sleep(0.2)
-
-            # Metrics should have been updated
-            uptime = metrics.process.uptime_seconds._value.get()
-            assert uptime > 0
+            deadline = time.monotonic() + 30
+            while not metrics.process.uptime_seconds._value.get():
+                assert time.monotonic() < deadline, "no update in 30 s"
+                time.sleep(0.01)
 
         finally:
             metrics.stop_auto_update()
