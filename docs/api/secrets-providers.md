@@ -32,6 +32,8 @@ sm = SecretsManager.from_config({
 })
 ```
 
+A section that is neither a provider's name nor `cache`, `sources`, `env_prefix` or `batch_concurrency` raises `ValueError`, unless it names a registered [plug-in](plugins.md).
+
 A configured provider falls back to the usual env vars for a key the dict leaves out: the `VAULT_*` names in [OpenBao connection](#openbao-connection), `AWS_REGION`, `AWS_DEFAULT_REGION`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_VAULT_URL`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_SECRET`. The cache and fallback settings read `SECRETS_CACHE_DIR`, `SECRETS_CACHE_TTL`, `SECRETS_CACHE_KEY` and `SECRETS_ENV_PREFIX`, as `<PREFIX>_SECRETS_CACHE_DIR` and so on under an env prefix.
 
 A token, role id, secret id, AWS key or Azure client secret is used without the white space around it. One that still holds a control character raises `ValueError`, which names the field and never the value. A secret a provider returns is not touched.

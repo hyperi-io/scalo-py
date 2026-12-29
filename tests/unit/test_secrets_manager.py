@@ -767,7 +767,7 @@ class TestOldOpenBaoSpellings:
             manager._get_provider("vault")
             manager._get_provider("openbao")
         assert manager._providers["openbao"] is manager._providers["vault"]
-        assert {source.provider.value for source in manager._sources.values()} == {"openbao"}
+        assert {source.provider for source in manager._sources.values()} == {"openbao"}
         warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
         assert warnings == [
             "secrets.vault is deprecated and goes in the next release: use secrets.openbao",

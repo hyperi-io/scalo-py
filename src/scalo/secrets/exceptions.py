@@ -113,6 +113,14 @@ class VersioningNotSupportedError(ProviderError):
         super().__init__(provider, "versioned access is not supported by this provider")
 
 
+class OperationNotSupportedError(ProviderError):
+    """Provider does not implement the operation."""
+
+    def __init__(self, provider: str, operation: str) -> None:
+        self.operation = operation
+        super().__init__(provider, f"this provider can't {operation}")
+
+
 class CredentialError(SecretsError):
     """A credential spec could not be resolved. Each subclass is one of scalo-rs's ``CredentialError`` variants."""
 
@@ -181,6 +189,7 @@ __all__ = [
     "CredentialError",
     "FileCredentialError",
     "MissingEnvVarError",
+    "OperationNotSupportedError",
     "ProviderError",
     "ProviderNotAvailableError",
     "ProviderNotConfiguredError",

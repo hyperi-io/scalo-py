@@ -1,25 +1,29 @@
 """SecretsManager - main orchestrator for secrets management."""
 
+import annotationlib
 import asyncio
 import builtins
+import hashlib
+import inspect
 import json
 import logging
 import os
 import random
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from scalo._ignored import warn_ignored
 
 from .._bools import read_bool
-from .._env_compat import control_var
+from .._env_compat import control_var, lower_keys
 from ..crypto import TlsException, exception_from_config
 from .cache import DiskCache
 from .exceptions import (
+    OperationNotSupportedError,
     ProviderError,
     ProviderNotAvailableError,
     ProviderNotConfiguredError,
@@ -29,9 +33,17 @@ from .exceptions import (
     SecretsError,
     VersioningNotSupportedError,
 )
-from .providers.base import NoAnswerError, SecretProvider, VersionedProvider, mask_fault, mask_fault_off_loop
+from .providers.base import (
+    NoAnswerError,
+    SecretProvider,
+    VersionedProvider,
+    mask_fault,
+    mask_fault_off_loop,
+    read_async,
+)
 from .providers.file import FileProvider
 from .types import (
+    SECRETS_SETTINGS,
     AWSConfig,
     AzureConfig,
     CacheConfig,
@@ -46,6 +58,9 @@ from .types import (
     SecretValue,
     SourceConfig,
 )
+
+if TYPE_CHECKING:
+    from scalo.plugins import Plugins
 
 logger = logging.getLogger(__name__)
 
@@ -183,15 +198,169 @@ def _openbao_config_from_env() -> OpenBaoConfig | None:
 
 
 class _CacheKey(NamedTuple):
-    """Memory-cache key: the provider name, the path and the sub-key, "" when there is none."""
+    """Memory-cache key: the provider name, the path, the sub-key and a source's other keys as JSON, "" for none."""
 
     provider: str
     path: str
     key: str
+    options: str = ""
 
     def label(self) -> str:
         """Name the entry in logs and rotation events, never as a cache key: colons make it ambiguous."""
         return f"{self.provider}:{self.path}:{self.key}"
+
+
+def _file_provider(section: Mapping[str, Any]) -> SecretProvider:
+    return FileProvider(root=section.get("root"))
+
+
+def _openbao_provider(section: Mapping[str, Any]) -> SecretProvider:
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+
+    return OpenBaoProvider(_openbao_config(section))
+
+
+def _aws_provider(section: Mapping[str, Any]) -> SecretProvider:
+    from scalo.secrets.providers.aws import AWSProvider
+
+    return AWSProvider(SecretsManager._parse_aws_config(section))
+
+
+def _gcp_provider(section: Mapping[str, Any]) -> SecretProvider:
+    from scalo.secrets.providers.gcp import GCPProvider
+
+    return GCPProvider(SecretsManager._parse_gcp_config(section))
+
+
+def _azure_provider(section: Mapping[str, Any]) -> SecretProvider:
+    from scalo.secrets.providers.azure import AzureProvider
+
+    return AzureProvider(SecretsManager._parse_azure_config(section))
+
+
+def _kubernetes_provider(section: Mapping[str, Any]) -> SecretProvider:
+    from scalo.secrets.providers.kubernetes import KubernetesProvider
+
+    return KubernetesProvider(SecretsManager._parse_kubernetes_config(section))
+
+
+# Config section -> how its provider is built. A plug-in's constructor joins it under the plug-in's name.
+_BUILT_IN: dict[str, Callable[[Mapping[str, Any]], SecretProvider]] = {
+    "file": _file_provider,
+    "openbao": _openbao_provider,
+    "aws": _aws_provider,
+    "gcp": _gcp_provider,
+    "azure": _azure_provider,
+    "kubernetes": _kubernetes_provider,
+}
+
+
+def _known_providers(registered: Mapping[str, Any]) -> str:
+    """Say which providers config may name, for an error about one it may not."""
+    added = ", ".join(sorted(registered.keys() - _BUILT_IN.keys()))
+    return f"the built-in providers are {', '.join(_BUILT_IN)}, and this app registered {added or 'none'}"
+
+
+def read_sections(config: Mapping[str, Any] | None, registered: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the ``secrets`` section with its keys in lower case, a provider to build for each provider's name in it.
+
+    ``vault`` is read as ``openbao``, because OpenBao and HashiCorp Vault speak the same KV API. ``file``
+    is always there. An empty ``openbao`` section names no server, so it counts only for a plug-in.
+
+    Raises:
+        ValueError: A section belongs to no provider and is no setting.
+    """
+    sections = lower_keys(config)
+    if "vault" in sections:
+        vault = sections.pop("vault")
+        if not sections.get("openbao"):
+            _deprecated("secrets.vault", "secrets.openbao")
+            sections["openbao"] = vault
+    if not sections.get("openbao") and "openbao" not in registered:
+        sections.pop("openbao", None)
+    sections.setdefault("file", None)
+    if unknown := sorted(sections.keys() - _BUILT_IN.keys() - registered.keys() - SECRETS_SETTINGS):
+        named = ", ".join(f"secrets.{name}" for name in unknown)
+        raise ValueError(f"no secrets provider reads {named}: {_known_providers(registered)}")
+    return sections
+
+
+def read_source(name: str, section: Mapping[str, Any] | None, plugins: Plugins | None = None) -> SourceConfig:
+    """Read one entry of ``secrets.sources``.
+
+    Args:
+        name: The source's name, for an error.
+        section: Its keys.
+        plugins: The app's plug-ins, whose sources may have keys of their own.
+
+    Returns:
+        The source.
+
+    Raises:
+        ValueError: Its provider is neither built in nor registered.
+    """
+    registered = plugins.secrets if plugins is not None else {}
+    given = lower_keys(section)
+    provider = str(given.pop("provider", "file"))
+    if provider == ProviderType.VAULT:
+        _deprecated("secrets source provider vault", "provider openbao")
+        provider = "openbao"
+    if provider not in _BUILT_IN and provider not in registered:
+        raise ValueError(f"secrets.sources.{name}.provider is {provider!r}: {_known_providers(registered)}")
+    own = {field: given.pop(field, None) for field in ("path", "secret_id", "key", "env_fallback")}
+    return SourceConfig(
+        provider=ProviderType(provider) if provider in _BUILT_IN else provider,
+        options=given if provider in registered else {},
+        **own,
+    )
+
+
+def options_key(named: str, source: SourceConfig) -> str:
+    """Return a source's other keys as JSON, which the caches key its value by, "" for none.
+
+    Args:
+        named: What an error calls the source.
+        source: The source.
+
+    Raises:
+        ValueError: A value has no JSON form, a YAML date for example.
+    """
+    if not source.options:
+        return ""
+    try:
+        text = json.dumps(source.options, sort_keys=True)
+    except TypeError as e:
+        raise ValueError(f"{named} has a value that JSON can't hold: {e}") from e
+    if json.loads(text) != source.options:
+        raise ValueError(f"{named} has a value that JSON can't hold: a key inside it isn't text")
+    return text
+
+
+def _options(cache_key: _CacheKey) -> dict[str, Any]:
+    return json.loads(cache_key.options) if cache_key.options else {}
+
+
+def check_options(named: str, source: SourceConfig, provider: SecretProvider) -> None:
+    """Refuse a source whose keys its provider's reads don't take, so a misspelt one fails at load.
+
+    Args:
+        named: What an error calls the source.
+        source: The source.
+        provider: The one that reads it.
+
+    Raises:
+        ValueError: They don't fit.
+    """
+    reads = [provider.get_sync]
+    if type(provider).get_async is not SecretProvider.get_async:
+        reads.append(provider.get_async)
+    for read in reads:
+        try:
+            # FORWARDREF, because an annotation may name something imported for type checking alone.
+            signature = inspect.signature(read, annotation_format=annotationlib.Format.FORWARDREF)
+            signature.bind(source.path, source.key, **source.options)
+        except TypeError as e:
+            raise ValueError(f"{named}: {source.provider}'s {read.__name__} {e}") from None
 
 
 def _secrets_metrics(metrics: Any | None) -> Any | None:
@@ -207,7 +376,7 @@ class SecretsManager:
     """Main secrets manager orchestrating providers, caching, and refresh.
 
     Features:
-    - Providers: file, OpenBao/Vault, AWS, GCP, Azure and Kubernetes
+    - Providers: file, OpenBao/Vault, AWS, GCP, Azure, Kubernetes, and an app's own (``scalo.plugins``)
     - Two-tier caching (memory + disk), which ``CacheConfig(enabled=False)`` turns off
     - Stale cache fallback when providers unavailable
     - Background refresh with jitter
@@ -268,6 +437,9 @@ class SecretsManager:
             self._providers["file"] = FileProvider()
 
         self._sources = sources or {}
+        self._source_options = {
+            name: options_key(f"secrets.sources.{name}", source) for name, source in self._sources.items()
+        }
         self._metrics = _secrets_metrics(metrics)
         self._cache = DiskCache(cache or cache_config or CacheConfig())
         self._env_prefix = env_prefix.rstrip("_") if env_prefix else None
@@ -291,7 +463,7 @@ class SecretsManager:
         self._health_faults: dict[str, str] = {}
 
     @classmethod
-    def from_config(cls, config: Mapping[str, Any] | None) -> SecretsManager:
+    def from_config(cls, config: Mapping[str, Any] | None, plugins: Plugins | None = None) -> SecretsManager:
         """Create manager from configuration dictionary.
 
         The config classes in ``scalo.secrets.types`` have the keys of each provider.
@@ -313,88 +485,41 @@ class SecretsManager:
                 - sources: Named secret sources
                 - env_prefix: Prefix of the ENV fallback for a named source
                 - batch_concurrency: Secrets ``batch_get`` reads at once (default 20)
+                - A registered plug-in's name: that plug-in's config
+            plugins: The app's plug-ins, whose secrets providers config may name.
 
         Returns:
             Configured SecretsManager instance.
+
+        Raises:
+            ValueError: A section or a source's provider is neither built in nor registered, a source has a key
+                its plug-in doesn't take, or a provider refuses its config.
+            TypeError: A plug-in's constructor returned something other than a ``SecretProvider``.
         """
-        config = config or {}
-        file_config = config.get("file") or {}
-        providers: dict[str, SecretProvider] = {"file": FileProvider(root=file_config.get("root"))}
+        registered = plugins.secrets if plugins is not None else {}
+        config = read_sections(config, registered)
 
-        # OpenBao and HashiCorp Vault speak the same KV API, so one provider serves both.
-        ob_config_dict = config.get("openbao") or None
-        if ob_config_dict is None and config.get("vault"):
-            _deprecated("secrets.vault", "secrets.openbao")
-            ob_config_dict = config["vault"]
-        if ob_config_dict is not None:
+        providers: dict[str, SecretProvider] = {}
+        for name, build in {**_BUILT_IN, **registered}.items():
+            if name not in config:
+                continue
             try:
-                from .providers.openbao import OpenBaoProvider
-
-                ob_config = cls._parse_openbao_config(ob_config_dict)
-                ob_provider = OpenBaoProvider(ob_config)
-                providers["openbao"] = ob_provider
-                providers["vault"] = ob_provider  # Same provider under both keys
+                providers[name] = build(lower_keys(config[name]))
             except ProviderNotAvailableError as exc:
+                # Left out, the built-in file provider would stand in for the one that replaced it.
+                if name == "file":
+                    raise
                 logger.warning("Provider left out, SDK not installed: %s", exc)
+        if "openbao" in providers:
+            providers["vault"] = providers["openbao"]  # Same provider under both keys
 
-        # AWS provider
-        if "aws" in config:
-            try:
-                from .providers.aws import AWSProvider
-
-                aws_config = cls._parse_aws_config(config["aws"] or {})
-                providers["aws"] = AWSProvider(aws_config)
-            except ProviderNotAvailableError as exc:
-                logger.warning("Provider left out, SDK not installed: %s", exc)
-
-        # GCP provider
-        if "gcp" in config:
-            try:
-                from .providers.gcp import GCPProvider
-
-                gcp_config = cls._parse_gcp_config(config["gcp"] or {})
-                providers["gcp"] = GCPProvider(gcp_config)
-            except ProviderNotAvailableError as exc:
-                logger.warning("Provider left out, SDK not installed: %s", exc)
-
-        # Azure provider
-        if "azure" in config:
-            try:
-                from .providers.azure import AzureProvider
-
-                azure_config = cls._parse_azure_config(config["azure"] or {})
-                providers["azure"] = AzureProvider(azure_config)
-            except ProviderNotAvailableError as exc:
-                logger.warning("Provider left out, SDK not installed: %s", exc)
-
-        # Kubernetes provider: the keys of one named Secret
-        if "kubernetes" in config:
-            try:
-                from .providers.kubernetes import KubernetesProvider
-
-                k8s_config = cls._parse_kubernetes_config(config["kubernetes"] or {})
-                providers["kubernetes"] = KubernetesProvider(k8s_config)
-            except ProviderNotAvailableError as exc:
-                logger.warning("Provider left out, SDK not installed: %s", exc)
-
-        # Parse sources
-        sources: dict[str, SourceConfig] = {}
-        for name, section in (config.get("sources") or {}).items():
-            source_cfg = section or {}
-            provider_type = source_cfg.get("provider", "file")
-            if provider_type == ProviderType.VAULT.value:
-                _deprecated("secrets source provider vault", "provider openbao")
-                provider_type = ProviderType.OPENBAO.value
-            sources[name] = SourceConfig(
-                provider=ProviderType(provider_type),
-                path=source_cfg.get("path"),
-                secret_id=source_cfg.get("secret_id"),
-                key=source_cfg.get("key"),
-                env_fallback=source_cfg.get("env_fallback"),
-            )
+        sources = {name: read_source(name, section, plugins) for name, section in (config.get("sources") or {}).items()}
+        for name, source in sources.items():
+            if str(source.provider) in providers:
+                check_options(f"secrets.sources.{name}", source, providers[str(source.provider)])
 
         # Parse cache config
-        cache_cfg = config.get("cache") or {}
+        cache_cfg = lower_keys(config.get("cache"))
         encryption_key = cls._get_encryption_key(cache_cfg)
         cache_config = CacheConfig(
             enabled=read_bool(cache_cfg.get("enabled"), "secrets.cache.enabled", default=True),
@@ -420,7 +545,7 @@ class SecretsManager:
         )
 
     @staticmethod
-    def _get_encryption_key(cache_cfg: dict) -> bytes | None:
+    def _get_encryption_key(cache_cfg: Mapping[str, Any]) -> bytes | None:
         """Get encryption key from config or environment."""
         key = cache_cfg.get("encryption_key") or control_var("SECRETS_CACHE_KEY")
         if key:
@@ -428,12 +553,12 @@ class SecretsManager:
         return None
 
     @staticmethod
-    def _parse_openbao_config(cfg: dict) -> OpenBaoConfig:
+    def _parse_openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
         """Parse OpenBao config, filling each key it leaves out from Vault's env vars."""
         return _openbao_config(cfg)
 
     @staticmethod
-    def _parse_aws_config(cfg: dict) -> AWSConfig:
+    def _parse_aws_config(cfg: Mapping[str, Any]) -> AWSConfig:
         """Parse AWS config with env var fallbacks.
 
         The region comes from config, then ``AWS_REGION``, then ``AWS_DEFAULT_REGION``. With none set it stays
@@ -450,7 +575,7 @@ class SecretsManager:
         )
 
     @staticmethod
-    def _parse_gcp_config(cfg: dict) -> GCPConfig:
+    def _parse_gcp_config(cfg: Mapping[str, Any]) -> GCPConfig:
         """Parse GCP config with env var fallbacks."""
         return GCPConfig(
             project_id=cfg.get("project_id") or os.environ.get("GOOGLE_CLOUD_PROJECT", ""),
@@ -459,7 +584,7 @@ class SecretsManager:
         )
 
     @staticmethod
-    def _parse_azure_config(cfg: dict) -> AzureConfig:
+    def _parse_azure_config(cfg: Mapping[str, Any]) -> AzureConfig:
         """Parse Azure config with env var fallbacks."""
         return AzureConfig(
             vault_url=cfg.get("vault_url") or os.environ.get("AZURE_VAULT_URL", ""),
@@ -470,7 +595,7 @@ class SecretsManager:
         )
 
     @staticmethod
-    def _parse_kubernetes_config(cfg: dict) -> KubernetesConfig:
+    def _parse_kubernetes_config(cfg: Mapping[str, Any]) -> KubernetesConfig:
         """Parse Kubernetes config. Every path defaults to where the kubelet mounts the pod's service account.
 
         Raises:
@@ -1011,13 +1136,15 @@ class SecretsManager:
         """Key the shared disk tier by the provider's backend identity, the path and the sub-key, as JSON.
 
         Every manager on a host shares the disk directory, so the provider name alone would let two
-        backends, or two principals on one backend, read each other's entries.
+        backends, or two principals on one backend, read each other's entries. A source's other keys are
+        a digest, because the cache logs this key.
 
         Raises:
             ProviderNotConfiguredError: No provider by that name is configured.
         """
         identity = self._identity(cache_key.provider)
-        return json.dumps([list(identity), cache_key.path, cache_key.key], separators=(",", ":"))
+        options = [hashlib.sha384(cache_key.options.encode()).hexdigest()] if cache_key.options else []
+        return json.dumps([list(identity), cache_key.path, cache_key.key, *options], separators=(",", ":"))
 
     def _disk_group(self, provider_name: str, path: str) -> str:
         """Group a path's disk entries, every sub-key of it, so one change can drop them all."""
@@ -1027,6 +1154,9 @@ class SecretsManager:
     def _identity(self, provider_name: str) -> tuple[str, ...]:
         """Return a provider's cache identity, deriving it once: its credential digests cost a KDF each.
 
+        A class that isn't scalo's leads its identity with its own name, or one that replaces or extends
+        a built-in would read the entries the built-in left on disk.
+
         Raises:
             ProviderNotConfiguredError: No provider by that name is configured.
         """
@@ -1034,6 +1164,9 @@ class SecretsManager:
         identity = self._identities.get(provider_name)
         if identity is None:
             identity = provider.cache_identity(self._cache.salt())
+            own = type(provider)
+            if identity and not own.__module__.startswith("scalo.secrets."):
+                identity = (f"{own.__module__}.{own.__qualname__}", *identity)
             self._identities[provider_name] = identity
         return identity
 
@@ -1066,7 +1199,7 @@ class SecretsManager:
                 logger.debug("Secret changed during the read, so it is not cached", extra={"key": cache_key.label()})
                 return
             old_value = self._memory_put(cache_key, value)
-            if fetched:
+            if fetched and self._identity(cache_key.provider):
                 self._cache.set(self._disk_key(cache_key), value, self._disk_group(cache_key.provider, cache_key.path))
         if fetched:
             self._check_rotation(cache_key.label(), old_value, value)
@@ -1079,7 +1212,7 @@ class SecretsManager:
         """Read ``cache_key`` from its provider, skipping both cache tiers, and cache the result."""
         provider = self._get_provider(cache_key.provider)
         generation = self._generation(cache_key.provider, cache_key.path)
-        value = await provider.get_async(cache_key.path, cache_key.key or None)
+        value = await read_async(provider, cache_key.path, cache_key.key or None, _options(cache_key))
         if self._metrics is not None:
             self._metrics.record_fetch()
         self._store(cache_key, value, generation, fetched=True)
@@ -1140,14 +1273,14 @@ class SecretsManager:
     async def _get_by_source(self, name: str, key: str | None = None) -> SecretValue:
         """Get secret using configured source, with ENV fallback on failure."""
         source = self._sources[name]
-        provider_name = source.provider.value
+        provider_name = str(source.provider)
         path = source.path or source.secret_id
 
         if not path:
             raise SecretsError(f"source '{name}' has no path or secret_id")
 
         try:
-            return await self._get_from_provider(provider_name, path, key or source.key)
+            return await self._get_from_provider(provider_name, path, key or source.key, self._source_options[name])
         except ProviderError, ProviderNotConfiguredError, SecretNotFoundError:
             fallback = None if key and key != source.key else self._resolve_env_fallback(name)
             if fallback is not None:
@@ -1157,14 +1290,14 @@ class SecretsManager:
     def _get_by_source_sync(self, name: str, key: str | None = None) -> SecretValue:
         """Get secret using configured source, with ENV fallback on failure (sync)."""
         source = self._sources[name]
-        provider_name = source.provider.value
+        provider_name = str(source.provider)
         path = source.path or source.secret_id
 
         if not path:
             raise SecretsError(f"source '{name}' has no path or secret_id")
 
         try:
-            return self._get_from_provider_sync(provider_name, path, key or source.key)
+            return self._get_from_provider_sync(provider_name, path, key or source.key, self._source_options[name])
         except ProviderError, ProviderNotConfiguredError, SecretNotFoundError:
             fallback = None if key and key != source.key else self._resolve_env_fallback(name)
             if fallback is not None:
@@ -1176,9 +1309,10 @@ class SecretsManager:
         provider_name: str,
         path: str,
         key: str | None,
+        options: str = "",
     ) -> SecretValue:
         """Fetch from provider with caching and fallback."""
-        cache_key = _CacheKey(provider_name, path, key or "")
+        cache_key = _CacheKey(provider_name, path, key or "", options)
         disk_key = self._disk_key(cache_key)
         generation = self._generation(provider_name, path)
 
@@ -1221,9 +1355,10 @@ class SecretsManager:
         provider_name: str,
         path: str,
         key: str | None,
+        options: str = "",
     ) -> SecretValue:
         """Fetch from provider with caching and fallback (sync)."""
-        cache_key = _CacheKey(provider_name, path, key or "")
+        cache_key = _CacheKey(provider_name, path, key or "", options)
         disk_key = self._disk_key(cache_key)
         generation = self._generation(provider_name, path)
 
@@ -1243,7 +1378,7 @@ class SecretsManager:
             self._metrics.record_cache_miss()
         provider = self._get_provider(provider_name)
         try:
-            value = provider.get_sync(path, key or None)
+            value = provider.get_sync(path, key or None, **_options(cache_key))
             if self._metrics is not None:
                 self._metrics.record_fetch()
             self._store(cache_key, value, generation, fetched=True)
@@ -1386,12 +1521,14 @@ class SecretsManager:
         and the providers that catch their own errors log the reason themselves.
 
         Returns:
-            Map of provider name to health status.
+            Map of provider name to health status, without a provider that has no check.
         """
         results = {}
         for name, provider in self._providers.items():
             try:
                 results[name] = await provider.health_check_async()
+            except OperationNotSupportedError:
+                continue
             except Exception as fault:
                 await self._arecord_health_fault(name, fault)
                 results[name] = False
@@ -1405,12 +1542,14 @@ class SecretsManager:
         Logs a raised check the way ``health_check`` does.
 
         Returns:
-            Map of provider name to health status.
+            Map of provider name to health status, without a provider that has no check.
         """
         results = {}
         for name, provider in self._providers.items():
             try:
                 results[name] = provider.health_check_sync()
+            except OperationNotSupportedError:
+                continue
             except Exception as fault:
                 self._record_health_fault(name, fault)
                 results[name] = False

@@ -292,6 +292,9 @@ def test_only_an_outage_is_answered_from_the_stale_grace_window(tmp_path, kind, 
 class _Paused(FileProvider):
     """The file provider, pausing its first read after the file is read and before it returns."""
 
+    # A class of scalo's own, so its disk entries are the ones a FileProvider reads.
+    __module__ = FileProvider.__module__
+
     def __init__(self) -> None:
         import threading
 

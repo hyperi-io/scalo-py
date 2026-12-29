@@ -55,6 +55,7 @@ from .version_info import VersionInfo
 if TYPE_CHECKING:
     from scalo.config.managed import ManagedSource
     from scalo.metrics import MetricsManager
+    from scalo.plugins import Plugins
 
 DEFAULT_METRICS_ADDR = "0.0.0.0:9090"
 
@@ -441,6 +442,23 @@ class ServiceApp(ABC):
                 load_settings()   # raises on a placeholder secret
         """
 
+    def plugins(self) -> Plugins:
+        """Return the parts this app adds to scalo. Overriding it adds the ``plugins check`` command.
+
+        Pass the same ones to ``SecretsManager.from_config``::
+
+            def plugins(self):
+                plugins = Plugins()
+                plugins.register_secrets("acme_vault", AcmeVault.from_config)
+                return plugins
+
+            def run_service(self, config):
+                secrets = SecretsManager.from_config(config.get("secrets"), plugins=self.plugins())
+        """
+        from scalo.plugins import Plugins
+
+        return Plugins()
+
     def register_commands(self, app: Any) -> None:  # noqa: B027
         """Register additional app-specific subcommands.
 
@@ -536,7 +554,7 @@ def _config_flag(service_app: ServiceApp, args: Sequence[str]) -> str | None:
 
 def _build_typer_app(service_app: ServiceApp, app_commands: bool = True) -> Any:
     """Construct the Typer app with standard subcommands and callback, and the app's own when ``app_commands``."""
-    from typer import Exit, Option, Typer
+    from typer import Argument, Exit, Option, Typer
 
     app = Typer(
         name=service_app.name,
@@ -645,6 +663,25 @@ def _build_typer_app(service_app: ServiceApp, app_commands: bool = True) -> Any:
     ) -> None:
         """Emit the config schema and capability catalogue from the contract and exit."""
         _handle_config_schema(service_app, directory)
+
+    if type(service_app).plugins is not ServiceApp.plugins:
+        plugins = Typer(help="Work on the parts this app adds to scalo.", no_args_is_help=True)
+        app.add_typer(plugins, name="plugins")
+
+        # Without a callback, Typer folds a group of one command into the command itself.
+        @plugins.callback()
+        def _group() -> None:
+            pass
+
+        @plugins.command()
+        def check(
+            name: str | None = Argument(None, help="The plug-in to check [default: each one config has a section for]"),
+            config: str | None = Option(
+                None, "--config", "-c", help="Path to configuration file [env: <PREFIX>_CONFIG, else CLI_CONFIG]"
+            ),
+        ) -> None:
+            """Check a plug-in against the rules scalo's own parts keep, and exit 1 when it breaks one."""
+            _handle_plugins_check(service_app, CommonArgs(config=config), name)
 
     # Let app register custom subcommands
     if app_commands:
@@ -882,6 +919,30 @@ def _handle_config_check(service_app: ServiceApp, args: CommonArgs) -> None:
     finally:
         # Not before the check, which would lose what was noted while scalo was imported.
         forget_ignored()
+
+
+def _handle_plugins_check(service_app: ServiceApp, args: CommonArgs, name: str | None) -> None:
+    """Handle the 'plugins check' subcommand: one line a check, then the verdict."""
+    from typer import Exit
+
+    from scalo.plugins import check
+
+    try:
+        with hold_log():
+            config = args.load_config(service_app.env_prefix, service_app.managed_source)
+            args.init_logger(config=config, otel_tracing=False)
+        results = check.run(service_app.plugins(), config, name)
+    except Exception as exc:
+        print_error(_scrubbed(f"nothing checked: {exc}"))
+        raise Exit(1) from exc
+    for result in results:
+        print(result)
+    failed = sum(result.failed for result in results)
+    if failed:
+        print_error(f"{failed} of {len(results)} checks failed")
+        raise Exit(1)
+    skipped = sum(result.outcome is check.Outcome.SKIPPED for result in results)
+    print_success(f"{len(results) - skipped} checks passed, {skipped} skipped")
 
 
 def _with_memory_profile(contract: Any, profile_path: str | None) -> Any:

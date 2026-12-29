@@ -8,12 +8,13 @@ import inspect
 import json
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from concurrent.futures import Future
 from typing import Any, cast
 
+from scalo.concurrency import run_blocking
 from scalo.health.transitions import HealthLog, mask_fault, mask_fault_off_loop
-from scalo.secrets.exceptions import ProviderError, SecretNotFoundError
+from scalo.secrets.exceptions import OperationNotSupportedError, ProviderError, SecretNotFoundError
 from scalo.secrets.types import SecretFilter, SecretMetadata, SecretValue
 
 # scrypt cost: about 16 MiB and tens of milliseconds per credential, paid once per provider instance.
@@ -212,14 +213,9 @@ def json_key(data: bytes | str, path: str, key: str, provider: str) -> bytes:
 class SecretProvider(ABC):
     """Abstract base class for secret providers.
 
-    All providers must implement both sync and async methods for:
-    - get: fetch a single secret
-    - list: enumerate secrets matching a filter
-    - get_metadata: fetch metadata without the secret value
-    - create: create a new secret
-    - update: update an existing secret's value
-    - delete: remove a secret
-    - health_check: verify provider connectivity
+    A provider needs ``name`` and ``get_sync``. Any other sync method it leaves out raises
+    :class:`OperationNotSupportedError`, and each async method it leaves out runs the sync one on a
+    worker thread. The manager calls these from several threads at once.
     """
 
     @property
@@ -239,13 +235,13 @@ class SecretProvider(ABC):
             salt: The cache directory's salt.
 
         Returns:
-            The identity, the provider's name first.
+            The identity, the provider's name first. Empty, the default, keeps this provider's
+            secrets out of the disk cache.
         """
-        return (self.name,)
+        return ()
 
     # --- Read ---
 
-    @abstractmethod
     async def get_async(self, path: str, key: str | None = None) -> SecretValue:
         """Fetch secret asynchronously.
 
@@ -260,19 +256,19 @@ class SecretProvider(ABC):
             SecretNotFoundError: Secret does not exist.
             ProviderError: Provider communication failed.
         """
-        ...
+        return await run_blocking(self.get_sync, path, key)
 
     @abstractmethod
     def get_sync(self, path: str, key: str | None = None) -> SecretValue:
         """Fetch secret synchronously.
 
-        Same semantics as get_async().
+        Same semantics as get_async(). A plug-in whose sources have keys of their own takes each as
+        a keyword argument, here and in a ``get_async`` of its own.
         """
         ...
 
     # --- List ---
 
-    @abstractmethod
     async def list_async(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names/paths matching filter.
 
@@ -285,16 +281,14 @@ class SecretProvider(ABC):
         Returns:
             List of secret names/paths.
         """
-        ...
+        return await run_blocking(self.list_sync, filter)
 
-    @abstractmethod
     def list_sync(self, filter: SecretFilter | None = None) -> list[str]:
         """List secret names/paths matching filter (sync)."""
-        ...
+        raise OperationNotSupportedError(self.name, "list")
 
     # --- Metadata ---
 
-    @abstractmethod
     async def get_metadata_async(self, path: str) -> SecretMetadata:
         """Get secret metadata without fetching the value.
 
@@ -308,16 +302,14 @@ class SecretProvider(ABC):
             SecretNotFoundError: Secret does not exist.
             ProviderError: Provider communication failed.
         """
-        ...
+        return await run_blocking(self.get_metadata_sync, path)
 
-    @abstractmethod
     def get_metadata_sync(self, path: str) -> SecretMetadata:
         """Get secret metadata without fetching the value (sync)."""
-        ...
+        raise OperationNotSupportedError(self.name, "read metadata")
 
     # --- Create ---
 
-    @abstractmethod
     async def create_async(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         """Create a new secret.
 
@@ -334,16 +326,14 @@ class SecretProvider(ABC):
             SecretPermissionError: Caller lacks write permission.
             ProviderError: Write failed.
         """
-        ...
+        return await run_blocking(self.create_sync, path, value, tags)
 
-    @abstractmethod
     def create_sync(self, path: str, value: bytes, tags: dict[str, str] | None = None) -> SecretMetadata:
         """Create a new secret (sync)."""
-        ...
+        raise OperationNotSupportedError(self.name, "create")
 
     # --- Update ---
 
-    @abstractmethod
     async def update_async(self, path: str, value: bytes) -> SecretMetadata:
         """Update an existing secret's value.
 
@@ -359,16 +349,14 @@ class SecretProvider(ABC):
             SecretPermissionError: Caller lacks write permission.
             ProviderError: Write failed.
         """
-        ...
+        return await run_blocking(self.update_sync, path, value)
 
-    @abstractmethod
     def update_sync(self, path: str, value: bytes) -> SecretMetadata:
         """Update an existing secret's value (sync)."""
-        ...
+        raise OperationNotSupportedError(self.name, "update")
 
     # --- Delete ---
 
-    @abstractmethod
     async def delete_async(self, path: str) -> None:
         """Delete a secret.
 
@@ -380,31 +368,38 @@ class SecretProvider(ABC):
             SecretPermissionError: Caller lacks write permission.
             ProviderError: Delete failed.
         """
-        ...
+        await run_blocking(self.delete_sync, path)
 
-    @abstractmethod
     def delete_sync(self, path: str) -> None:
         """Delete a secret (sync)."""
-        ...
+        raise OperationNotSupportedError(self.name, "delete")
 
     # --- Health ---
 
-    @abstractmethod
     async def health_check_async(self) -> bool:
         """Check if provider is healthy."""
-        ...
+        return await run_blocking(self.health_check_sync)
 
-    @abstractmethod
     def health_check_sync(self) -> bool:
         """Check if provider is healthy synchronously."""
-        ...
+        raise OperationNotSupportedError(self.name, "check health")
 
     async def close(self) -> None:  # noqa: B027
         """Release provider resources. Default: no-op."""
 
 
+async def read_async(provider: SecretProvider, path: str, key: str | None, options: Mapping[str, Any]) -> SecretValue:
+    """Read a secret through ``get_async``, with a source's other keys when the provider takes them.
+
+    The inherited ``get_async`` has no parameters for them, so ``get_sync`` gets them on a worker thread.
+    """
+    if options and type(provider).get_async is SecretProvider.get_async:
+        return await run_blocking(functools.partial(provider.get_sync, path, key, **options))
+    return await provider.get_async(path, key, **options)
+
+
 class VersionedProvider(SecretProvider):
-    """Extended base class for providers that support versioned secret access.
+    """Extended base class for providers that support versioned secret access, which need the two sync methods too.
 
     Providers: OpenBao, AWS, GCP, Azure.
     Not implemented by: File, Kubernetes.
@@ -413,7 +408,6 @@ class VersionedProvider(SecretProvider):
     calling version-specific methods.
     """
 
-    @abstractmethod
     async def get_version_async(self, path: str, version: str, key: str | None = None) -> SecretValue:
         """Fetch a specific version of a secret.
 
@@ -430,14 +424,13 @@ class VersionedProvider(SecretProvider):
             SecretNotFoundError: Secret does not exist.
             ProviderError: Provider communication failed.
         """
-        ...
+        return await run_blocking(self.get_version_sync, path, version, key)
 
     @abstractmethod
     def get_version_sync(self, path: str, version: str, key: str | None = None) -> SecretValue:
         """Fetch a specific version (sync)."""
         ...
 
-    @abstractmethod
     async def list_versions_async(self, path: str) -> list[SecretMetadata]:
         """List all versions of a secret, newest first.
 
@@ -451,7 +444,7 @@ class VersionedProvider(SecretProvider):
             SecretNotFoundError: Secret does not exist.
             ProviderError: Provider communication failed.
         """
-        ...
+        return await run_blocking(self.list_versions_sync, path)
 
     @abstractmethod
     def list_versions_sync(self, path: str) -> list[SecretMetadata]:

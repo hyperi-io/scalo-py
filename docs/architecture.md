@@ -39,7 +39,7 @@ Each layer in Figure 1 groups modules by what they import.
 Four layers, top to bottom:
 
 - Clients and top layer: the Kafka producer, consumer (sync and async) and admin (sync) clients, the deployment generators (the `DeploymentContract` Pydantic model and the Dockerfile, container manifest, Compose and ArgoCD AppProject generators), `mcp` and `cli`. The scalo-service chart renders the Kubernetes objects from the serialised contract.
-- Feature modules, which an app wires as it needs them: `api`, `ddl`, `expression`, `health`, `http`, `metrics`, `resilience`, `rules`, `scaling`, `secrets` and `version_check`. Most import only the core. `rules` imports `expression`, `secrets` imports `health` and `metrics`, and `metrics` imports `runtime`.
+- Feature modules, which an app wires as it needs them: `api`, `ddl`, `expression`, `health`, `http`, `metrics`, `plugins`, `resilience`, `rules`, `scaling`, `secrets` and `version_check`. Most import only the core. `rules` imports `expression`, `plugins` imports `secrets` and `health`, `secrets` imports `health` and `metrics`, and `metrics` imports `runtime`.
 - Runtime: environment detection (K8s / Docker / BareMetal) and container-aware paths. `config` runs its container detection at import, which `runtime` reuses, and `metrics` reads `RuntimeEnvironment` for its container gauges.
 - Core: `config` and `logger`, importing each other, with `concurrency` and `crypto`. Nearly every other module imports `config` or `logger`.
 
@@ -52,9 +52,9 @@ Four layers, top to bottom:
 ```mermaid
 flowchart LR
     accTitle: L4 Detail -- scalo-py module tiers
-    accDescr: cli and deployment import secrets and kafka, which import metrics, mcp and rules. Those import runtime, health, http and five more, which import only from the base tier. The base tier holds config, logger, concurrency, crypto and scaling, shown as config, logger and 3 more.
+    accDescr: cli, plugins and deployment import secrets and kafka, which import metrics, mcp and rules. Those import runtime, health, http and five more, which import only from the base tier. The base tier holds config, logger, concurrency, crypto and scaling, shown as config, logger and 3 more.
 
-    top["cli, deployment"] --> tier2["secrets, kafka"] --> tier1["metrics, mcp,<br/>rules"] --> tier0["runtime, health,<br/>http, 5 more"] --> base["config, logger,<br/>and 3 more"]
+    top["cli, plugins,<br/>deployment"] --> tier2["secrets, kafka"] --> tier1["metrics, mcp,<br/>rules"] --> tier0["runtime, health,<br/>http, 5 more"] --> base["config, logger,<br/>and 3 more"]
 
     classDef default fill:#F8FAFC,stroke:#64748B,stroke-width:1px,color:#0F172A
 ```
@@ -71,6 +71,7 @@ An arrow means some module in the box imports one in the next box, and a module 
 | `cli` | most of the library, see below |
 | `metrics` | `config`, `logger`, `runtime` |
 | `deployment` | `config`, `secrets` |
+| `plugins` | `secrets` |
 | `rules` | `expression` |
 | `mcp` | `api`, `logger` |
 | `secrets` | `config`, `concurrency`, `crypto`, `health`, `metrics` |
@@ -88,7 +89,7 @@ An arrow means some module in the box imports one in the next box, and a module 
 
 </details>
 
-`cli` imports `config`, `logger`, `metrics`, `health`, `http`, `deployment` and `crypto`.
+`cli` imports `config`, `logger`, `metrics`, `health`, `http`, `deployment`, `plugins` and `crypto`.
 
 `resilience` is a hand-rolled `CircuitBreaker` and `ReconnectingResilience` that nothing else in scalo imports, so wrap a call in one yourself. The HTTP client retries with stamina and has no breaker.
 
@@ -112,6 +113,7 @@ Each module under `src/scalo/` and what you import from it.
 - `health` exports `HealthManager`, `create_health_router` and `serve_observability`.
 - `http` exports `HttpClient` and `AsyncHttpClient`.
 - `metrics` exports `create_metrics`, `groups/*` and `CardinalityTracker`.
+- `plugins` exports `Plugins`, which holds an app's own secrets providers, and `check`, which tests them.
 - `resilience` exports `CircuitBreaker`, `CircuitBreakerConfig` and `ReconnectingResilience`.
 - `scaling` exports `ScalingPressure`, `ScalingPressureConfig` and `PressureSnapshot`.
 - `secrets` exports `SecretsManager` and the providers (file/openbao/aws/gcp/azure/kubernetes).
