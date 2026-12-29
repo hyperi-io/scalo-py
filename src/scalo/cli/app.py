@@ -446,10 +446,11 @@ class ServiceApp(ABC):
     def plugins(self) -> Plugins:
         """Return the parts this app adds to scalo. Overriding it adds the ``plugins check`` command.
 
-        Pass the same ones to ``SecretsManager.from_config``::
+        ``run`` uses a metrics backend registered here. Pass a secrets provider on yourself::
 
             def plugins(self):
                 plugins = Plugins()
+                plugins.register_metrics("acme_push", AcmePush)
                 plugins.register_secrets("acme_vault", AcmeVault.from_config)
                 return plugins
 
@@ -676,7 +677,7 @@ def _build_typer_app(service_app: ServiceApp, app_commands: bool = True) -> Any:
 
         @plugins.command()
         def check(
-            name: str | None = Argument(None, help="The plug-in to check [default: each one config has a section for]"),
+            name: str | None = Argument(None, help="The plug-in to check [default: each one the config uses]"),
             config: str | None = Option(
                 None, "--config", "-c", help="Path to configuration file [env: <PREFIX>_CONFIG, else CLI_CONFIG]"
             ),
@@ -696,6 +697,7 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
     from typer import Exit
 
     logging_up = False
+    stop_metrics: Callable[[], None] | None = None
     try:
         # Config first, then the logger, then the first log line. The logger's
         # level, format and span exporter all come from the cascade, so building
@@ -726,23 +728,31 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
 
         from scalo.metrics import NullMetricsManager, create_metrics
         from scalo.metrics.groups import AppMetrics, ResourceMetrics
+        from scalo.metrics.manager import chosen_backend, running_backend
 
         served_metrics: MetricsManager | None = None
+        plugins = service_app.plugins()
         try:
             metrics_section = _metrics_section(config)
-            otel_section = {str(k).lower(): v for k, v in (metrics_section.get("otel") or {}).items()}
-            legacy = metrics_section.get("opentelemetry") or {}
-            if not otel_section.get("service_version") and not legacy.get("service_version"):
-                otel_section["service_version"] = service_version
-            metrics_section["otel"] = otel_section
             # Backend knob, then the cascade, then opentelemetry. The OTel
             # backend is DUAL -- it pushes over OTLP and keeps serving /metrics
             # -- so defaulting to it costs a Prometheus-estate deployer nothing
             # and stops a service silently exporting nothing when the platform
             # has handed it a collector endpoint.
-            chosen = _metrics_backend(metrics_section)
-            _warn_on_unreachable_otlp_endpoint(chosen or "opentelemetry")
-            metrics_manager = create_metrics(service_app.name, backend=chosen, backend_config=metrics_section)
+            chosen = chosen_backend(metrics_section)
+            # A backend of the app's own reads its section as written, and may well push to that endpoint.
+            if running_backend(chosen, plugins.metrics) not in plugins.metrics:
+                otel_section = {str(k).lower(): v for k, v in (metrics_section.get("otel") or {}).items()}
+                legacy = metrics_section.get("opentelemetry") or {}
+                if not otel_section.get("service_version") and not legacy.get("service_version"):
+                    otel_section["service_version"] = service_version
+                metrics_section["otel"] = otel_section
+                _warn_on_unreachable_otlp_endpoint(chosen or "opentelemetry")
+            metrics_manager = create_metrics(
+                service_app.name, backend=chosen, backend_config=metrics_section, plugins=plugins
+            )
+            if metrics_manager.backend_name in plugins.metrics:
+                stop_metrics = metrics_manager.stop_auto_update
             # A second setup() gives the scrub layers their log_scrub_* metrics, because
             # create_metrics() logs and its lines must already go through the scrubber.
             # setup() swaps the sinks, so a failure part-way leaves none: it is reported on
@@ -834,6 +844,12 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
         if service_app._observability is not None:
             service_app._observability.stop()
             service_app._observability = None
+        # Python waits for a backend's own threads before it runs any exit hook, so they are stopped here.
+        if stop_metrics is not None:
+            try:
+                stop_metrics()
+            except Exception as exc:
+                print_error(_scrubbed(f"the metrics backend failed to stop: {exc}"))
 
 
 def _log_thread_error(args: threading.ExceptHookArgs) -> None:
@@ -874,6 +890,7 @@ def _check_scalo_settings(service_app: ServiceApp, args: CommonArgs, config: Any
         ValueError: A setting holds a value ``run`` rejects.
     """
     from scalo.health import parse_addr
+    from scalo.metrics.manager import BUILT_IN_BACKENDS, backend_section, chosen_backend, running_backend
     from scalo.otel_tls import check_section
     from scalo.otel_tracing import config_from_cascade, resolve
     from scalo.version_check import VersionCheckConfig
@@ -886,17 +903,20 @@ def _check_scalo_settings(service_app: ServiceApp, args: CommonArgs, config: Any
         parse_addr(args.effective_metrics_addr(config))
 
     metrics_section = _metrics_section(config)
-    backend = _metrics_backend(metrics_section)
-    if backend not in (None, "prometheus", "opentelemetry"):
-        warn_ignored("metrics.backend", backend, "prometheus or opentelemetry", "prometheus")
-    if backend in (None, "opentelemetry"):
-        from scalo.metrics.opentelemetry_backend import OTEL_AVAILABLE, otel_section, resolve_otel_config
+    backend = chosen_backend(metrics_section)
+    registered = service_app.plugins().metrics
+    known = [*BUILT_IN_BACKENDS, *sorted(registered.keys() - BUILT_IN_BACKENDS)]
+    if backend not in (None, *known):
+        warn_ignored("metrics.backend", backend, " or ".join(known), "prometheus")
+    runs_on = running_backend(backend, registered)
+    if runs_on in registered:
+        backend_section(runs_on, metrics_section)
+    elif runs_on == "opentelemetry":
+        from scalo.metrics.opentelemetry_backend import otel_section, resolve_otel_config
 
-        # Without the metrics extra, run reads none of these.
-        if OTEL_AVAILABLE:
-            push = resolve_otel_config(otel_section(metrics_section))
-            if push.push_active:
-                check_section(push.endpoint, push.protocol, push.tls, "METRICS", "metrics.otel")
+        push = resolve_otel_config(otel_section(metrics_section))
+        if push.push_active:
+            check_section(push.endpoint, push.protocol, push.tls, "METRICS", "metrics.otel")
 
     ignored = ignored_settings()
     if ignored:
@@ -952,7 +972,7 @@ def _handle_plugins_check(service_app: ServiceApp, args: CommonArgs, name: str |
         with hold_log():
             config = args.load_config(service_app.env_prefix, service_app.managed_source)
             args.init_logger(config=config, otel_tracing=False)
-        results = check.run(service_app.plugins(), config, name)
+        results = check.run(service_app.plugins(), config, name, app_name=service_app.name)
     except Exception as exc:
         print_error(_scrubbed(f"nothing checked: {exc}"))
         raise Exit(1) from exc
@@ -1208,13 +1228,6 @@ def _metrics_section(config: Any | None) -> dict[str, Any]:
     A plain dict loses Dynaconf's case-insensitive lookup, and an env-set key arrives upper-cased.
     """
     return {str(key).lower(): value for key, value in _config_section(config, "metrics").items()}
-
-
-def _metrics_backend(metrics_section: dict[str, Any]) -> str | None:
-    """Return the backend ``METRICS_BACKEND`` names, else ``metrics.backend``, or None when neither is set."""
-    from scalo._env_compat import control_var
-
-    return control_var("METRICS_BACKEND") or metrics_section.get("backend") or None
 
 
 def _print_kv(key: str, value: str) -> None:

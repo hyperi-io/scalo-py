@@ -10,5 +10,14 @@
     {"id": "sync_async", "text": "a sync read and an async read give the same value"},
     {"id": "cache_identity", "text": "two configs never share a disk cache entry"},
     {"id": "close", "text": "it closes without an error"}
+  ],
+  "metrics": [
+    {"id": "counter", "text": "a counter takes every call, with labels and without"},
+    {"id": "gauge", "text": "a gauge takes every call, with labels and without"},
+    {"id": "histogram", "text": "a histogram takes every call, with labels and without"},
+    {"id": "same_name", "text": "one name asked for twice is one metric"},
+    {"id": "concurrent", "text": "20 threads record at once and nothing is lost"},
+    {"id": "page", "text": "what is recorded is on the page it serves"},
+    {"id": "stop", "text": "it stops without an error, and takes a late call"}
   ]
 }

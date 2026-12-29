@@ -15,6 +15,10 @@
         results = check.secrets(vault, [SourceConfig("acme_vault", path="demo/db", key="password")])
         assert [str(result) for result in results if result.failed] == []
 
+    def test_acme_push():
+        results = check.metrics(AcmePush("test", {"address": address}))
+        assert [str(result) for result in results if result.failed] == []
+
 A check can't know what your backend holds, so assert the values themselves in your own tests. A result
 never quotes an error, which can hold a secret: it gives the error's type and the line that raised it.
 """
@@ -23,6 +27,7 @@ import asyncio
 import functools
 import importlib.resources
 import json
+import re
 import threading
 import traceback
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
@@ -30,7 +35,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from scalo._env_compat import lower_keys
 from scalo.plugins import Plugins
@@ -44,10 +50,13 @@ from scalo.secrets import (
 from scalo.secrets.manager import check_options, options_key, read_sections, read_source
 from scalo.secrets.providers.base import json_key, read_async
 
-__all__ = ["CheckResult", "Outcome", "run", "secrets"]
+if TYPE_CHECKING:
+    from scalo.metrics import MetricsBackend
 
-_READS_AT_ONCE = 20
-_START_TIMEOUT_SECONDS = 10
+__all__ = ["CheckResult", "Outcome", "metrics", "run", "secrets"]
+
+_AT_ONCE = 20
+_START_TIMEOUT_SECONDS = 60
 # A name no backend is likely to hold.
 _ABSENT = "scalo-check-no-such-name"
 # A shorter value turns up in an error's own words by chance.
@@ -159,8 +168,20 @@ def _forms(value: str) -> set[str]:
     return {value, trimmed, repr(trimmed)[1:-1], repr(trimmed.encode())[2:-1], json.dumps(trimmed)[1:-1]} - {""}
 
 
-class _SecretsCheck:
-    """The checks of a secrets provider, one method for each id in checks.json."""
+class _Checks:
+    """The checks of one part, a method for each id in checks.json."""
+
+    needed: ClassVar[str | None] = None
+    """The check the others are skipped without."""
+    last: ClassVar[str]
+    """The check that ends the plug-in, and always runs."""
+
+
+class _SecretsCheck(_Checks):
+    """The checks of a secrets provider."""
+
+    needed = "found"
+    last = "close"
 
     def __init__(self, provider: SecretProvider, examples: Sequence[SourceConfig], other: SecretProvider | None):
         self._provider = provider
@@ -277,7 +298,7 @@ class _SecretsCheck:
     def concurrent(self) -> None:
         expected = [self._read(example).data for example in self._examples]
         refused = [type(self._error_of(self._read, self._absent(example))) for example in self._examples]
-        start = threading.Barrier(_READS_AT_ONCE, timeout=_START_TIMEOUT_SECONDS)
+        start = threading.Barrier(_AT_ONCE, timeout=_START_TIMEOUT_SECONDS)
 
         def read(index: int) -> bool:
             # Every other read is of a missing secret, so one example is enough to show answers getting mixed up.
@@ -288,10 +309,10 @@ class _SecretsCheck:
                 return type(self._error_of(self._read, self._absent(example))) is refused[chosen]
             return self._read(example).data == expected[chosen]
 
-        with ThreadPoolExecutor(_READS_AT_ONCE, thread_name_prefix="scalo-check") as pool:
-            right = list(pool.map(read, range(_READS_AT_ONCE)))
+        with ThreadPoolExecutor(_AT_ONCE, thread_name_prefix="scalo-check") as pool:
+            right = list(pool.map(read, range(_AT_ONCE)))
         if not all(right):
-            raise _Broken(f"{right.count(False)} of {_READS_AT_ONCE} reads got another answer")
+            raise _Broken(f"{right.count(False)} of {_AT_ONCE} reads got another answer")
 
     def sync_async(self) -> None:
         for example in self._examples:
@@ -320,6 +341,151 @@ class _SecretsCheck:
             self._loop.close()
 
 
+_PROMETHEUS_PAGES = ("text/plain", "application/openmetrics-text")
+_UNREAD = "it serves no page to read the number back from"
+_NONE: Mapping[str, float] = MappingProxyType({})
+_KINDS = ("a", 'quote " and \\ slash', "two\nlines", "")
+
+
+def _must_have(metric: object, *calls: str) -> None:
+    """Fail when ``metric`` lacks one of the less used calls an app may make."""
+    if missing := [call for call in calls if not callable(getattr(metric, call, None))]:
+        raise _Broken(f"it has no {' or '.join(missing)}")
+
+
+class _MetricsCheck(_Checks):
+    """The checks of a metrics backend. Every metric they record starts with ``scalo_check_``."""
+
+    last = "stop"
+
+    def __init__(self, backend: MetricsBackend):
+        self._backend = backend
+
+    def _served(self, name: str) -> dict[str, float] | None:
+        """Return the value of each ``kind`` of ``name``, ``""`` for one without, or None when no Prometheus page is served."""
+        page, content_type = self._backend.get_metrics(), self._backend.get_content_type()
+        if not isinstance(page, bytes) or not isinstance(content_type, str):
+            return None  # The page check names this one.
+        text = page.decode("utf-8", errors="replace")
+        # A page of comments alone is a notice from a backend that pushes.
+        if not content_type.startswith(_PROMETHEUS_PAGES) or not re.search(r"^[^#\s]", text, re.MULTILINE):
+            return None
+        try:
+            from prometheus_client.parser import text_string_to_metric_families
+        except ImportError:
+            return None
+        try:
+            families = list(text_string_to_metric_families(text))
+        except Exception as error:
+            raise _Broken(f"Prometheus can't read its page: {type(error).__name__}") from error
+        found: dict[str, float] = {}
+        for sample in (sample for family in families for sample in family.samples if sample.name == name):
+            kind = sample.labels.get("kind", "")
+            if kind in found:
+                raise _Broken(f"{name} is on the page twice")
+            found[kind] = sample.value
+        return found
+
+    def _must_serve(self, name: str, expected: Mapping[str, float], before: Mapping[str, float] = _NONE) -> bool:
+        """Compare what the page has for each kind of ``name``, and return False when there is no page to compare."""
+        served = self._served(name)
+        if served is None:
+            return False
+        for kind, amount in expected.items():
+            named = f"{name} of kind {kind!r}" if kind else name
+            if kind not in served:
+                raise _Broken(f"{named} isn't on the page")
+            if (got := served[kind] - before.get(kind, 0)) != amount:
+                raise _Broken(f"the page has {got:g} for {named}, where {amount:g} was recorded")
+        return True
+
+    def _must_add(self, expected: Mapping[str, Mapping[str, float]], record: Callable[[], object]) -> bool:
+        """Record something and compare what it adds to each name, because a page can outlive one check."""
+        before = {name: self._served(name) or {} for name in expected}
+        record()
+        return all(self._must_serve(name, kinds, before[name]) for name, kinds in expected.items())
+
+    def counter(self) -> None:
+        plain = self._backend.counter("scalo_check_plain_total", "Plug-in check")
+        by_kind = self._backend.counter("scalo_check_kinds_total", "Plug-in check", ["kind"])
+        for counter in (plain, by_kind.labels(kind="a")):
+            _must_have(counter, "count_exceptions")
+
+        def record() -> None:
+            plain.inc()
+            for kind in _KINDS:
+                by_kind.labels(kind=kind).inc(2)
+
+        self._must_add(
+            {"scalo_check_plain_total": {"": 1}, "scalo_check_kinds_total": dict.fromkeys(_KINDS, 2)}, record
+        )
+
+    def gauge(self) -> None:
+        plain = self._backend.gauge("scalo_check_gauge", "Plug-in check")
+        by_kind = self._backend.gauge("scalo_check_kinds_now", "Plug-in check", ["kind"])
+        for gauge in (plain, by_kind.labels(kind="a")):
+            _must_have(gauge, "set_function", "set_to_current_time", "time", "track_inprogress")
+            gauge.set(100)
+            gauge.set(5)
+            gauge.inc()
+            gauge.inc(4)
+            gauge.dec()
+            gauge.dec(2)
+        self._must_serve("scalo_check_gauge", {"": 7})
+        self._must_serve("scalo_check_kinds_now", {"a": 7})
+
+    def histogram(self) -> None:
+        plain = self._backend.histogram("scalo_check_seconds", "Plug-in check")
+        by_kind = self._backend.histogram("scalo_check_kinds_seconds", "Plug-in check", ["kind"], (0.1, 1.0))
+
+        def observe() -> None:
+            for histogram in (plain, by_kind.labels(kind="a")):
+                histogram.observe(0.5)
+                with histogram.time():
+                    pass
+
+        self._must_add({"scalo_check_seconds_count": {"": 2}, "scalo_check_kinds_seconds_count": {"a": 2}}, observe)
+
+    def same_name(self) -> None:
+        def twice() -> None:
+            for _ in range(2):
+                self._backend.counter("scalo_check_same_total", "Plug-in check").inc()
+
+        if not self._must_add({"scalo_check_same_total": {"": 2}}, twice):
+            raise _Skipped(_UNREAD)
+
+    def concurrent(self) -> None:
+        start = threading.Barrier(_AT_ONCE, timeout=_START_TIMEOUT_SECONDS)
+
+        def record(_index: int) -> None:
+            start.wait()
+            self._backend.counter("scalo_check_threads_total", "Plug-in check").inc()
+
+        def all_at_once() -> None:
+            with ThreadPoolExecutor(_AT_ONCE, thread_name_prefix="scalo-check") as pool:
+                list(pool.map(record, range(_AT_ONCE)))
+
+        if not self._must_add({"scalo_check_threads_total": {"": _AT_ONCE}}, all_at_once):
+            raise _Skipped(_UNREAD)
+
+    def page(self) -> None:
+        page, content_type = self._backend.get_metrics(), self._backend.get_content_type()
+        if not isinstance(page, bytes) or not isinstance(content_type, str):
+            raise _Broken("get_metrics must return bytes, and get_content_type a string")
+        counter = self._backend.counter("scalo_check_page_total", "Plug-in check")
+        if self._must_add({"scalo_check_page_total": {"": 7}}, lambda: counter.inc(7)):
+            return
+        if not page or content_type.startswith(_PROMETHEUS_PAGES):
+            raise _Skipped("it serves no metrics")
+        if b"scalo_check_page_total" not in self._backend.get_metrics():
+            raise _Broken("scalo_check_page_total isn't on the page")
+
+    def stop(self) -> None:
+        self._backend.stop_auto_update()
+        self._backend.stop_auto_update()
+        self._backend.counter("scalo_check_plain_total", "Plug-in check").inc()
+
+
 def _where(error: Exception) -> str:
     """Name an error, those under it and the line that raised it, but none of its text, which can hold a secret."""
     raised = traceback.extract_tb(error.__traceback__)[-1]
@@ -340,16 +506,16 @@ def _end(work: Callable[[], object]) -> tuple[Outcome, str]:
     return Outcome.OK, ""
 
 
-def _outcomes(part: str, name: str, build: Callable[[], _SecretsCheck]) -> list[CheckResult]:
-    """Build a plug-in's checks and run each. One that can't be built, or reads no example, fails once."""
+def _outcomes(part: str, name: str, build: Callable[[], _Checks]) -> list[CheckResult]:
+    """Build a plug-in's checks and run each. One that can't be built, or fails the check the rest need, fails once."""
     sentences = _sentences(part)
-    built: list[_SecretsCheck] = []
+    built: list[_Checks] = []
     ended = _end(lambda: built.append(build()))
     if built:
         checks = built[0]
         ends: dict[str, tuple[Outcome, str]] = {}
         for check_id in sentences:
-            if check_id != "close" and ends.get("found", ended)[0] is Outcome.FAILED:
+            if check_id != checks.last and ends.get(checks.needed or "", ended)[0] is Outcome.FAILED:
                 ends[check_id] = Outcome.SKIPPED, "no example could be read"
             else:
                 ends[check_id] = _end(getattr(checks, check_id))
@@ -385,35 +551,54 @@ def secrets(
     return _outcomes("secrets", name or provider.name, lambda: _SecretsCheck(provider, examples, other))
 
 
-def run(plugins: Plugins, config: Mapping[str, Any], name: str | None = None) -> list[CheckResult]:
-    """Check the plug-ins an app registered, each built from the app's own config.
-
-    The examples are the entries of ``secrets.sources`` that name the plug-in. One that none names has every
-    check skipped.
+def metrics(backend: MetricsBackend, *, name: str | None = None) -> list[CheckResult]:
+    """Check a metrics backend. It records metrics that start with ``scalo_check_``, and is stopped at the end.
 
     Args:
-        plugins: The app's plug-ins.
-        config: The app's loaded config.
-        name: The one to check. None checks every one the config has a section for.
+        backend: The backend, built from a config that works.
+        name: What to call it in the results. None takes its class's name.
 
     Returns:
         One result a check.
+    """
+    return _outcomes("metrics", name or type(backend).__name__, lambda: _MetricsCheck(backend))
+
+
+def _metrics_to_check(
+    plugins: Plugins, config: Mapping[str, Any], name: str | None, app_name: str
+) -> dict[str, Callable[[], _Checks]]:
+    """Return how to build each metrics plug-in the app would run on or config has a section for."""
+    from scalo.metrics.manager import backend_section, chosen_backend, running_backend, section_key
+
+    given = config.get("metrics")
+    section = lower_keys(given if isinstance(given, Mapping) else None)
+    runs_on = running_backend(chosen_backend(section), plugins.metrics)
+
+    def build(chosen: str) -> _MetricsCheck:
+        return _MetricsCheck(plugins.metrics[chosen](app_name, backend_section(chosen, section)))
+
+    return {
+        known: functools.partial(build, known)
+        for known in sorted(plugins.metrics)
+        if (known == runs_on or section_key(known) in section) and name in (None, known)
+    }
+
+
+def _secrets_to_check(
+    plugins: Plugins, config: Mapping[str, Any], name: str | None, alone: bool
+) -> dict[str, Callable[[], _Checks]]:
+    """Return how to build each secrets plug-in config has a section for.
 
     Raises:
-        ValueError: The config is one ``SecretsManager.from_config`` refuses, or there is nothing to check: no
-            such plug-in, no section for it, or no source that names one.
+        ValueError: The section is one ``SecretsManager.from_config`` refuses, or no source names a plug-in
+            and it is ``alone``, so there is nothing to check.
     """
     constructors = plugins.secrets
-    if name is not None and name not in constructors:
-        raise ValueError(f"no plug-in is registered as {name!r}: {', '.join(sorted(constructors)) or 'there are none'}")
     sections = read_sections(config.get("secrets"), constructors)
     configured = [known for known in sorted(constructors) if known in sections and name in (None, known)]
-    if not configured:
-        raise ValueError(f"config has no {f'secrets.{name}' if name else 'section for any registered plug-in'}")
-
     sources = [read_source(key, source, plugins) for key, source in (sections.get("sources") or {}).items()]
     examples = {chosen: [source for source in sources if source.provider == chosen] for chosen in configured}
-    if not any(examples.values()):
+    if configured and alone and not any(examples.values()):
         raise ValueError(
             f"no entry of secrets.sources has provider {' or '.join(configured)}, so there is none to read"
         )
@@ -423,6 +608,44 @@ def run(plugins: Plugins, config: Mapping[str, Any], name: str | None = None) ->
             raise _Skipped("no entry of secrets.sources names it")
         return _SecretsCheck(constructors[chosen](lower_keys(sections[chosen])), examples[chosen], None)
 
+    return {chosen: functools.partial(build, chosen) for chosen in configured}
+
+
+def run(
+    plugins: Plugins, config: Mapping[str, Any], name: str | None = None, *, app_name: str = "app"
+) -> list[CheckResult]:
+    """Check the plug-ins an app registered, each built from the app's own config.
+
+    A secrets provider's examples are the entries of ``secrets.sources`` that name it. One that none names has
+    every check skipped. A metrics backend sends what the check records to wherever config points it.
+
+    Args:
+        plugins: The app's plug-ins.
+        config: The app's loaded config.
+        name: The one to check. None checks every one the config picks or has a section for.
+        app_name: What a metrics backend is told the app is called.
+
+    Returns:
+        One result a check.
+
+    Raises:
+        ValueError: The config is one ``SecretsManager.from_config`` refuses, or there is nothing to check: no
+            such plug-in, no section for it, or no source that names one.
+    """
+    parts = {"metrics": plugins.metrics, "secrets": plugins.secrets}
+    known = sorted({*plugins.metrics, *plugins.secrets})
+    if name is not None and name not in known:
+        raise ValueError(f"no plug-in is registered as {name!r}: {', '.join(known) or 'there are none'}")
+    metrics_found = _metrics_to_check(plugins, config, name, app_name) if plugins.metrics else {}
+    secrets_found = _secrets_to_check(plugins, config, name, alone=not metrics_found) if plugins.secrets else {}
+    if not metrics_found and not secrets_found:
+        # The backend that replaces opentelemetry reads metrics.otel.
+        key = "otel" if name == "opentelemetry" else name
+        wanted = " or ".join(f"{part}.{key}" for part, registered in parts.items() if name in registered)
+        raise ValueError(f"config has no {wanted or 'section for any registered plug-in'}")
     return [
-        result for chosen in configured for result in _outcomes("secrets", chosen, functools.partial(build, chosen))
+        result
+        for part, found in (("metrics", metrics_found), ("secrets", secrets_found))
+        for chosen, build in found.items()
+        for result in _outcomes(part, chosen, build)
     ]

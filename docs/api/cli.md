@@ -42,7 +42,7 @@ my-service version              # print version
 my-service config-check         # validate config and exit
 my-service config-schema        # write the config schema and capability catalogue
 my-service generate-artefacts   # write the contract JSON + runtime Dockerfile
-my-service plugins check        # check your own secrets providers, once the app overrides plugins()
+my-service plugins check        # check your own plug-ins, once the app overrides plugins()
 my-service --help               # also what my-service prints with no subcommand
 ```
 

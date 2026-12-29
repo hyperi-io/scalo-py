@@ -31,7 +31,7 @@ Configuration (settings.yaml):
 from .._env_compat import metric_prefix, set_metric_prefix
 
 # Primary API (backend-agnostic)
-from .base import NoOpMetric
+from .base import MetricsBackend, NoOpMetric
 from .cardinality import CardinalityTracker
 
 # Metric groups (composable structs matching scalo-rs)
@@ -64,6 +64,7 @@ __all__ = [
     "ConsumerMetrics",
     "ContainerMetrics",
     "HTTPMetrics",
+    "MetricsBackend",
     "MetricsManager",
     "NoOpMetric",
     "NullMetricsManager",
