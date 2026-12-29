@@ -4,6 +4,12 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.64 -- A systemd service's own limits are reported (BEHAVIOUR CHANGE)
+
+`container_memory_limit_bytes`, `container_memory_usage_bytes` and the other `container_*` metrics now read `MemoryMax` and `CPUQuota` on a systemd service or a slice above it, as scalo-rs 2.15.1 does. They were read where a container has them, so a service had none. See [core-pillars/metrics.md](core-pillars/metrics.md).
+
+**Consumer adjustment** -- on the Prometheus backend, a service with either limit that registers a `container_*` metric of its own under one of these names renames or drops it, or it fails at start with `ValueError`. A dashboard that takes `container_*` to mean a container needs another test for one.
+
 ## 2.32.64 -- Each certificate near its expiry has its own warning (BEHAVIOUR CHANGE)
 
 A TLS listener warned once a day about the first certificate to expire and counted the others. Each one within 30 days of its expiry now has a warning a day, as in scalo-rs 2.15.1. A reload doesn't repeat it, though a new certificate near its expiry gets one at once.

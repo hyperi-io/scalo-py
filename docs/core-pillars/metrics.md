@@ -286,10 +286,12 @@ The two backends register different sets.
 - `process_memory_rss_bytes`, `process_memory_vms_bytes`, `process_memory_percent`
 - `process_threads_total`, `process_fds_open`, `process_uptime_seconds`
 
-In a container it adds `container_memory_limit_bytes`, `container_memory_usage_bytes`,
+In a container, or a systemd service with a memory or CPU limit, it adds `container_memory_limit_bytes`, `container_memory_usage_bytes`,
 `container_memory_available_bytes`, `container_memory_pressure_percent`,
 `container_oom_kills_total`, `container_cpu_quota` and
-`container_cpu_throttled_seconds_total`, read from the cgroups v2 files under `/sys/fs/cgroup/`.
+`container_cpu_throttled_seconds_total`, read from the cgroups v2 files under `/sys/fs/cgroup/`. Each
+comes from the cgroup with the lowest limit, the service's own or a slice above it. A service with only one
+of the two limits as it starts has that one's metrics alone.
 
 **OpenTelemetry backend.** `ResourceMetrics` (`scalo.metrics.groups`), which `ServiceApp`
 registers automatically. It reads each value fresh at every collection and pushes it over OTLP
@@ -297,7 +299,7 @@ as a gauge, under the bare names scalo-rs uses:
 
 - `process_cpu_seconds_total`, `process_resident_memory_bytes`, `process_virtual_memory_bytes`
 - `process_open_fds` (Linux only), `process_start_time_seconds`
-- in a cgroup: `container_memory_usage_bytes`, `container_memory_limit_bytes` (unlimited is
+- in a cgroup, from the one with the lowest limit: `container_memory_usage_bytes`, `container_memory_limit_bytes` (unlimited is
   2^64 - 1, as scalo-rs reports it), `container_cpu_limit_cores`
 
 Registering them unregisters prometheus_client's default process collector, so `/metrics`

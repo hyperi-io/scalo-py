@@ -59,6 +59,7 @@ from typing import Any
 
 from ..logger import logger
 from ..runtime import RuntimeEnvironment
+from ._cgroup import Cgroups, cpu_cores, is_unlimited, memory_max
 from .base import NoOpMetric
 
 # psutil lives in the optional `[metrics]` extra (alongside prometheus_client).
@@ -273,7 +274,7 @@ class ProcessMetrics:
 
 
 class ContainerMetrics:
-    """Container-specific metrics (cgroups v2).
+    """Memory and CPU of a container, or of a systemd service with a limit (cgroups v2).
 
     Provides:
     - Memory limit and usage
@@ -301,67 +302,76 @@ class ContainerMetrics:
         runtime_env = RuntimeEnvironment(app_name)
         self.is_container, self.detection_method = runtime_env._is_container()
 
-        if not self.is_container:
-            logger.info("Not in container - container metrics disabled")
+        self._cgroups = Cgroups()
+        self._memory_cgroup, self._cpu_cgroup = self._cgroups.memory(), self._cgroups.cpu()
+        has_memory = self.is_container or memory_max(self._memory_cgroup) is not None
+        has_cpu = self.is_container or cpu_cores(self._cpu_cgroup) is not None
+        if not has_memory and not has_cpu:
+            logger.info("Not in a container or under a cgroup limit - container metrics disabled")
             self.enabled = False
             return
 
+        # The background loop and an app's own update() would each count one kill.
+        self._updating = threading.Lock()
         self._memory_limit_bytes_value: int | None = None
         self._prev_throttled_usec: int = 0
         self._prev_oom_kills: int = 0
+
+        # A gauge nothing sets would export 0, so one with no limit to read stays off the registry.
+        memory_registry = self.registry if has_memory else None
+        cpu_registry = self.registry if has_cpu else None
 
         # Container memory metrics
         self.memory_limit_bytes = Gauge(
             "container_memory_limit_bytes",
             "Container memory limit in bytes",
-            registry=self.registry,
+            registry=memory_registry,
         )
 
         self.memory_usage_bytes = Gauge(
             "container_memory_usage_bytes",
             "Container memory usage in bytes",
-            registry=self.registry,
+            registry=memory_registry,
         )
 
         self.memory_available_bytes = Gauge(
             "container_memory_available_bytes",
             "Container memory available in bytes",
-            registry=self.registry,
+            registry=memory_registry,
         )
 
         self.memory_pressure_percent = Gauge(
             "container_memory_pressure_percent",
             "Memory usage as percentage of limit",
-            registry=self.registry,
+            registry=memory_registry,
         )
 
         # OOM detection
         self.oom_kills_total = Counter(
             "container_oom_kills_total",
             "Number of OOM kills detected",
-            registry=self.registry,
+            registry=memory_registry,
         )
 
         # CPU metrics
         self.cpu_quota = Gauge(
             "container_cpu_quota",
             "Container CPU quota (number of cores)",
-            registry=self.registry,
+            registry=cpu_registry,
         )
 
         self.cpu_throttled_seconds_total = Counter(
             "container_cpu_throttled_seconds_total",
             "Total time CPU was throttled in seconds",
-            registry=self.registry,
+            registry=cpu_registry,
         )
 
-        # Initialize static metrics
         self._read_container_limits()
 
         logger.info("Container metrics initialized")
 
     def _read_container_limits(self):
-        """Read static container limits from cgroups v2."""
+        """Read container limits from cgroups v2."""
         if not self.enabled:
             return
 
@@ -381,60 +391,47 @@ class ContainerMetrics:
             logger.warning(f"Failed to read container limits: {e}")
 
     def _read_cgroup_memory_limit(self) -> int | None:
-        """Read memory limit from cgroups v2."""
-        try:
-            with open("/sys/fs/cgroup/memory.max", encoding="utf-8") as f:
-                limit_str = f.read().strip()
-
-            if limit_str == "max":
-                # No limit, use system memory
-                return psutil.virtual_memory().total
-
-            limit = int(limit_str)
-            if limit >= (1 << 63):  # Very large number = no limit
-                return psutil.virtual_memory().total
-
-            return limit
-
-        except FileNotFoundError, ValueError, PermissionError:
-            return None
+        """Read the memory limit, the host's memory where a cgroup has none."""
+        limit = memory_max(self._memory_cgroup)
+        # A limit this large is none.
+        if is_unlimited(self._memory_cgroup / "memory.max") or (limit is not None and limit >= 1 << 63):
+            return psutil.virtual_memory().total
+        return limit
 
     def _read_cgroup_memory_usage(self) -> int | None:
         """Read current memory usage from cgroups v2."""
         try:
-            with open("/sys/fs/cgroup/memory.current", encoding="utf-8") as f:
-                usage_str = f.read().strip()
-            return int(usage_str)
-        except FileNotFoundError, ValueError, PermissionError:
+            return int((self._memory_cgroup / "memory.current").read_text(encoding="utf-8"))
+        except OSError, ValueError:
             return None
 
     def _read_cgroup_cpu_quota(self) -> float | None:
-        """Read CPU quota from cgroups v2."""
-        try:
-            with open("/sys/fs/cgroup/cpu.max", encoding="utf-8") as f:
-                cpu_max = f.read().strip()
+        """Read the CPU quota in cores, every core the host has where a cgroup has none."""
+        if is_unlimited(self._cpu_cgroup / "cpu.max"):
+            return float(psutil.cpu_count())
+        return cpu_cores(self._cpu_cgroup)
 
-            # cgroup v2 writes "max <period>" where there is no limit.
-            if cpu_max.split()[:1] == ["max"]:
-                return float(psutil.cpu_count())
-
-            if " " in cpu_max:
-                quota, period = cpu_max.split()
-                quota = int(quota)
-                period = int(period)
-                return quota / period
-
-            return None
-
-        except FileNotFoundError, ValueError, PermissionError:
-            return None
+    def _follow_limits(self) -> None:
+        """Read the limits again, from another cgroup when a change to a running service made it the lowest."""
+        memory, cpu = self._cgroups.memory(), self._cgroups.cpu()
+        if memory != self._memory_cgroup:
+            self._memory_cgroup = memory
+            self._prev_oom_kills = self._read_memory_events_oom_kill() or 0
+        if cpu != self._cpu_cgroup:
+            self._cpu_cgroup = cpu
+            self._prev_throttled_usec = self._read_cgroup_cpu_stats().get("throttled_usec", 0)
+        self._read_container_limits()
 
     def update(self):
         """Update container metrics (call periodically)."""
-        if not self.enabled:
-            return
+        if self.enabled:
+            with self._updating:
+                self._update()
 
+    def _update(self) -> None:
         try:
+            self._follow_limits()
+
             # Memory metrics
             memory_usage = self._read_cgroup_memory_usage()
             if memory_usage is not None:
@@ -477,7 +474,7 @@ class ContainerMetrics:
         """Read cpu.stat (cgroups v2)."""
         stats: dict[str, int] = {}
         try:
-            with open("/sys/fs/cgroup/cpu.stat", encoding="utf-8") as f:
+            with (self._cpu_cgroup / "cpu.stat").open(encoding="utf-8") as f:
                 for line in f:
                     if " " not in line:
                         continue
@@ -493,7 +490,7 @@ class ContainerMetrics:
     def _read_memory_events_oom_kill(self) -> int | None:
         """Read oom_kill counter from memory.events (cgroups v2)."""
         try:
-            with open("/sys/fs/cgroup/memory.events", encoding="utf-8") as f:
+            with (self._memory_cgroup / "memory.events").open(encoding="utf-8") as f:
                 for line in f:
                     if line.startswith("oom_kill"):
                         _, value = line.strip().split(" ", 1)

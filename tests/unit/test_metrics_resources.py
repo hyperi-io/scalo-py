@@ -46,6 +46,77 @@ def test_cgroup_v2_reports_usage_limit_and_cpu_quota(tmp_path: Path):
     assert resources.container_cpu_limit_cores() == 1.5
 
 
+@pytest.mark.parametrize(
+    ("own", "want"),
+    [
+        pytest.param("0::/app.slice/my.service", "app.slice", id="service-in-a-slice"),
+        pytest.param(
+            "5:memory:/x\n1:name=systemd:/y\n0::/app.slice/my.service",
+            "app.slice",
+            id="hybrid",
+        ),
+        pytest.param("0::/", "", id="container"),
+        pytest.param("0::/docker/abc", "", id="named-by-the-host"),
+        pytest.param("0::/../app.slice", "", id="above-its-namespace"),
+        pytest.param("0::/app.slice/my.service (deleted)", "", id="deleted"),
+        pytest.param("4:memory:/app.slice", "", id="v1-only"),
+        pytest.param("", "", id="unreadable"),
+    ],
+)
+def test_the_lowest_limit_above_the_process_is_reported(tmp_path: Path, monkeypatch, own: str, want: str):
+    """Each level has its own numbers, so the reading says which one it came from."""
+    levels = {"": 1, "app.slice": 2, "app.slice/my.service": 3}
+    memory = {"": 900, "app.slice": 300, "app.slice/my.service": 500}
+    cores = {"": 9, "app.slice": 3, "app.slice/my.service": 5}
+    files = {"cgroup.controllers": ""} | ({"own": own} if own else {})
+    for level, usage in levels.items():
+        # The slice's quota is the lowest in cores and the highest as written.
+        period = 1_000_000 if level == "app.slice" else 100_000
+        files |= {
+            f"{level}/memory.max".lstrip("/"): str(memory[level]),
+            f"{level}/memory.current".lstrip("/"): str(usage),
+            f"{level}/cpu.max".lstrip("/"): f"{cores[level] * period} {period}",
+        }
+    mount = tmp_path / "mount"
+    _write(files=files, root=mount)
+    # Beside the mount, where `..` leads.
+    _write(files={"app.slice/memory.max": "1", "app.slice/cpu.max": "1 100000"}, root=tmp_path)
+    monkeypatch.setattr("scalo.metrics._cgroup.OWN_CGROUP", mount / "own")
+    resources = _resources(cgroup_root=mount)
+
+    assert resources.container_memory_limit_bytes() == memory[want]
+    assert resources.container_memory_usage_bytes() == levels[want]
+    assert resources.container_cpu_limit_cores() == cores[want]
+
+    if want:
+        # A limit changed on a running service moves that reading alone. The process's own cgroup wins a tie.
+        _write(files={"app.slice/my.service/memory.max": str(memory["app.slice"])}, root=mount)
+        assert resources.container_memory_limit_bytes() == memory["app.slice"]
+        assert resources.container_memory_usage_bytes() == levels["app.slice/my.service"]
+        assert resources.container_cpu_limit_cores() == cores["app.slice"]
+        _write(files={"app.slice/my.service/cpu.max": "100000 100000"}, root=mount)
+        assert resources.container_cpu_limit_cores() == 1
+
+
+def test_a_service_with_no_limit_reports_nothing(tmp_path: Path, monkeypatch):
+    service = "app.slice/my.service"
+    files = {f"{service}/memory.max": "max", f"{service}/memory.current": "4096", f"{service}/cpu.max": "max 100000"}
+    _write(files=files | {"cgroup.controllers": "", "own": f"0::/{service}"}, root=tmp_path)
+    monkeypatch.setattr("scalo.metrics._cgroup.OWN_CGROUP", tmp_path / "own")
+    resources = _resources(cgroup_root=tmp_path)
+
+    assert resources.container_memory_limit_bytes() is None
+    assert resources.container_memory_usage_bytes() is None
+    assert resources.container_cpu_limit_cores() is None
+
+
+@pytest.mark.parametrize("quota", ["100000", "a b", "100000 0", "-1 100000"])
+def test_a_cpu_quota_that_makes_no_sense_reports_nothing(tmp_path: Path, quota: str):
+    _write(files={"cgroup.controllers": "", "cpu.max": f"{quota}\n"}, root=tmp_path)
+
+    assert _resources(cgroup_root=tmp_path).container_cpu_limit_cores() is None
+
+
 def test_an_unlimited_cgroup_v2_reports_the_rust_sentinel_and_no_cpu_quota(tmp_path: Path):
     _write(
         files={"cgroup.controllers": "", "cpu.max": "max 100000\n", "memory.current": "4096\n", "memory.max": "max\n"},
