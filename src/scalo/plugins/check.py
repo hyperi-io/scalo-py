@@ -28,6 +28,8 @@ import functools
 import importlib.resources
 import json
 import re
+import subprocess
+import sys
 import threading
 import traceback
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
@@ -51,9 +53,10 @@ from scalo.secrets.manager import check_options, options_key, read_sections, rea
 from scalo.secrets.providers.base import json_key, read_async
 
 if TYPE_CHECKING:
+    from scalo.kafka import KafkaProvider
     from scalo.metrics import MetricsBackend
 
-__all__ = ["CheckResult", "Outcome", "metrics", "run", "secrets"]
+__all__ = ["CheckResult", "Outcome", "kafka", "metrics", "run", "secrets"]
 
 _AT_ONCE = 20
 _START_TIMEOUT_SECONDS = 60
@@ -173,7 +176,9 @@ class _Checks:
 
     needed: ClassVar[str | None] = None
     """The check the others are skipped without."""
-    last: ClassVar[str]
+    unmet: ClassVar[str] = "no example could be read"
+    """Why the others are skipped when that one fails."""
+    last: ClassVar[str | None] = None
     """The check that ends the plug-in, and always runs."""
 
 
@@ -486,6 +491,97 @@ class _MetricsCheck(_Checks):
         self._backend.counter("scalo_check_plain_total", "Plug-in check").inc()
 
 
+_PROTOCOLS = frozenset({"PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL"})
+_MECHANISMS = frozenset({"", "GSSAPI", "OAUTHBEARER", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"})
+_BUILD_A_CLIENT = """
+import json, sys
+given = json.load(sys.stdin)
+sys.path[:] = given["path"]
+from confluent_kafka import KafkaException
+from confluent_kafka.admin import AdminClient
+try:
+    AdminClient(given["settings"])
+except KafkaException as error:
+    print(error.args[0].str())
+"""
+
+
+class _KafkaCheck(_Checks):
+    """The checks of a Kafka provider. None of them connects to a broker."""
+
+    needed = "auth"
+    unmet = "its auth isn't sound"
+
+    def __init__(self, provider: KafkaProvider):
+        self._provider = provider
+
+    def auth(self) -> None:
+        from scalo.kafka.providers import KafkaProviderError, validate
+
+        match self._provider.auth():
+            case (str(protocol), str(mechanism)):
+                if protocol not in _PROTOCOLS or mechanism not in _MECHANISMS:
+                    # A provider that returns the login itself would have it quoted here.
+                    raise _Broken("auth must return a security.protocol and a sasl.mechanism that Kafka has")
+                try:
+                    validate(security_protocol=protocol, sasl_mechanism=mechanism)
+                except KafkaProviderError as error:
+                    raise _Broken(str(error)) from error
+            case _:
+                raise _Broken("auth must return a security.protocol and a sasl.mechanism, both strings")
+
+    def facts(self) -> None:
+        from scalo.kafka.providers import AuthKind, MetadataMode, ProviderCapabilities, SchemaRegistry
+
+        facts = self._provider.capabilities()
+        for given, wanted in (
+            (facts, ProviderCapabilities),
+            (getattr(facts, "auth_kind", None), AuthKind),
+            (self._provider.metadata_mode(), MetadataMode),
+            (self._provider.schema_registry(), SchemaRegistry),
+        ):
+            if not isinstance(given, wanted):
+                raise _Broken(f"it gave a {type(given).__name__} where {wanted.__name__} belongs")
+        protocol, mechanism = self._provider.auth()
+        kind = {"": AuthKind.NONE, "OAUTHBEARER": AuthKind.IAM}.get(mechanism, AuthKind.USER_PASSWORD)
+        if facts.auth_kind is not kind:
+            raise _Broken(f"auth_kind is {facts.auth_kind.name}, and its auth makes it {kind.name}")
+        if facts.requires_tls and "SSL" not in protocol:
+            raise _Broken(f"requires_tls is set, and {protocol} runs none")
+
+    def overrides(self) -> None:
+        from scalo.kafka.providers import KafkaProviderError, tuning
+
+        try:
+            tuning(self._provider)
+        except KafkaProviderError as error:
+            raise _Broken(str(error)) from error
+
+    def client(self) -> None:
+        from scalo.kafka.providers import KafkaProviderError, tuning
+
+        protocol, mechanism = self._provider.auth()
+        login = {"sasl.mechanisms": mechanism, "sasl.username": "check", "sasl.password": "check"} if mechanism else {}
+        try:
+            settings = {**tuning(self._provider), "security.protocol": protocol, **login}
+        except KafkaProviderError:
+            raise _Skipped("its overrides broke a rule") from None
+        # The first client in a process sets the TLS versions and suites of every later one.
+        ran = subprocess.run(
+            [sys.executable, "-c", _BUILD_A_CLIENT],
+            input=json.dumps({"path": sys.path, "settings": settings}),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_START_TIMEOUT_SECONDS,
+            check=True,
+        )
+        if ran.stdout:
+            named = [key for key in settings if f'"{key}"' in ran.stdout or f"`{key}`" in ran.stdout]
+            raise _Broken(f"it doesn't take {' with '.join(named) or 'them'}")
+
+
 def _where(error: Exception) -> str:
     """Name an error, those under it and the line that raised it, but none of its text, which can hold a secret."""
     raised = traceback.extract_tb(error.__traceback__)[-1]
@@ -516,7 +612,7 @@ def _outcomes(part: str, name: str, build: Callable[[], _Checks]) -> list[CheckR
         ends: dict[str, tuple[Outcome, str]] = {}
         for check_id in sentences:
             if check_id != checks.last and ends.get(checks.needed or "", ended)[0] is Outcome.FAILED:
-                ends[check_id] = Outcome.SKIPPED, "no example could be read"
+                ends[check_id] = Outcome.SKIPPED, checks.unmet
             else:
                 ends[check_id] = _end(getattr(checks, check_id))
     else:
@@ -562,6 +658,19 @@ def metrics(backend: MetricsBackend, *, name: str | None = None) -> list[CheckRe
         One result a check.
     """
     return _outcomes("metrics", name or type(backend).__name__, lambda: _MetricsCheck(backend))
+
+
+def kafka(provider: KafkaProvider, *, name: str | None = None) -> list[CheckResult]:
+    """Check a Kafka provider, connecting to no broker.
+
+    Args:
+        provider: The provider.
+        name: What to call it in the results. None takes the provider's own name.
+
+    Returns:
+        One result a check.
+    """
+    return _outcomes("kafka", name or provider.name(), lambda: _KafkaCheck(provider))
 
 
 def _metrics_to_check(
@@ -617,7 +726,7 @@ def run(
     """Check the plug-ins an app registered, each built from the app's own config.
 
     A secrets provider's examples are the entries of ``secrets.sources`` that name it. One that none names has
-    every check skipped. A metrics backend sends what the check records to wherever config points it.
+    every check skipped. A Kafka provider has no section, so every one is checked. A metrics backend sends what the check records to wherever config points it.
 
     Args:
         plugins: The app's plug-ins.
@@ -632,20 +741,29 @@ def run(
         ValueError: The config is one ``SecretsManager.from_config`` refuses, or there is nothing to check: no
             such plug-in, no section for it, or no source that names one.
     """
-    parts = {"metrics": plugins.metrics, "secrets": plugins.secrets}
-    known = sorted({*plugins.metrics, *plugins.secrets})
+    parts = {"kafka": plugins.kafka, "metrics": plugins.metrics, "secrets": plugins.secrets}
+    known = sorted({registered for part in parts.values() for registered in part})
     if name is not None and name not in known:
         raise ValueError(f"no plug-in is registered as {name!r}: {', '.join(known) or 'there are none'}")
-    metrics_found = _metrics_to_check(plugins, config, name, app_name) if plugins.metrics else {}
-    secrets_found = _secrets_to_check(plugins, config, name, alone=not metrics_found) if plugins.secrets else {}
-    if not metrics_found and not secrets_found:
+    found: dict[str, dict[str, Callable[[], _Checks]]] = {
+        "kafka": {
+            known: functools.partial(_KafkaCheck, provider)
+            for known, provider in sorted(plugins.kafka.items())
+            if name in (None, known)
+        }
+    }
+    if plugins.metrics:
+        found["metrics"] = _metrics_to_check(plugins, config, name, app_name)
+    if plugins.secrets:
+        found["secrets"] = _secrets_to_check(plugins, config, name, alone=not any(found.values()))
+    if not any(found.values()):
         # The backend that replaces opentelemetry reads metrics.otel.
-        key = "otel" if name == "opentelemetry" else name
-        wanted = " or ".join(f"{part}.{key}" for part, registered in parts.items() if name in registered)
+        keys = {(part, name): f"{part}.{name}" for part in parts} | {("metrics", "opentelemetry"): "metrics.otel"}
+        wanted = " or ".join(keys[part, name] for part, registered in parts.items() if name in registered)
         raise ValueError(f"config has no {wanted or 'section for any registered plug-in'}")
     return [
         result
-        for part, found in (("metrics", metrics_found), ("secrets", secrets_found))
-        for chosen, build in found.items()
+        for part, builds in found.items()
+        for chosen, build in builds.items()
         for result in _outcomes(part, chosen, build)
     ]

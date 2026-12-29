@@ -40,6 +40,12 @@ An `on_change` callback never fired for a table whose file first appeared after 
 
 **Consumer adjustment** -- a callback that relied on the first version of a new file being silent now gets it.
 
+## 2.32.65 -- A Kafka provider from your own project (additive)
+
+`Plugins.register_kafka` adds a `KafkaProvider` that `provider_config` and the tool configs find by name, given `plugins=`. `plugins check` tests it. See [api/plugins.md](api/plugins.md).
+
+`provider_config` and `emit_librdkafka_properties` now include a provider's `transport_overrides()`. No built-in has any. `validate` reads the protocol and mechanism in any case, and refuses `SASL_PLAINTEXT` without a mechanism as it does `SASL_SSL`.
+
 ## 2.32.65 -- A metrics backend from your own project (additive)
 
 `Plugins.register_metrics` adds a backend that `metrics.backend` picks by name, and `plugins check` tests it. `MetricsBackend` is exported from `scalo.metrics`, and a subclass needs only `counter`, `gauge` and `histogram`. See [api/plugins.md](api/plugins.md).
