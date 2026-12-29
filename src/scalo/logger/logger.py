@@ -587,6 +587,11 @@ def _current_scrubber() -> _Scrubber:
     return _span_scrubber
 
 
+def scrub_as_logged(text: str) -> str:
+    """Return ``text`` as the scrubber ``setup()`` resolved leaves it, or unchanged before any setup."""
+    return text if _span_scrubber is None else _span_scrubber.scrub(text)
+
+
 def _scrubbed_fields(scrubber: _Scrubber, fields: Mapping[Any, Any], *, names_only: bool) -> Any:
     """Return ``fields`` as scrubbed JSON-native data, a credential name's value masked even with ``names_only``."""
     if isinstance(scrubber, ValueScrubber):

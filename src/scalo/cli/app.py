@@ -1184,9 +1184,11 @@ def _stderr_scrubber() -> Callable[[str], str]:
 
 
 def _scrubbed(message: str) -> str:
-    """``message`` through the default scrubber, or a placeholder when the scrubber itself fails."""
+    """``message`` through the default scrubber then the app's own, or a placeholder when either fails."""
     try:
-        return _stderr_scrubber()(message)
+        from scalo.logger.logger import scrub_as_logged
+
+        return scrub_as_logged(_stderr_scrubber()(message))
     except Exception as exc:
         return f"(message withheld: the scrubber failed with {type(exc).__name__})"
 

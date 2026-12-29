@@ -15,10 +15,9 @@ process-wide settings that ``setup()`` falls back on.
 import pytest
 import yaml
 from common.fake_secrets import github_classic_pat
-from common.log_capture import LOGGER_ENV_VARS, StreamDouble, preserved_stdlib_logging
-from loguru import logger
+from common.log_capture import StreamDouble, plain
 
-from scalo.cli import ServiceApp, VersionInfo
+from scalo.cli import ServiceApp, ServiceError, VersionInfo
 
 GITHUB_TOKEN = github_classic_pat()
 EMAIL = "someone@example.com"
@@ -42,14 +41,10 @@ class _ScrubConfigApp(ServiceApp):
 
 
 @pytest.fixture(autouse=True)
-def _isolate(monkeypatch):
-    for name in LOGGER_ENV_VARS:
-        monkeypatch.delenv(name, raising=False)
+def _isolate(own_logger, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     # The app's env prefix applies to the control variable, so the bare name is not read.
     monkeypatch.setenv("SCRUBCFG_LOG_ENQUEUE", "0")
-    with preserved_stdlib_logging():
-        yield
-        logger.remove()
 
 
 def _run_capturing_stderr(monkeypatch, argv: list[str]) -> str:
@@ -70,6 +65,7 @@ def _config_file(tmp_path, scrub: dict) -> str:
 def test_without_a_scrub_section_both_the_secret_and_the_email_are_scrubbed(monkeypatch):
     output = _run_capturing_stderr(monkeypatch, ["run"])
 
+    assert "push with [GITHUB_PAT_REDACTED] for [EMAIL_REDACTED]" in output
     assert GITHUB_TOKEN not in output
     assert EMAIL not in output
 
@@ -103,6 +99,28 @@ def test_a_malformed_scrub_section_stops_startup_even_when_it_is_falsy(monkeypat
         _ScrubConfigApp().cli(["run", "--config", str(path)])
 
     assert exc.value.code == 1
+
+
+@pytest.mark.parametrize(
+    ("scrub", "raised", "printed"),
+    [
+        pytest.param({"pii": {"regions": ["au"]}}, "tfn 123 456 782", "tfn [AU_TFN_REDACTED]", id="the-apps-rules"),
+        pytest.param({"enabled": False}, GITHUB_TOKEN, "[GITHUB_PAT_REDACTED]", id="the-default-rules-when-off"),
+    ],
+)
+def test_an_error_printed_to_stderr_is_masked(monkeypatch, tmp_path, scrub, raised, printed):
+    class _Fails(_ScrubConfigApp):
+        def run_service(self, config) -> None:
+            raise ServiceError(f"refused {raised}")
+
+    stream = StreamDouble(tty=False)
+    monkeypatch.setattr("sys.stderr", stream)
+    with pytest.raises(SystemExit) as exc:
+        _Fails().cli(["run", "--config", _config_file(tmp_path, scrub)])
+
+    assert exc.value.code == 1
+    assert f"refused {printed}" in " ".join(plain(stream.getvalue()).split())
+    assert raised not in stream.getvalue()
 
 
 def test_the_apps_env_prefix_reaches_the_scrubber(monkeypatch):
