@@ -1,14 +1,20 @@
 """Tests for DirectoryConfigStore."""
 
 import os
+import shutil
 import stat
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 import yaml
+from dulwich import porcelain as git
+from dulwich.repo import Repo
 
 from scalo.config import DirectoryConfigStore
+from scalo.logger import logger
 
 _AUTHOR = b"t <t@example.invalid>"
 
@@ -333,6 +339,94 @@ class TestWholeTables:
         assert store.get("added") == {"k": 1}
         assert changes == [{}]
         assert store.directory == config_dir.resolve()
+
+    def test_a_file_that_appears_after_the_first_read_tells_watchers(self, config_dir):
+        changes = []
+        store = DirectoryConfigStore(config_dir, refresh_interval=0)
+        for table in ("dfe-engine", "added"):
+            store.on_change(table, lambda table, data: changes.append((table, data)))
+        store.start()
+        assert changes == [], "the first read is not a change"
+
+        added = config_dir / "added.yaml"
+        for text in ("", "k: 1\n", None, "k: 1\n"):
+            added.unlink() if text is None else added.write_text(text)
+            store.refresh()
+            store.refresh()
+        assert changes == [("added", {"k": 1}), ("added", {}), ("added", {"k": 1})], "an empty new file is not a change"
+
+    def test_a_first_file_in_an_empty_directory_tells_watchers(self, tmp_path):
+        changes = []
+        store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+        store.on_change("added", lambda _table, data: changes.append(data))
+        store.start()
+        (tmp_path / "added.yaml").write_text("k: 1\n")
+        store.refresh()
+        assert changes == [{"k": 1}]
+
+    def test_a_push_prints_nothing_of_the_remote(self, tmp_path):
+        """dulwich's success line has the remote's URL, which can hold a token, and it keeps the streams it found at import."""
+        remote, work = tmp_path / "remote.git", tmp_path / "work"
+        remote.mkdir()
+        work.mkdir()
+        git.init(str(remote), bare=True).close()
+        with git.init(str(work)) as repo:
+            config = repo.get_config()
+            config.set((b"remote", b"origin"), b"url", str(remote).encode())
+            config.write_to_path()
+        push = (
+            "import sys; from scalo.config import DirectoryConfigStore; "
+            "DirectoryConfigStore(sys.argv[1], git_push=True).set('t', 'k', 1)"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", push, str(work)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=True,
+        )
+        with Repo(str(remote)) as pushed:
+            assert [ref for ref in pushed.get_refs() if ref.startswith(b"refs/heads/")]
+        assert str(remote) not in done.stdout + done.stderr
+        assert done.stdout == ""
+
+    @pytest.mark.skipif(
+        sys.platform == "win32" or shutil.which("git") is None, reason="the remote's hook runs under git's receive-pack"
+    )
+    def test_a_push_the_remote_refuses_is_an_error(self, tmp_path, monkeypatch):
+        """A protected branch answers a push with a status per ref, which dulwich raises nothing for."""
+        remote, work = tmp_path / "remote.git", tmp_path / "work"
+        remote.mkdir()
+        work.mkdir()
+        git.init(str(remote), bare=True).close()
+        hook = remote / "hooks" / "pre-receive"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        ssh = tmp_path / "ssh"
+        ssh.write_text('#!/bin/sh\nfor last; do :; done\neval "$last"\n')
+        ssh.chmod(0o755)
+        monkeypatch.setenv("GIT_SSH_COMMAND", str(ssh))
+        # A core.hooksPath of the host's own would skip the hook.
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        with git.init(str(work)) as repo:
+            config = repo.get_config()
+            config.set((b"remote", b"origin"), b"url", f"ssh://git@localhost{remote}".encode())
+            config.write_to_path()
+
+        lines = []
+        sink = logger.add(lambda line: lines.append(str(line)), level="DEBUG", format="{level} {message}")
+        try:
+            DirectoryConfigStore(work, git_push=True).set("t", "k", 1)
+        finally:
+            logger.remove(sink)
+        pushes = [line for line in lines if "Git push" in line]
+        assert len(pushes) == 1
+        assert pushes[0].startswith("ERROR ")
+        assert "pre-receive hook declined" in pushes[0]
 
 
 class TestCorruptYAML:
@@ -941,18 +1035,24 @@ def test_the_generated_env_file_is_readable_by_its_owner_alone(tmp_path):
     assert stat.S_IMODE((path / ".env").stat().st_mode) == 0o600
 
 
-def test_a_refresh_does_not_undo_a_write_made_while_it_read(tmp_path):
-    (tmp_path / "t.yaml").write_text("v: 1\n", encoding="utf-8")
+@pytest.mark.parametrize("new", [False, True], ids=["changed-file", "new-file"])
+def test_a_refresh_does_not_undo_a_write_made_while_it_read(tmp_path, new):
+    if not new:
+        (tmp_path / "t.yaml").write_text("v: 1\n", encoding="utf-8")
     seen: list[int] = []
+    waited: list[bool] = []
 
     class Racing(DirectoryConfigStore):
         race = False
+        writer = threading.Thread(target=lambda: store.set("t", "v", 3))
 
         def _parse_yaml(self, path, raw):
             parsed = DirectoryConfigStore._parse_yaml(path, raw)
             if self.race:
                 self.race = False
-                self.set("t", "v", 3)
+                self.writer.start()
+                self.writer.join(timeout=0.2)
+                waited.append(self.writer.is_alive())
             return parsed
 
     store = Racing(tmp_path, refresh_interval=0)
@@ -962,9 +1062,58 @@ def test_a_refresh_does_not_undo_a_write_made_while_it_read(tmp_path):
     store.race = True
 
     store.refresh()
+    store.writer.join()
 
+    assert waited == [True]
     assert store.get("t", "v") == 3
-    assert seen == [3]
+    assert seen[-1] == 3
+    assert len(seen) == len(set(seen)), "a watcher heard of one write twice"
+
+
+@pytest.mark.parametrize(
+    ("write", "last"),
+    [
+        (lambda store, table: store.set(table, "v", 3), {"v": 3}),
+        (lambda store, table: store.delete_table(table), {}),
+        (lambda store, table: store.put_table(table, {}), {}),
+    ],
+    ids=["set", "delete", "emptied"],
+)
+def test_a_callback_that_writes_leaves_the_newest_data_last(tmp_path, write, last):
+    """The writes come from another thread, which a callback run under the store's lock would block."""
+    for table in ("a", "b"):
+        (tmp_path / f"{table}.yaml").write_text("v: 1\n", encoding="utf-8")
+    store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    store.start()
+    seen: dict[str, list[dict]] = {"a": [], "b": []}
+    writers: list[threading.Thread] = []
+
+    def changed(table, data):
+        seen[table].append(data)
+        if not writers:  # The first table told of writes the other, whichever the refresh came to first.
+            writers.append(threading.Thread(target=write, args=(store, "ab"[table == "a"]), daemon=True))
+            writers[0].start()
+            writers[0].join(timeout=10)
+
+    for table in ("a", "b"):
+        store.on_change(table, changed)
+        (tmp_path / f"{table}.yaml").write_text("v: 2\n", encoding="utf-8")
+    store.refresh()
+
+    assert not writers[0].is_alive()
+    assert sorted(seen.values(), key=str) == sorted([[{"v": 2}], [last]], key=str)
+
+
+def test_an_empty_file_that_goes_is_not_a_change(tmp_path):
+    changes: list[dict] = []
+    store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    store.on_change("t", lambda _table, data: changes.append(data))
+    store.start()
+    (tmp_path / "t.yaml").touch()
+    store.refresh()
+    (tmp_path / "t.yaml").unlink()
+    store.refresh()
+    assert changes == []
 
 
 def test_a_table_with_both_suffixes_reads_the_file_it_writes(tmp_path):
@@ -1048,8 +1197,12 @@ def test_a_switched_branch_leaves_exactly_its_own_files(tmp_path):
 
     assert store.list_tables() == ["base"]
     assert (store.get("base", "v"), store.get("extra/only-staging")) == ("main", None)
+    changes = []
+    for table in ("base", "extra/only-staging"):
+        store.on_change(table, lambda table, data: changes.append((table, data)))
     store.switch_branch("staging")
     assert store.list_tables() == ["base", "extra/only-staging"]
+    assert sorted(changes) == [("base", {"v": "staging"}), ("extra/only-staging", {"v": 1})]
     assert store.get("base", "v") == "staging"
 
 

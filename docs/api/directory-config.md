@@ -139,7 +139,7 @@ def on_loader_change(table: str, data: dict) -> None:
 store.on_change("loaders/ingest-loader", on_loader_change)
 ```
 
-Callbacks fire from the polling thread when the new YAML parses successfully **and** the contents differ from what was cached. Callback exceptions are caught and logged at ERROR, so one bad callback doesn't break refresh for everyone else.
+Callbacks fire from the polling thread when the new YAML parses successfully **and** the contents differ from what was cached. A file that appears after the first read counts as a change, and what the first read finds doesn't. Callback exceptions are caught and logged at ERROR, so one bad callback doesn't break refresh for everyone else.
 
 They fire on `set()`, `delete()`, `put_table()` and `delete_table()`, from the calling thread, so a service can update its config and react in the same callback.
 
