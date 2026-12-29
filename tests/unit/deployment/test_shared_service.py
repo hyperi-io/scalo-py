@@ -51,7 +51,7 @@ _DOCKER_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 
 @pytest.fixture
 def suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Suite:
-    for key in ("HYPERI_TEST_CONTAINER_PREFIX", "HYPERI_TEST_DOCKER_BIND", "HYPERI_TEST_ENV_FILE"):
+    for key in [name for name in os.environ if name.startswith("HYPERI_TEST_")]:
         monkeypatch.delenv(key, raising=False)
     return Suite(repo="r", project_dir=tmp_path, run_dir=tmp_path / "run", log_dir=tmp_path / "log")
 
@@ -202,8 +202,7 @@ def test_pets_only_off_ci_and_outside_the_full_tier(monkeypatch, ci, tier, allow
 
 
 def test_process_start_tells_a_live_process_from_a_gone_one():
-    # One past pid_max is a pid the kernel never hands out.
-    never = int(Path("/proc/sys/kernel/pid_max").read_text(encoding="utf-8")) + 1
+    never = 2**22 + 1  # past the highest pid Linux or macOS hands out
     assert process_start(os.getpid())
     assert process_start(never) is None
 
