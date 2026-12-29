@@ -1173,7 +1173,7 @@ class TestKafkaAdminIntegration:
     def test_a_group_with_committed_offsets_is_reported(self, kafka_config, kafka_topics, shared_kafka):
         from confluent_kafka import Consumer, TopicPartition
 
-        from scalo.kafka import KafkaAdmin
+        from scalo.kafka import KafkaAdmin, KafkaAdminError
 
         topic = kafka_topics("admin-groups")
         group = shared_kafka.group_name("admin-groups")
@@ -1187,6 +1187,9 @@ class TestKafkaAdminIntegration:
             assert admin.group_offsets(group, topic, [0]) == {0: 0}
             state, members = admin.describe_group(group)
             assert (state, members) == ("empty", 0)
+            with pytest.raises(KafkaAdminError) as raised:
+                admin.committed_offsets(shared_kafka.topic_name("admin-groups-never"))
+            assert raised.value.code == "UNKNOWN_TOPIC_OR_PART"
 
     def test_admin_operations_context_manager(self, kafka_config):
         """Admin should work as context manager."""

@@ -23,6 +23,7 @@ import pytest
 from scalo.kafka import (
     AsyncKafkaClient,
     KafkaAdmin,
+    KafkaAdminError,
     KafkaClient,
     KafkaConsumer,
     KafkaTimeoutError,
@@ -94,6 +95,12 @@ def test_a_silent_broker_ends_the_call_with_a_timeout_error(silent_broker, call)
     raised = _ends(lambda: call(silent_broker))
     assert isinstance(raised, KafkaTimeoutError), f"expected KafkaTimeoutError, got {raised!r}"
     assert isinstance(raised, TimeoutError)
+
+
+def test_an_admin_call_that_gets_no_answer_raises_the_admin_error(silent_broker):
+    raised = _ends(lambda: KafkaAdmin(silent_broker).list_topic_names(timeout=0.5))
+    assert isinstance(raised, KafkaAdminError)
+    assert raised.code
 
 
 @pytest.mark.parametrize(

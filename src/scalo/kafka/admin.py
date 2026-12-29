@@ -26,7 +26,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal
 
-from confluent_kafka import ConsumerGroupTopicPartitions, KafkaException, TopicPartition
+from confluent_kafka import ConsumerGroupTopicPartitions, KafkaError, KafkaException, TopicPartition
 from confluent_kafka.admin import (
     AdminClient,
     AlterConfigOpType,
@@ -35,6 +35,7 @@ from confluent_kafka.admin import (
     NewPartitions,
     NewTopic,
     ResourceType,
+    TopicMetadata,
 )
 
 from scalo.kafka.offsets import offsets_for_times, watermarks
@@ -55,7 +56,7 @@ class KafkaAdminError(Exception):
         self.code = code
 
     @classmethod
-    def wrap(cls, message: str, error: BaseException) -> KafkaAdminError:
+    def wrap(cls, message: str, error: BaseException | KafkaError) -> KafkaAdminError:
         """Return ``message: error``, keeping the librdkafka error name ``error`` carries."""
         kafka_error = error.args[0] if isinstance(error, KafkaException) and error.args else error
         name = getattr(kafka_error, "name", None)
@@ -155,7 +156,13 @@ class KafkaAdmin:
 
     def list_topic_names(self, *, timeout: float = 10.0) -> set[str]:
         """Return every topic name on the cluster."""
-        return set(self._admin.list_topics(timeout=timeout).topics)
+        return set(self._topics(None, "Failed to list topics", timeout))
+
+    def _topics(self, topic: str | None, failure: str, timeout: float) -> dict[str, TopicMetadata]:
+        try:
+            return self._admin.list_topics(topic, timeout).topics
+        except Exception as e:
+            raise KafkaAdminError.wrap(failure, e) from e
 
     def broker_count(self, *, timeout: float = 10.0) -> int:
         """Return the brokers the cluster reports, the most a replication factor can be."""
@@ -172,8 +179,8 @@ class KafkaAdmin:
         """Return each consumer group's committed offsets on ``topic``, for the groups holding any.
 
         Raises:
-            KafkaAdminError: The broker couldn't list every group, since a group it left out could
-                be the one with records still to read.
+            KafkaAdminError: The broker couldn't be asked, has no such topic, or couldn't list every group,
+                since a group it left out could be the one with records still to read.
         """
         try:
             listed = self._admin.list_consumer_groups(request_timeout=timeout).result()
@@ -181,7 +188,13 @@ class KafkaAdmin:
             raise KafkaAdminError.wrap("Failed to list consumer groups", e) from e
         if listed.errors:
             raise KafkaAdminError.wrap("Failed to list every consumer group", listed.errors[0])
-        partitions = list(self._admin.list_topics(topic=topic, timeout=timeout).topics[topic].partitions)
+        failure = f"Failed to read the partitions of {topic}"
+        found = self._topics(topic, failure, timeout).get(topic)
+        if found is None:
+            raise KafkaAdminError(f"{failure}: the broker's answer leaves it out")
+        if found.error is not None:
+            raise KafkaAdminError.wrap(failure, found.error)
+        partitions = list(found.partitions)
         committed: dict[str, dict[int, int]] = {}
         for group in listed.valid or []:
             offsets = self.group_offsets(group.group_id, topic, partitions, timeout=timeout)
