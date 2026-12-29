@@ -16,6 +16,7 @@ test that calls it clears the first two and puts the third back afterwards.
 import io
 import json
 import logging
+import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -52,6 +53,11 @@ class StreamDouble(io.StringIO):
 
     def isatty(self) -> bool:
         return self._tty
+
+
+def plain(text: str) -> str:
+    """Return ``text`` without the colours a runner that sets ``FORCE_COLOR`` gets."""
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
 @contextmanager
