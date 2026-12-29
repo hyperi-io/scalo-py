@@ -4,6 +4,24 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.65 -- An unknown section under `secrets` is an error (BEHAVIOUR CHANGE)
+
+`SecretsManager.from_config` ignored a section it had no provider for, so a misspelt `openboa` failed at the first read. It now raises `ValueError` naming the section and the providers there are. A section or source key is read in any case, as an env var sets it.
+
+**Consumer adjustment** -- a service that passes `from_config` a dict with keys of its own takes them out first.
+
+## 2.32.65 -- Your own `SecretProvider` subclass needs a `cache_identity` to be cached on disk (BEHAVIOUR CHANGE)
+
+Two subclasses with none shared one disk cache entry, so one could read the other's secret. Such a provider is now cached in memory alone. One that has its own, a `FileProvider` subclass included, no longer shares entries with the built-in.
+
+**Consumer adjustment** -- give a subclass a `cache_identity` to have its disk cache back. After the upgrade its first read goes to the backend.
+
+## 2.32.65 -- Secrets providers from your own project (additive)
+
+`Plugins.register_secrets` adds a provider under a name config picks, and `plugins check` tests it. See [api/plugins.md](api/plugins.md).
+
+A `SecretProvider` subclass needs only `name` and `get_sync`. `ProviderType` is a `StrEnum`, and `SourceConfig.provider` may be a plug-in's name.
+
 ## 2.32.64 -- A systemd service's own limits are reported (BEHAVIOUR CHANGE)
 
 `container_memory_limit_bytes`, `container_memory_usage_bytes` and the other `container_*` metrics now read `MemoryMax` and `CPUQuota` on a systemd service or a slice above it, as scalo-rs 2.15.1 does. They were read where a container has them, so a service had none. See [core-pillars/metrics.md](core-pillars/metrics.md).

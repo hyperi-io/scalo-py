@@ -109,6 +109,8 @@ Each exception and when it is raised:
 
 `SecretVersionNotFoundError` -- `get_version()` for unknown version
 
+`OperationNotSupportedError` -- an operation a plug-in leaves out
+
 `VersioningNotSupportedError` -- versioned op on file/kubernetes
 
 `CacheError` -- a refused disk cache configuration (such as `allow_plaintext_disk_cache` in production) or an envelope seal or open failure. Disk read and write errors log a warning

@@ -3,15 +3,15 @@
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from enum import Enum
-from typing import Callable
+from enum import StrEnum
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from scalo.crypto.exception import TlsException
 
 
-class ProviderType(Enum):
-    """Secret provider types."""
+class ProviderType(StrEnum):
+    """The secret providers scalo has, by the config section each reads."""
 
     FILE = "file"
     OPENBAO = "openbao"
@@ -20,6 +20,10 @@ class ProviderType(Enum):
     GCP = "gcp"
     AZURE = "azure"
     KUBERNETES = "kubernetes"
+
+
+# The keys of the ``secrets`` section that name no provider.
+SECRETS_SETTINGS = frozenset({"batch_concurrency", "cache", "env_prefix", "sources"})
 
 
 def clean_credential(value: object, name: str) -> str | None:
@@ -134,8 +138,8 @@ class CacheConfig:
 class SourceConfig:
     """Configuration for a single secret source."""
 
-    provider: ProviderType
-    """Provider type."""
+    provider: ProviderType | str
+    """Provider type, or the name a plug-in is registered under."""
 
     path: str | None = None
     """File path or Vault path."""
@@ -148,6 +152,9 @@ class SourceConfig:
 
     env_fallback: str | None = None
     """ENV variable name to use if provider is unavailable (e.g. MY_API_KEY)."""
+
+    options: dict[str, Any] = field(default_factory=dict)
+    """Any other keys, passed to a plug-in's ``get`` as keyword arguments."""
 
 
 @dataclass

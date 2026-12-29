@@ -49,6 +49,7 @@ Providers:
     - gcp: GCP Secret Manager (optional: scalo[secrets-gcp])
     - azure: Azure Key Vault (optional: scalo[secrets-azure])
     - kubernetes: the keys of one Kubernetes Secret (optional: scalo[secrets-kubernetes])
+    - any other, as a plug-in from your own project: see scalo.plugins
 """
 
 from typing import TYPE_CHECKING, Any
@@ -71,6 +72,7 @@ from .exceptions import (
     CredentialError,
     FileCredentialError,
     MissingEnvVarError,
+    OperationNotSupportedError,
     ProviderError,
     ProviderNotAvailableError,
     ProviderNotConfiguredError,
@@ -99,6 +101,7 @@ from .mint import (
 
 # Providers that need no SDK. The others load on first access, see below.
 from .providers import FileProvider, SecretProvider, VersionedProvider
+from .providers.base import credential_digest, json_key
 from .types import (
     AWSConfig,
     AzureConfig,
@@ -191,6 +194,7 @@ __all__ = [
     "MissingEnvVarError",
     "OpenBaoConfig",
     "OpenBaoProvider",
+    "OperationNotSupportedError",
     "ProviderError",
     "ProviderNotAvailableError",
     "ProviderNotConfiguredError",
@@ -217,6 +221,8 @@ __all__ = [
     "VaultUnsupportedError",
     "VersionedProvider",
     "VersioningNotSupportedError",
+    "credential_digest",
+    "json_key",
     "mint_value",
     # Credential specs
     "resolve",

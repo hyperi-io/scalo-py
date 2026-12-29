@@ -51,6 +51,8 @@ ENTRY_MODULES = [
     "scalo.metrics",
     "scalo.otel_backoff",
     "scalo.otel_tracing",
+    "scalo.plugins",
+    "scalo.plugins.check",
     "scalo.resilience",
     "scalo.rules",
     "scalo.runtime",
@@ -200,7 +202,8 @@ class TestImportsFirstInAFreshInterpreter:
             text=True,
             encoding="utf-8",
         )
-        if result.returncode != 0 and "No module named" in result.stderr:
+        missing = "No module named" in result.stderr and f"No module named '{PKG}" not in result.stderr
+        if result.returncode != 0 and missing:
             pytest.skip(f"{module} needs an extra that is not installed")
         assert result.returncode == 0, f"`import {module}` failed alone:\n{result.stderr}"
 

@@ -157,4 +157,4 @@ history = await sm.list_versions("secret/data/api-key", provider="openbao")
 
 File and Kubernetes providers raise `VersioningNotSupportedError`.
 
-Provider configuration and the env fallback are in [secrets-providers.md](secrets-providers.md). Failures, caching, rotation, health, exceptions and shutdown are in [secrets-operations.md](secrets-operations.md).
+To add a provider of your own, see [plugins.md](plugins.md). Provider configuration and the env fallback are in [secrets-providers.md](secrets-providers.md). Failures, caching, rotation, health, exceptions and shutdown are in [secrets-operations.md](secrets-operations.md).

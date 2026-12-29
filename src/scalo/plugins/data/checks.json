@@ -1,0 +1,14 @@
+{
+  "about": "What each plug-in check says, by part, in the order they run. scalo-rs prints the same sentences from its own copy. An id never changes, and its text may.",
+  "secrets": [
+    {"id": "found", "text": "a secret that exists is read"},
+    {"id": "missing", "text": "a missing secret is reported as not found"},
+    {"id": "json_key", "text": "a key is read out of a JSON secret"},
+    {"id": "missing_key", "text": "a key the secret doesn't have is reported as not found"},
+    {"id": "error_hides_value", "text": "no error has the secret's value in its text"},
+    {"id": "concurrent", "text": "20 reads at once each get their own answer"},
+    {"id": "sync_async", "text": "a sync read and an async read give the same value"},
+    {"id": "cache_identity", "text": "two configs never share a disk cache entry"},
+    {"id": "close", "text": "it closes without an error"}
+  ]
+}
