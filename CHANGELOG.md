@@ -3,6 +3,13 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.64](https://github.com/hyperi-io/scalo-py/compare/v2.32.63...v2.32.64) (2026-12-29)
+
+### Bug Fixes
+
+* **metrics:** report a systemd service's own limits ([5ac3c3d](https://github.com/hyperi-io/scalo-py/commit/5ac3c3d3c0efac5de28f703249c26449dd623a63))
+* **tls:** warn about each certificate near its expiry ([64b26ed](https://github.com/hyperi-io/scalo-py/commit/64b26ed8b1a7141e71b938df613a313192e696ec))
+
 ## [2.32.63](https://github.com/hyperi-io/scalo-py/compare/v2.32.62...v2.32.63) (2026-12-29)
 
 ### Bug Fixes
