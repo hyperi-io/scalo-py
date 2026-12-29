@@ -704,7 +704,9 @@ SOURCE = "  sources:\n    pw: {provider: drawer, path: login, key: password}\n  
         pytest.param(_App, [], SOURCE, 2, "", id="an-app-with-none"),
     ],
 )
-def test_the_command_checks_an_apps_plug_ins(tmp_path, drawer_file, monkeypatch, capsys, app, args, yaml, code, says):
+def test_the_command_checks_an_apps_plug_ins(
+    own_logger, tmp_path, drawer_file, monkeypatch, capsys, app, args, yaml, code, says
+):
     settings = tmp_path / "settings.yaml"
     section = f"  drawer: {{FILE: '{drawer_file}'}}\n  no_source: {{file: x}}\n"
     if app is _AppThatReplacesFile:

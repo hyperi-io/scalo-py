@@ -10,11 +10,16 @@ from typing import Any
 
 
 class MetricsBackend(ABC):
-    """Abstract base for metrics backends (Prometheus, OpenTelemetry, etc.).
+    """Where metrics go: Prometheus, OpenTelemetry or a backend of your own.
 
-    Provides unified API for creating and managing metrics regardless
-    of underlying implementation.
+    A subclass needs :meth:`counter`, :meth:`gauge` and :meth:`histogram`. Each returns
+    an object with the calls :class:`NoOpMetric` lists.
     """
+
+    enabled = True
+    # The owning manager's namespace, set after construction. Backends that
+    # map names need it to find the unprefixed name.
+    metric_prefix = ""
 
     def __init__(self, app_name: str, config: dict[str, Any] | None = None):
         """Initialize metrics backend.
@@ -25,10 +30,6 @@ class MetricsBackend(ABC):
         """
         self.app_name = app_name
         self.config = config or {}
-        self.enabled = True
-        # The owning manager's namespace, set after construction. Backends that
-        # map names need it to find the unprefixed name.
-        self.metric_prefix = ""
 
     @abstractmethod
     def counter(self, name: str, description: str, labels: list[str] | None = None) -> Any:
@@ -98,33 +99,22 @@ class MetricsBackend(ABC):
             Histogram instance (backend-specific)
         """
 
-    @abstractmethod
     def get_metrics(self) -> bytes:
-        """Get metrics in backend's native format.
+        """Return the body of ``/metrics``, empty here for a backend that only pushes."""
+        return b""
 
-        Returns:
-            Metrics as bytes (ready for HTTP response)
-        """
-
-    @abstractmethod
     def get_content_type(self) -> str:
-        """Get HTTP content type for metrics endpoint.
+        """Return the content type of :meth:`get_metrics`, the Prometheus text one here."""
+        return "text/plain; version=0.0.4; charset=utf-8"
 
-        Returns:
-            Content-Type string
-        """
+    def start_auto_update(self) -> None:  # noqa: B027
+        """Start background collection. Does nothing here."""
 
-    @abstractmethod
-    def start_auto_update(self) -> None:
-        """Start background metric collection (if applicable)."""
+    def stop_auto_update(self) -> None:  # noqa: B027
+        """Send what is held and stop background work, once however often it is called. Does nothing here."""
 
-    @abstractmethod
-    def stop_auto_update(self) -> None:
-        """Stop background metric collection (if applicable)."""
-
-    @abstractmethod
-    def update(self) -> None:
-        """Update metrics immediately (if applicable)."""
+    def update(self) -> None:  # noqa: B027
+        """Collect now. Does nothing here."""
 
 
 class NoOpMetric:
@@ -202,20 +192,3 @@ class NullBackend(MetricsBackend):
     ) -> Any:
         """Return a :class:`NoOpMetric`."""
         return NoOpMetric()
-
-    def get_metrics(self) -> bytes:
-        """Return no metrics."""
-        return b""
-
-    def get_content_type(self) -> str:
-        """Return the Prometheus text content type."""
-        return "text/plain; version=0.0.4; charset=utf-8"
-
-    def start_auto_update(self) -> None:
-        """Do nothing."""
-
-    def stop_auto_update(self) -> None:
-        """Do nothing."""
-
-    def update(self) -> None:
-        """Do nothing."""

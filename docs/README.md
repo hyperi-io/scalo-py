@@ -121,7 +121,7 @@ Config, logger and health need no extra. Metrics and tracing need the `metrics` 
 - [api/secrets.md](api/secrets.md) -- OpenBao / Vault / AWS / GCP / Azure / Kubernetes Secret / file
 - [api/secrets-providers.md](api/secrets-providers.md) -- provider configuration and the env fallback
 - [api/secrets-operations.md](api/secrets-operations.md) -- failures, caching, rotation, health, exceptions
-- [api/plugins.md](api/plugins.md) -- add a secrets provider from your own project, and check it
+- [api/plugins.md](api/plugins.md) -- add a secrets provider or a metrics backend from your own project, and check it
 - [api/http-client.md](api/http-client.md) -- `HttpClient` + `AsyncHttpClient` with retries
 - [api/crypto.md](api/crypto.md) -- TLS profiles `cnsa2`, `cnsa2-strict` and `public-web`, and per-connection TLS exceptions
 

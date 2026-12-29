@@ -8,12 +8,16 @@
 
 """Add a part to scalo from your own project, under a name config picks it by.
 
+    from scalo.config import settings
+    from scalo.metrics import create_metrics
     from scalo.plugins import Plugins
     from scalo.secrets import SecretsManager
 
     plugins = Plugins()
     plugins.register_secrets("acme_vault", AcmeVault.from_config)
+    plugins.register_metrics("acme_push", AcmePush)
     secrets = SecretsManager.from_config(settings.get("secrets"), plugins=plugins)
+    metrics = create_metrics("orders", backend_config=settings.get("metrics"), plugins=plugins)
 
 ``scalo.plugins.check`` tests a plug-in, as ``<app> plugins check`` does. Installed packages are never
 searched for plug-ins, so a dependency can't add one unseen.
@@ -21,17 +25,31 @@ searched for plug-ins, so a dependency can't add one unseen.
 
 import functools
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scalo.secrets import ProviderType, SecretProvider
 from scalo.secrets.types import SECRETS_SETTINGS
 
-__all__ = ["Plugins", "SecretsConstructor"]
+if TYPE_CHECKING:
+    # Loading the metrics package doubles this one's import time, and most apps add no backend.
+    from scalo.metrics import MetricsBackend
+
+__all__ = ["MetricsConstructor", "Plugins", "SecretsConstructor"]
 
 type SecretsConstructor = Callable[[Mapping[str, Any]], SecretProvider]
 """Builds a secrets provider from its config section, its keys in lower case, ``{}`` when it is empty."""
+
+type MetricsConstructor = Callable[[str, dict[str, Any]], MetricsBackend]
+"""Builds a metrics backend from the app's name and its config section, its keys in lower case.
+
+A :class:`~scalo.metrics.MetricsBackend` subclass that keeps the base ``__init__`` is one.
+"""
+
+# Keys of the ``metrics`` section that are no backend's settings.
+_METRICS_SETTINGS = frozenset({"address", "backend", "namespace", "otel"})
+_METRICS_BACKENDS = frozenset({"opentelemetry", "prometheus"})
 
 # A double _ separates the parts of an env var, so no name can have one.
 _NAME = re.compile(r"[a-z0-9]+(_[a-z0-9]+)*")
@@ -49,16 +67,72 @@ def _build_secrets(name: str, constructor: SecretsConstructor, section: Mapping[
     return provider
 
 
+def _build_metrics(
+    name: str, constructor: MetricsConstructor, app_name: str, section: dict[str, Any]
+) -> MetricsBackend:
+    """Build a backend from its section.
+
+    Raises:
+        TypeError: The constructor returned something other than a ``MetricsBackend``.
+    """
+    from scalo.metrics import MetricsBackend
+
+    backend = constructor(app_name, section)
+    if not isinstance(backend, MetricsBackend):
+        raise TypeError(f"the constructor of metrics plug-in {name!r} returned a {type(backend).__name__}")
+    return backend
+
+
+class _Part[T]:
+    """One part of scalo that takes plug-ins, and those registered, by the name config picks them by."""
+
+    def __init__(
+        self, part: str, built_in: Iterable[str], *, settings: Collection[str] = (), old: Collection[str] = ()
+    ):
+        self._part = part
+        self._built_in = frozenset(built_in)
+        self._settings = settings
+        self._old = old
+        """Deprecated spellings of a built-in, which are neither free nor replaceable."""
+        self.held: dict[str, T] = {}
+
+    def add(self, name: str, constructor: T) -> None:
+        if not _NAME.fullmatch(name):
+            raise ValueError(f"plug-in name {name!r} must be lowercase letters and digits, with single _ between them")
+        if name in self._settings:
+            raise ValueError(f"{self._part}.{name} is a setting, so no plug-in can have that name")
+        if name in self._built_in or name in self._old:
+            raise ValueError(f"{name!r} is built in to {self._part}: replace_{self._part} swaps it for yours")
+        if name in self.held:
+            raise ValueError(f"a {self._part} plug-in is already registered as {name!r}")
+        self.held[name] = constructor
+
+    def swap(self, name: str, constructor: T) -> None:
+        if name not in self._built_in:
+            raise ValueError(f"no built-in called {name!r} in {self._part}: {', '.join(sorted(self._built_in))}")
+        if name in self.held:
+            raise ValueError(f"{name!r} is already replaced in {self._part}")
+        self.held[name] = constructor
+
+
 class Plugins:
     """The plug-ins one app registers. Each app builds its own, and nothing is shared across the process."""
 
     def __init__(self) -> None:
-        self._secrets: dict[str, SecretsConstructor] = {}
+        self._secrets = _Part[SecretsConstructor](
+            "secrets", set(ProviderType) - {ProviderType.VAULT}, settings=SECRETS_SETTINGS, old={ProviderType.VAULT}
+        )
+        self._metrics = _Part[MetricsConstructor]("metrics", _METRICS_BACKENDS, settings=_METRICS_SETTINGS)
 
     @property
     def secrets(self) -> Mapping[str, SecretsConstructor]:
         """The registered secrets constructors by name, read-only."""
-        return MappingProxyType(self._secrets)
+        return MappingProxyType(self._secrets.held)
+
+    @property
+    def metrics(self) -> Mapping[str, MetricsConstructor]:
+        """The registered metrics constructors by name, read-only."""
+        return MappingProxyType(self._metrics.held)
 
     def register_secrets(self, name: str, constructor: SecretsConstructor) -> None:
         """Add a secrets provider, which config picks as ``secrets.<name>`` and a source as ``provider: <name>``.
@@ -70,15 +144,7 @@ class Plugins:
         Raises:
             ValueError: The name is malformed, built in, registered already or a setting of the ``secrets`` section.
         """
-        if not _NAME.fullmatch(name):
-            raise ValueError(f"plug-in name {name!r} must be lowercase letters and digits, with single _ between them")
-        if name in SECRETS_SETTINGS:
-            raise ValueError(f"secrets.{name} is a setting, so no plug-in can have that name")
-        if name in set(ProviderType):
-            raise ValueError(f"{name!r} is a built-in secrets provider: replace_secrets swaps it for yours")
-        if name in self._secrets:
-            raise ValueError(f"a secrets plug-in is already registered as {name!r}")
-        self._secrets[name] = functools.partial(_build_secrets, name, constructor)
+        self._secrets.add(name, functools.partial(_build_secrets, name, constructor))
 
     def replace_secrets(self, name: str, constructor: SecretsConstructor) -> None:
         """Swap a built-in secrets provider for your own, which reads the same config section.
@@ -90,9 +156,29 @@ class Plugins:
         Raises:
             ValueError: No built-in has the name, or it is replaced already.
         """
-        replaceable = sorted(set(ProviderType) - {ProviderType.VAULT})
-        if name not in replaceable:
-            raise ValueError(f"no built-in secrets provider {name!r} to replace: {', '.join(replaceable)}")
-        if name in self._secrets:
-            raise ValueError(f"the secrets provider {name!r} is already replaced")
-        self._secrets[name] = functools.partial(_build_secrets, name, constructor)
+        self._secrets.swap(name, functools.partial(_build_secrets, name, constructor))
+
+    def register_metrics(self, name: str, constructor: MetricsConstructor) -> None:
+        """Add a metrics backend, which config picks as ``metrics.backend: <name>``.
+
+        Args:
+            name: Lowercase letters and digits with single ``_`` between them, so an env var can set its section.
+            constructor: Called with the app's name and the ``metrics.<name>`` section, ``{}`` when it is empty.
+
+        Raises:
+            ValueError: The name is malformed, built in, registered already or a setting of the ``metrics`` section.
+        """
+        self._metrics.add(name, functools.partial(_build_metrics, name, constructor))
+
+    def replace_metrics(self, name: str, constructor: MetricsConstructor) -> None:
+        """Swap a built-in metrics backend for your own.
+
+        Args:
+            name: ``opentelemetry`` or ``prometheus``.
+            constructor: Called with the app's name and the section: ``metrics.otel`` for ``opentelemetry``,
+                ``metrics.prometheus`` for ``prometheus``.
+
+        Raises:
+            ValueError: No built-in has the name, or it is replaced already.
+        """
+        self._metrics.swap(name, functools.partial(_build_metrics, name, constructor))
