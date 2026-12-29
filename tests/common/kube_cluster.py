@@ -19,6 +19,7 @@ Each test works in a namespace of its own, deleted afterwards, so an existing cl
 import base64
 import os
 import ssl
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +54,7 @@ _K3S_COMMAND = " ".join(("k3s", *_K3S_ARGS))
 _K3S_START = f'{_K3S_COMMAND} || {{ echo "k3s exited $?, starting it once more" >&2; exec {_K3S_COMMAND}; }}'
 # Room for that minute and two starts.
 _READY_DEADLINE_SECS = 180.0
+_ROLE_DEADLINE_SECS = 30.0
 _ADMIN = "scalo-test-admin"
 
 
@@ -202,6 +204,26 @@ class Namespace:
         issued = self._post(f"{ns}/serviceaccounts/{account}/token", {"spec": {"expirationSeconds": 3600}})
         token_file.touch(mode=0o600)
         token_file.write_text(issued["status"]["token"], encoding="utf-8")
+        self._wait_for_role(account, secret_names[0])
+
+    def _wait_for_role(self, account: str, secret_name: str) -> None:
+        """Wait until the API server applies the role, since it authorises from a cache that lags the write."""
+        review = {
+            "spec": {
+                "user": f"system:serviceaccount:{self.name}:{account}",
+                "resourceAttributes": {
+                    "namespace": self.name,
+                    "verb": "update",
+                    "resource": "secrets",
+                    "name": secret_name,
+                },
+            }
+        }
+        deadline = time.monotonic() + _ROLE_DEADLINE_SECS
+        while not self._post("/apis/authorization.k8s.io/v1/subjectaccessreviews", review)["status"]["allowed"]:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"the API server did not apply {account}'s role in {_ROLE_DEADLINE_SECS} s")
+            time.sleep(0.02)
 
     def create_secret(self, name: str, data: dict[str, bytes]) -> dict[str, Any]:
         """Create a Secret holding ``data``."""
