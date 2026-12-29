@@ -34,6 +34,7 @@ from scalo.secrets.types import SECRETS_SETTINGS
 
 if TYPE_CHECKING:
     # Loading the metrics package doubles this one's import time, and most apps add no backend.
+    from scalo.kafka import KafkaProvider
     from scalo.metrics import MetricsBackend
 
 __all__ = ["MetricsConstructor", "Plugins", "SecretsConstructor"]
@@ -50,6 +51,20 @@ A :class:`~scalo.metrics.MetricsBackend` subclass that keeps the base ``__init__
 # Keys of the ``metrics`` section that are no backend's settings.
 _METRICS_SETTINGS = frozenset({"address", "backend", "namespace", "otel"})
 _METRICS_BACKENDS = frozenset({"opentelemetry", "prometheus"})
+# Named here because loading scalo.kafka needs the kafka extra.
+_KAFKA_PROVIDERS = frozenset(
+    {
+        "confluent-cloud",
+        "msk",
+        "msk_iam",
+        "plaintext",
+        "redpanda",
+        "redpanda-cloud",
+        "redpanda-no-tls",
+        "strimzi",
+        "strimzi-no-tls",
+    }
+)
 
 # A double _ separates the parts of an env var, so no name can have one.
 _NAME = re.compile(r"[a-z0-9]+(_[a-z0-9]+)*")
@@ -122,6 +137,7 @@ class Plugins:
         self._secrets = _Part[SecretsConstructor](
             "secrets", set(ProviderType) - {ProviderType.VAULT}, settings=SECRETS_SETTINGS, old={ProviderType.VAULT}
         )
+        self._kafka: _Part[KafkaProvider] = _Part("kafka", _KAFKA_PROVIDERS)
         self._metrics = _Part[MetricsConstructor]("metrics", _METRICS_BACKENDS, settings=_METRICS_SETTINGS)
 
     @property
@@ -133,6 +149,35 @@ class Plugins:
     def metrics(self) -> Mapping[str, MetricsConstructor]:
         """The registered metrics constructors by name, read-only."""
         return MappingProxyType(self._metrics.held)
+
+    @property
+    def kafka(self) -> Mapping[str, KafkaProvider]:
+        """The registered Kafka providers by name, read-only."""
+        return MappingProxyType(self._kafka.held)
+
+    def register_kafka(self, name: str, provider: KafkaProvider) -> None:
+        """Add a Kafka provider, which ``provider_config`` and the tool configs find by name.
+
+        Args:
+            name: Lowercase letters and digits with single ``_`` between them, and what ``provider.name()`` returns.
+            provider: The provider, which holds facts and no connection.
+
+        Raises:
+            ValueError: The name is malformed, built in or registered already, or isn't the provider's own.
+        """
+        if provider.name() != name:
+            raise ValueError(f"the Kafka provider registered as {name!r} calls itself {provider.name()!r}")
+        self._kafka.add(name, provider)
+
+    def replace_kafka(self, name: str, provider: KafkaProvider) -> None:
+        """Swap a built-in Kafka provider for your own.
+
+        Raises:
+            ValueError: No built-in has the name, it is replaced already, or it isn't the provider's own.
+        """
+        if provider.name() != name:
+            raise ValueError(f"the Kafka provider replacing {name!r} calls itself {provider.name()!r}")
+        self._kafka.swap(name, provider)
 
     def register_secrets(self, name: str, constructor: SecretsConstructor) -> None:
         """Add a secrets provider, which config picks as ``secrets.<name>`` and a source as ``provider: <name>``.

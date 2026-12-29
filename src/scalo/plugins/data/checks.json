@@ -1,5 +1,11 @@
 {
   "about": "What each plug-in check says, by part, in the order they run. scalo-rs prints the same sentences from its own copy. An id never changes, and its text may.",
+  "kafka": [
+    {"id": "auth", "text": "its auth is a protocol and a mechanism that keep the password safe"},
+    {"id": "facts", "text": "its other facts are of the right type and agree with its auth"},
+    {"id": "overrides", "text": "its overrides leave the brokers, the login and TLS alone"},
+    {"id": "client", "text": "a Kafka client takes its settings"}
+  ],
   "secrets": [
     {"id": "found", "text": "a secret that exists is read"},
     {"id": "missing", "text": "a missing secret is reported as not found"},

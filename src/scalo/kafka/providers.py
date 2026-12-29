@@ -57,9 +57,13 @@ weakened; only this blessed set is allowed") layers that ON TOP, opt-in, via
 opinion.
 """
 
+import re
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from scalo.plugins import Plugins
 
 # (security_protocol, sasl_mechanism) pairs.
 _SCRAM = ("SASL_SSL", "SCRAM-SHA-512")
@@ -118,22 +122,35 @@ def validate(*, security_protocol: str, sasl_mechanism: str) -> None:
     """Refuse configurations that break the security floor. Raises ``KafkaProviderError``.
 
     - PLAIN credentials MUST ride SASL_SSL (never PLAIN over a plaintext transport).
-    - SASL_SSL requires a mechanism.
+    - A SASL protocol requires a mechanism, because librdkafka falls back to GSSAPI without one.
     - OAUTHBEARER rides SASL_SSL only, so the bearer token never crosses a plaintext transport.
     - A mechanism needs a SASL protocol (SASL_SSL or SASL_PLAINTEXT), where the client sends it.
     """
-    if sasl_mechanism == "OAUTHBEARER" and security_protocol != "SASL_SSL":
+    # librdkafka reads a protocol in any case.
+    protocol, mechanism = security_protocol.upper(), sasl_mechanism.upper()
+    if mechanism == "OAUTHBEARER" and protocol != "SASL_SSL":
         raise KafkaProviderError("OAUTHBEARER requires security_protocol=SASL_SSL (never send a token over plaintext)")
-    if sasl_mechanism == "PLAIN" and security_protocol != "SASL_SSL":
+    if mechanism == "PLAIN" and protocol != "SASL_SSL":
         raise KafkaProviderError(
             "PLAIN credentials require security_protocol=SASL_SSL (never send PLAIN over a plaintext transport)"
         )
-    if security_protocol == "SASL_SSL" and not sasl_mechanism:
-        raise KafkaProviderError("security_protocol=SASL_SSL requires a sasl.mechanism")
-    if sasl_mechanism and not security_protocol.startswith("SASL_"):
+    if protocol.startswith("SASL_") and not mechanism:
+        raise KafkaProviderError(f"security_protocol={protocol} requires a sasl.mechanism")
+    if mechanism and not protocol.startswith("SASL_"):
         raise KafkaProviderError(
             f"sasl.mechanism {sasl_mechanism} needs a SASL security_protocol, got {security_protocol or 'none'}"
         )
+
+
+def login(provider: KafkaProvider) -> tuple[str, str]:
+    """Return a provider's ``auth()`` in upper case, which every client takes.
+
+    Raises:
+        KafkaProviderError: It breaks the security floor (see :func:`validate`).
+    """
+    protocol, mechanism = provider.auth()
+    validate(security_protocol=protocol, sasl_mechanism=mechanism)
+    return protocol.upper(), mechanism.upper()
 
 
 def provider_config(
@@ -141,6 +158,8 @@ def provider_config(
     brokers: str,
     username: str = "",
     password: str = "",
+    *,
+    plugins: Plugins | None = None,
 ) -> dict[str, Any]:
     """Build a librdkafka/confluent-kafka client config dict for a provider.
 
@@ -150,11 +169,15 @@ def provider_config(
 
     ``plaintext`` yields an auth-free config (no SASL keys); every other provider
     (except the quarantined ``msk_iam``) needs a username + password.
+
+    ``provider`` may also name one of the app's own in ``plugins``, whose
+    ``transport_overrides()`` join the config beneath the keys set here.
     """
-    proto, mech = derive(provider)
-    validate(security_protocol=proto, sasl_mechanism=mech)
+    found = find_provider(provider, plugins)
+    proto, mech = login(found)
 
     config: dict[str, Any] = {
+        **tuning(found),
         "bootstrap.servers": brokers,
         "security.protocol": proto,
     }
@@ -370,6 +393,45 @@ class KnownProvider(Enum):
     def transport_overrides(self) -> dict[str, str]:
         """Return no overrides, because no built-in provider needs transport tuning."""
         return {}
+
+
+def find_provider(name: str, plugins: Plugins | None = None) -> KafkaProvider:
+    """Return the provider ``name`` picks: one of the app's own in ``plugins``, or a built-in.
+
+    Raises:
+        KafkaProviderError: Neither has that name.
+    """
+    registered = plugins.kafka if plugins else {}
+    if name in registered:
+        return registered[name]
+    if name not in KNOWN_PROVIDERS:
+        expected = [*KNOWN_PROVIDERS, *sorted(registered.keys() - set(KNOWN_PROVIDERS))]
+        raise KafkaProviderError(f"unknown kafka provider {name!r}; expected one of {expected}")
+    return KnownProvider(name)
+
+
+# Brokers, login and TLS, under every name librdkafka has for one.
+_NOT_TUNING = re.compile(r"bootstrap|broker\.list|security|sasl|ssl|oauth|https")
+_SETTING = re.compile(r"[a-z0-9._]+")
+
+
+def tuning(provider: KafkaProvider) -> dict[str, str]:
+    """Return a provider's ``transport_overrides()``.
+
+    Raises:
+        KafkaProviderError: One of them is about the brokers, the login or TLS, isn't a librdkafka name,
+            or has a value that isn't one line of text.
+    """
+    overrides = provider.transport_overrides()
+    named = f"kafka provider {provider.name()!r}"
+    if not isinstance(overrides, dict) or not all(isinstance(text, str) for pair in overrides.items() for text in pair):
+        raise KafkaProviderError(f"{named} must give its overrides as a dict of strings")
+    if taken := sorted(key for key in overrides if _NOT_TUNING.search(key.lower())):
+        raise KafkaProviderError(f"{named} overrides {', '.join(taken)}, which its auth and the TLS profile decide")
+    # A properties file has one setting a line, so a line break would add another.
+    if odd := sorted(key for key, value in overrides.items() if not _SETTING.fullmatch(key) or not value.isprintable()):
+        raise KafkaProviderError(f"{named} overrides {odd!r}, and a setting is a librdkafka name and one line of text")
+    return overrides
 
 
 # Brokers the operator runs, on either listener.

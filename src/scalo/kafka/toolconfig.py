@@ -20,9 +20,12 @@ broken combination rather than emit it.
 """
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .providers import KnownProvider, SchemaRegistry, derive, validate
+from .providers import SchemaRegistry, find_provider, login, tuning
+
+if TYPE_CHECKING:
+    from scalo.plugins import Plugins
 
 
 @dataclass
@@ -39,22 +42,18 @@ class Connection:
     schema_registry_url: str = ""
 
 
-def _validated_auth(provider_key: str) -> tuple[str, str]:
-    """Derive + validate a provider's auth shape; refuse a broken combo."""
-    proto, mech = derive(provider_key)
-    validate(security_protocol=proto, sasl_mechanism=mech)
-    return proto, mech
-
-
-def emit_librdkafka_properties(provider_key: str, conn: Connection) -> str:
+def emit_librdkafka_properties(provider_key: str, conn: Connection, *, plugins: Plugins | None = None) -> str:
     """Emit a librdkafka ``.properties`` file body for ``provider_key``.
 
     Used by any librdkafka-based tool that reads ``key=value`` lines.
     Plaintext providers emit bootstrap.servers + security.protocol only (no
-    sasl.* keys).
+    sasl.* keys). ``provider_key`` may also name one of the app's own in
+    ``plugins``, as for every emitter here.
     """
-    proto, mech = _validated_auth(provider_key)
+    provider = find_provider(provider_key, plugins)
+    proto, mech = login(provider)
     lines = [
+        *(f"{key}={value}" for key, value in tuning(provider).items()),
         f"bootstrap.servers={conn.bootstrap_servers}",
         f"security.protocol={proto}",
     ]
@@ -65,30 +64,33 @@ def emit_librdkafka_properties(provider_key: str, conn: Connection) -> str:
     return "\n".join(lines) + "\n"
 
 
-def emit_kcat(provider_key: str, conn: Connection) -> str:
+def emit_kcat(provider_key: str, conn: Connection, *, plugins: Plugins | None = None) -> str:
     """Emit a kcat ``-F`` config file body for ``provider_key``.
 
     kcat reads the same librdkafka ``key=value`` lines via ``-F <file>``, so
     this is the same body as ``emit_librdkafka_properties``.
     """
-    return emit_librdkafka_properties(provider_key, conn)
+    return emit_librdkafka_properties(provider_key, conn, plugins=plugins)
 
 
-def emit_kafbat_cluster(provider_key: str, conn: Connection) -> dict[str, Any]:
+def emit_kafbat_cluster(provider_key: str, conn: Connection, *, plugins: Plugins | None = None) -> dict[str, Any]:
     """Emit a kafbat-ui cluster config dict for ``provider_key``.
 
     ``sasl.jaas.config`` is built per mechanism (SCRAM -> ScramLoginModule,
     PLAIN -> PlainLoginModule); a plaintext provider omits the
     security/sasl keys from ``properties`` entirely. ``schemaRegistry`` is
     included only when the provider ships a registry AND
-    ``conn.schema_registry_url`` is set.
+    ``conn.schema_registry_url`` is set. A provider's overrides are checked
+    and left out, because kafbat-ui runs the Java client and they are librdkafka's.
     """
-    proto, mech = _validated_auth(provider_key)
-    provider = KnownProvider.parse(provider_key)
+    provider = find_provider(provider_key, plugins)
+    proto, mech = login(provider)
+    tuning(provider)
 
     properties: dict[str, str] = {}
-    if mech:
+    if proto != "PLAINTEXT":
         properties["security.protocol"] = proto
+    if mech:
         properties["sasl.mechanism"] = mech
         properties["sasl.jaas.config"] = _jaas_config(mech, conn.username, conn.password)
 
