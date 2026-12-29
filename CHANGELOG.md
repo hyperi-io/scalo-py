@@ -3,6 +3,15 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.63](https://github.com/hyperi-io/scalo-py/compare/v2.32.62...v2.32.63) (2026-12-29)
+
+### Bug Fixes
+
+* **deps:** vendor scalo-rs v2.14.92 ([58ad815](https://github.com/hyperi-io/scalo-py/commit/58ad81582461f4347f8c17f9123c3086879e966d))
+* **deps:** vendor scalo-rs v2.15.0 ([c63e584](https://github.com/hyperi-io/scalo-py/commit/c63e584411058f382fb451548dcb841bbf41b06f))
+* **deps:** vendor scalo-rs v2.15.1 ([f185425](https://github.com/hyperi-io/scalo-py/commit/f18542571dc06fe5281c4547ccf1ed1426bc5ecd))
+* **test-support:** retry start when a port is taken ([1d259f0](https://github.com/hyperi-io/scalo-py/commit/1d259f05d9868dd6b703652b4366994d90735c70))
+
 ## [2.32.62](https://github.com/hyperi-io/scalo-py/compare/v2.32.61...v2.32.62) (2026-12-28)
 
 ### Bug Fixes
