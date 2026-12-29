@@ -154,6 +154,7 @@ _TLS_LIST_KEYS = (
     ("ssl.sigalgs.list", ExceptionAxis.SIGNATURES),
 )
 
+
 # The TLS 1.2 suites librdkafka's cipher list holds a TLS 1.2 peer to while no floor file keeps TLS 1.2 off.
 _TLS12_BOUND = "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384"
 

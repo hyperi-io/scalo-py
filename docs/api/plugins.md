@@ -1,6 +1,6 @@
 # Plug-ins
 
-Add a part to scalo from your own project, under a name your config picks it by. A secrets provider and a metrics backend are the parts you can add today.
+Add a part to scalo from your own project, under a name your config picks it by. A secrets provider, a metrics backend and a Kafka provider are the parts you can add today.
 
 ## Write a secrets provider
 
@@ -103,6 +103,40 @@ class StatsD(MetricsBackend):
 - `stop_auto_update` runs when a `ServiceApp` ends, or else when the process does, so send what you hold there. A second call must do nothing, and a metric recorded after it must not raise. A SIGTERM skips it unless the app [handles one](../core-pillars/shutdown.md).
 - A subclass of a built-in backend needs a constructor of its own, because scalo builds those with other arguments.
 
+## Write a Kafka provider
+
+`KafkaProvider` says how one Kafka service differs from the next. Give it a name, the protocol and mechanism its login takes, and its capabilities:
+
+```python
+from scalo.kafka import KafkaProvider
+from scalo.kafka.providers import AuthKind, ProviderCapabilities
+
+
+class AutoMQ(KafkaProvider):
+    def name(self):
+        return "automq"
+
+    def auth(self):
+        return ("SASL_SSL", "SCRAM-SHA-512")
+
+    def capabilities(self):
+        return ProviderCapabilities(
+            managed=False,
+            always_on=False,
+            has_billable_side_resources=False,
+            serverless=False,
+            requires_tls=False,
+            auth_kind=AuthKind.USER_PASSWORD,
+        )
+
+    def transport_overrides(self):
+        return {"metadata.max.age.ms": "60000"}
+```
+
+- `auth` is checked against the rules the built-ins keep, so a PLAIN password never goes out without TLS.
+- `transport_overrides` holds librdkafka settings, each one line of text. Anything about the brokers, the login or TLS is refused.
+- `metadata_mode` is KRaft and `schema_registry` is none unless you say otherwise.
+
 ## Register it
 
 ```python
@@ -125,7 +159,17 @@ plugins.register_metrics("statsd", StatsD)
 metrics = create_metrics("orders", backend_config=settings.get("metrics"), plugins=plugins)
 ```
 
-Config picks each by its name, and the constructor gets its section with the keys in lower case:
+A Kafka provider is registered as an object, under the name it gives itself. `provider_config` and the tool configs in `scalo.kafka.toolconfig` then take that name:
+
+```python
+from scalo.kafka import KafkaProducer
+from scalo.kafka.providers import provider_config
+
+plugins.register_kafka("automq", AutoMQ())
+producer = KafkaProducer(provider_config("automq", brokers, username, password, plugins=plugins))
+```
+
+Config picks the other two by name, and the constructor gets its section with the keys in lower case:
 
 ```yaml
 secrets:
@@ -140,7 +184,7 @@ metrics:
 
 A source's `path` (or `secret_id`), `key` and `env_fallback` mean what they do for a built-in. Any other key, such as `region`, goes to `get_sync`, and to a `get_async` of your own, as a keyword argument. One they don't take fails when the config loads.
 
-A name is lowercase letters and digits with single `_` between them, so `ACME_SECRETS__ACME_VAULT__TOKEN` can set the token of an app whose prefix is `ACME`. A name that is taken or built in is an error. To swap a built-in for yours, say so with `plugins.replace_secrets("openbao", ...)` or `plugins.replace_metrics("opentelemetry", ...)`. A backend that replaces `opentelemetry` gets the `metrics.otel` section. scalo never searches installed packages for plug-ins, so a dependency can't add one unseen.
+A name is lowercase letters and digits with single `_` between them, so `ACME_SECRETS__ACME_VAULT__TOKEN` can set the token of an app whose prefix is `ACME`. A name that is taken or built in is an error. To swap a built-in for yours, say so with `plugins.replace_secrets("openbao", ...)`, `plugins.replace_metrics("opentelemetry", ...)` or `plugins.replace_kafka("msk", ...)`. A backend that replaces `opentelemetry` gets the `metrics.otel` section. scalo never searches installed packages for plug-ins, so a dependency can't add one unseen.
 
 ## Check it
 
@@ -158,7 +202,7 @@ class MyService(ServiceApp):
         secrets = SecretsManager.from_config(config.get("secrets"), plugins=self.plugins())
 ```
 
-That adds a command, which exits 1 when a plug-in breaks a rule or there is none to check. It checks a secrets provider by reading the entries of `secrets.sources` that name it, and skips one no entry names. It checks a metrics backend that the app would run on, or that config has a section for. A failure gives the error's type and the line that raised it, never its text, which can hold a secret:
+That adds a command, which exits 1 when a plug-in breaks a rule or there is none to check. It checks a secrets provider by reading the entries of `secrets.sources` that name it, and skips one no entry names. It checks a metrics backend that the app would run on, or that config has a section for, and every Kafka provider. A failure gives the error's type and the line that raised it, never its text, which can hold a secret:
 
 ```bash
 my-service plugins check               # each plug-in the config uses
@@ -180,4 +224,6 @@ def test_acme_vault(vault, other_vault):
 
 `check.metrics(StatsD("test", {}))` checks a backend the same way. It records metrics that start with `scalo_check_`, which go wherever the backend sends them.
 
-Each check closes the plug-in at the end. It can't know what your backend holds, so assert the values themselves in your own tests. Each result's `id` stays the same when its text changes.
+`check.kafka(AutoMQ())` connects to no broker. It gives your settings to a producer and a consumer on scalo's defaults, which refuse one they don't know.
+
+Each check closes a plug-in that has a way to close. It can't know what your backend holds, so assert the values themselves in your own tests. Each result's `id` stays the same when its text changes.

@@ -207,6 +207,8 @@ Helpers that build a config from another source:
 
 A `-no-tls` key names a self-hosted broker's TLS-off listener. SCRAM alone gets one, because its challenge-response never sends the password. `scalo.kafka.contract.DEFAULT_ALLOWED` leaves both out.
 
+To add a provider of your own, see [api/plugins.md](../api/plugins.md#write-a-kafka-provider). `derive` and `scalo.kafka.contract` know the built-ins alone.
+
 Headers hold whatever you pass to `producer.send(headers=...)`. The
 kafka module does **not** inject W3C `traceparent` or any identity
 headers automatically. For cross-service trace context,
