@@ -96,6 +96,8 @@ _TRANSIENT_PULL = (
     "503 Service Unavailable",
     "504 Gateway Timeout",
 )
+_START_ATTEMPTS = 3
+_PORT_TAKEN = "address already in use"
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1", "[::1]"})
 _WILDCARD = frozenset({"0.0.0.0", "::", "[::]", "*"})
 _SECRET_ALPHABET = string.ascii_letters + string.digits
@@ -671,6 +673,15 @@ def _docker_create(args: Sequence[str], env: Mapping[str, str] | None) -> subpro
     return docker(*args, env=env, timeout=_CREATE_TIMEOUT_SECONDS)
 
 
+def _docker_start(name: str) -> subprocess.CompletedProcess[str]:
+    """Run ``docker start``, again when a host port was taken first: Docker picks a new one unless the spec pins it."""
+    for _ in range(1, _START_ATTEMPTS):
+        out = docker("start", name)
+        if out.returncode == 0 or _PORT_TAKEN not in out.stderr:
+            return out
+    return docker("start", name)
+
+
 def _stage_files(spec: ServiceSpec, name: str, host: str) -> None:
     if spec.files is None:
         return
@@ -808,7 +819,7 @@ def _start_owned(
     spawn_watcher(suite, owner, container=name)
     deadline = time.monotonic() + spec.startup_timeout
     _stage_files(spec, name, host)
-    started = docker("start", name)
+    started = _docker_start(name)
     if started.returncode != 0:
         raise SharedServiceError(f"start {name}: {started.stderr.strip()}")
     container = replace(_published(name, host, spec.all_ports(), deadline), secret=secret)
