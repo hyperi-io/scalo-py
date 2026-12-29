@@ -39,6 +39,7 @@ import asyncio
 import functools
 import os
 import sys
+import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -694,6 +695,7 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
     """Handle the 'run' subcommand lifecycle."""
     from typer import Exit
 
+    logging_up = False
     try:
         # Config first, then the logger, then the first log line. The logger's
         # level, format and span exporter all come from the cascade, so building
@@ -711,6 +713,10 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
 
         from scalo.logger import logger
 
+        logging_up = True
+        # An app that set its own hook keeps it. Ours stays after the run, as the logger does, for a thread that outlives it.
+        if threading.excepthook is threading.__excepthook__:
+            threading.excepthook = _log_thread_error
         logger.info("starting service", service=service_app.name, version=info.version)
         logger.debug("configuration loaded", config=args.config or "(defaults)")
 
@@ -814,8 +820,13 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
     except KeyboardInterrupt:
         print_info("shutting down")
         raise Exit(0) from None
-    except Exception as exc:
-        print_error(_scrubbed(f"fatal: {exc}"))
+    except (Exception, asyncio.CancelledError, BaseExceptionGroup) as exc:
+        if logging_up:
+            from scalo.logger import flush, logger
+
+            logger.opt(exception=exc).critical("the service stopped on an uncaught error")
+            flush()
+        print_error(_scrubbed(f"fatal: {str(exc) or type(exc).__name__}"))
         raise Exit(1) from exc
     finally:
         # Release the port on every exit path, or a restart in the same
@@ -823,6 +834,16 @@ def _handle_run(service_app: ServiceApp, args: CommonArgs) -> None:
         if service_app._observability is not None:
             service_app._observability.stop()
             service_app._observability = None
+
+
+def _log_thread_error(args: threading.ExceptHookArgs) -> None:
+    """Log an error that ends a thread, because Python's own hook prints it past the scrubber."""
+    if args.exc_value is None or isinstance(args.exc_value, SystemExit):
+        return
+    from scalo.logger import logger
+
+    name = args.thread.name if args.thread else "unknown"
+    logger.opt(exception=args.exc_value).error("a thread ended on an uncaught error", thread_name=name)
 
 
 def _run_check_config(service_app: ServiceApp, config: Any) -> None:

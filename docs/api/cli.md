@@ -111,6 +111,8 @@ What each flag does:
 - `--verbose`, `-v` forces `DEBUG`.
 - `--quiet`, `-q` suppresses non-error output.
 
+An uncaught error in `run_service` or a thread is logged with its traceback, scrubbed. The first also exits with code 1. A `CliError` or `ServiceError` exits the same way and prints as its message alone.
+
 On `run`, `--verbose` and `--quiet` are mutually exclusive, and passing both exits with code 1. `config-check` takes both, and `--verbose` wins.
 
 ## Extending `ServiceApp`

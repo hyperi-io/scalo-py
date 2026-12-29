@@ -12,6 +12,10 @@ Tests CommonArgs, VersionInfo, error types, and ServiceApp lifecycle
 using Typer's CliRunner for CLI integration testing.
 """
 
+import asyncio
+import json
+import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +32,7 @@ from scalo.cli.error import (
     ServiceError,
 )
 from scalo.cli.version_info import VersionInfo
+from scalo.logger import flush, logger
 
 runner = CliRunner()
 
@@ -559,6 +564,143 @@ class TestServiceApp:
         assert result.exit_code == 1
         assert "postgresql://app:[CREDENTIAL_FIELD_REDACTED]@" in result.output
         assert password not in result.output
+
+    @pytest.mark.parametrize("where", ["service", "thread", "async", "group", "cancelled"])
+    def test_an_uncaught_error_is_logged_with_a_scrubbed_traceback(self, where, monkeypatch, capfd):
+        password = opaque_secret("dsn")
+        message = f"cannot connect to postgresql://app:{password}@db.example.com/orders"
+        # pytest installs a hook of its own, and scalo replaces only Python's.
+        monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+        monkeypatch.setenv("LOG_FORMAT", "json")
+        # Only a thread's error is under CRITICAL.
+        monkeypatch.setenv("LOG_LEVEL", "ERROR" if where == "thread" else "CRITICAL")
+        error = {
+            "group": BaseExceptionGroup("stopped", [RuntimeError(message), asyncio.CancelledError()]),
+            "cancelled": asyncio.CancelledError(message),
+        }.get(where, RuntimeError(message))
+
+        def crash() -> None:
+            raise error
+
+        class _Crashes(_SyncApp):
+            def run_service(self, config: Any) -> None:
+                if where == "service":
+                    crash()
+                worker = threading.Thread(target=crash, name="refresher")
+                worker.start()
+                worker.join()
+
+        class _CrashesAsync(_SyncApp):
+            async def run_service_async(self, config: Any) -> None:
+                crash()
+
+        app = _Crashes() if where in {"service", "thread"} else _CrashesAsync()
+        with pytest.raises(SystemExit) as ended:
+            app.cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
+        if where == "thread":
+            flush()
+
+        assert ended.value.code == (0 if where == "thread" else 1)
+        printed = capfd.readouterr().err
+        assert password not in printed
+        [record] = [json.loads(line) for line in printed.splitlines() if "uncaught error" in line]
+        assert record["level"] == "ERROR"
+        assert "in crash\n" in record["fields"]["exception"]
+        assert "Error: cannot connect to postgresql://app:[" in record["fields"]["exception"]
+        assert record["fields"].get("thread_name") == ("refresher" if where == "thread" else None)
+        # The record is out before the line that repeats its message.
+        after = printed.partition("uncaught error")[2]
+        assert (printed.count("fatal: "), after.count("fatal: ")) == ((0, 0) if where == "thread" else (1, 1))
+
+    @pytest.mark.parametrize("before_run", [True, False], ids=["set-before-run", "set-while-running"])
+    def test_an_apps_own_thread_hook_gets_the_error(self, before_run, monkeypatch):
+        seen = []
+        monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+
+        def own_hook(args: threading.ExceptHookArgs) -> None:
+            seen.append(args.exc_type)
+
+        class _HasAHook(_SyncApp):
+            def run_service(self, config: Any) -> None:
+                if not before_run:
+                    monkeypatch.setattr(threading, "excepthook", own_hook)
+
+        if before_run:
+            monkeypatch.setattr(threading, "excepthook", own_hook)
+        with pytest.raises(SystemExit):
+            _HasAHook().cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
+
+        worker = threading.Thread(target=lambda: 1 / 0)
+        worker.start()
+        worker.join()
+        assert seen == [ZeroDivisionError]
+
+    def test_a_thread_that_outlives_the_run_is_still_scrubbed(self, monkeypatch, capfd):
+        password = opaque_secret("dsn")
+        monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+        ended = threading.Event()
+
+        def crash() -> None:
+            ended.wait(timeout=30)
+            raise RuntimeError(f"cannot reach postgresql://app:{password}@db.example.com/orders")
+
+        worker = threading.Thread(target=crash)
+
+        class _LeavesAThread(_SyncApp):
+            def run_service(self, config: Any) -> None:
+                worker.start()
+
+        with pytest.raises(SystemExit):
+            _LeavesAThread().cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
+        ended.set()
+        worker.join()
+        flush()
+        printed = capfd.readouterr().err
+        assert "a thread ended on an uncaught error" in printed
+        assert password not in printed
+
+    def test_an_error_with_no_message_is_named(self, capfd):
+        class _SaysNothing(_SyncApp):
+            def run_service(self, config: Any) -> None:
+                raise RuntimeError
+
+        with pytest.raises(SystemExit):
+            _SaysNothing().cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
+        assert "fatal: RuntimeError" in capfd.readouterr().err
+
+    def test_a_thread_that_exits_on_purpose_logs_nothing(self, monkeypatch, capfd):
+        monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+
+        class _Exits(_SyncApp):
+            def run_service(self, config: Any) -> None:
+                worker = threading.Thread(target=sys.exit)
+                worker.start()
+                worker.join()
+
+        with pytest.raises(SystemExit):
+            _Exits().cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
+        flush()
+        assert "uncaught" not in capfd.readouterr().err
+
+    def test_an_error_before_the_logger_is_up_is_one_scrubbed_line(self, capfd):
+        password = opaque_secret("dsn")
+
+        class _NoVersion(_SyncApp):
+            def version_info(self) -> VersionInfo:
+                raise RuntimeError(f"cannot read postgresql://app:{password}@db.example.com/orders")
+
+        logged = []
+        sink = logger.add(logged.append)
+        try:
+            with pytest.raises(SystemExit) as ended:
+                _NoVersion().cli(["run"])
+        finally:
+            logger.remove(sink)
+        printed = capfd.readouterr().err
+        assert ended.value.code == 1
+        assert "fatal: cannot read postgresql://app:[" in " ".join(printed.split())
+        assert password not in printed
+        assert not [line for line in logged if "uncaught" in line]
 
     def test_default_check_config_accepts_anything(self):
         app = _SyncApp()
