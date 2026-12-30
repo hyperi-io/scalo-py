@@ -592,18 +592,26 @@ class DirectoryConfigStore:
             self._notify_watchers(table, data)
 
     def _notify_watchers(self, table: str, data: dict) -> None:
-        """Invoke registered change callbacks for a table, unless its data has been replaced since."""
+        """Invoke registered change callbacks for a table, so that each one's last call has the newest data."""
+        for callback in list(self._watchers.get(table, [])):
+            # What replaced it has calls of its own, which may already have come.
+            if self._held(table) != data:
+                return
+            told: dict | None = data
+            while told is not None:
+                try:
+                    callback(table, copy.deepcopy(told))
+                except Exception as e:
+                    logger.error(f"Config change callback error for '{table}': {e}")
+                # Data that came during the call may have been told first, and this call would be the last.
+                newest = self._held(table)
+                told = newest if newest != told else None
+
+    def _held(self, table: str) -> dict:
+        """Return a table's cached data, ``{}`` for a table with none."""
         with self._lock:
             entry = self._cache.get(table)
-        # What replaced it has a call of its own, which may already have come.
-        if entry[0] is not data if entry else data:
-            return
-        callbacks = self._watchers.get(table, [])
-        for cb in callbacks:
-            try:
-                cb(table, copy.deepcopy(data))
-            except Exception as e:
-                logger.error(f"Config change callback error for '{table}': {e}")
+        return entry[0] if entry else {}
 
     # -- Internal: Table Name Handling ---------------------------------
 

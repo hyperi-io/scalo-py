@@ -1,6 +1,8 @@
 """Tests for DirectoryConfigStore."""
 
+import http.server
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -408,7 +410,7 @@ class TestWholeTables:
         ssh = tmp_path / "ssh"
         ssh.write_text('#!/bin/sh\nfor last; do :; done\neval "$last"\n')
         ssh.chmod(0o755)
-        monkeypatch.setenv("GIT_SSH_COMMAND", str(ssh))
+        monkeypatch.setenv("GIT_SSH_COMMAND", shlex.quote(str(ssh)))
         # A core.hooksPath of the host's own would skip the hook.
         monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
         monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -1067,7 +1069,76 @@ def test_a_refresh_does_not_undo_a_write_made_while_it_read(tmp_path, new):
     assert waited == [True]
     assert store.get("t", "v") == 3
     assert seen[-1] == 3
-    assert len(seen) == len(set(seen)), "a watcher heard of one write twice"
+
+
+def test_every_watcher_of_a_table_ends_on_the_newest_data(tmp_path):
+    """The first watcher told writes, while the second has still to be called."""
+    (tmp_path / "t.yaml").write_text("v: 1\n", encoding="utf-8")
+    store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    store.start()
+    seen: dict[str, list[int]] = {"first": [], "second": []}
+
+    def first(_table, data):
+        if data["v"] == 2:
+            store.set("t", "v", 3)
+        seen["first"].append(data["v"])
+
+    store.on_change("t", first)
+    store.on_change("t", lambda _table, data: seen["second"].append(data["v"]))
+    (tmp_path / "t.yaml").write_text("v: 2\n", encoding="utf-8")
+    store.refresh()
+    assert (seen["first"][-1], seen["second"][-1]) == (3, 3)
+
+
+def test_a_file_rewritten_with_the_same_data_keeps_its_change_coming(tmp_path):
+    for table in ("a", "b"):
+        (tmp_path / f"{table}.yaml").write_text("v: 1\n", encoding="utf-8")
+    store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    store.start()
+    seen: list[tuple[str, dict]] = []
+
+    def changed(table, data):
+        seen.append((table, data))
+        if len(seen) == 1:
+            other = "ab"[table == "a"]
+            (tmp_path / f"{other}.yaml").write_text("v: 2 # the same\n", encoding="utf-8")
+            store.refresh()
+
+    for table in ("a", "b"):
+        store.on_change(table, changed)
+        (tmp_path / f"{table}.yaml").write_text("v: 2\n", encoding="utf-8")
+    store.refresh()
+    assert sorted(seen, key=str) == [("a", {"v": 2}), ("b", {"v": 2})]
+
+
+class _Fails(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_error(500)
+
+    def log_message(self, format, *args):
+        """Print nothing for a request."""
+
+
+def test_a_failed_push_logs_no_login(tmp_path):
+    """The server answers 500, the one error dulwich quotes the remote's URL in."""
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Fails)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with git.init(str(tmp_path)) as repo:
+        config = repo.get_config()
+        url = f"http://app:made-up-token@127.0.0.1:{server.server_port}/x.git"
+        config.set((b"remote", b"origin"), b"url", url.encode())
+        config.write_to_path()
+    lines: list[str] = []
+    sink = logger.add(lambda line: lines.append(str(line)), level="ERROR", format="{message}")
+    try:
+        DirectoryConfigStore(tmp_path, git_push=True).set("t", "k", 1)
+    finally:
+        logger.remove(sink)
+        server.shutdown()
+        server.server_close()
+    assert "Git push failed" in "".join(lines)
+    assert "/x.git" in "".join(lines)
+    assert "made-up" not in "".join(lines)
 
 
 @pytest.mark.parametrize(
