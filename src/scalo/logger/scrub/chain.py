@@ -81,7 +81,7 @@ def scrub_strings(value: Any, scrub: Callable[[str], str]) -> Any:
         return out
     if isinstance(value, list):
         return [scrub_strings(item, scrub) for item in value]
-    if isinstance(value, int | float):
+    if isinstance(value, int | float) and not isinstance(value, bool):
         text = str(value)
         masked = scrub(text)
         return value if masked == text else masked

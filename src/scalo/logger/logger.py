@@ -81,7 +81,7 @@ from .record_cap import (
 from .scrub import LayeredScrubber, ValueScrubber
 from .scrub import Scrubber as _Scrubber
 from .scrub.chain import scrub_strings
-from .scrub_resolver import resolve_scrubber
+from .scrub_resolver import UnregisteredScrubberError, Withheld, resolve_scrubber
 
 
 def _get_logging_config():
@@ -1607,7 +1607,11 @@ if control_flag("AUTO_LOGGER_CONFIG") and not control_flag("NO_LOGGER_CONFIG"):
     # export: this runs on `import scalo.logger`, and importing a library must
     # not start an exporter thread. A service gets tracing from its own
     # setup() call, which is where scalo-rs composes it too.
-    setup(otel_tracing=False)
+    try:
+        setup(otel_tracing=False)
+    except UnregisteredScrubberError:
+        # The app registers its scrubber later, and until its own setup() a line logged is withheld.
+        setup(otel_tracing=False, scrubber=Withheld())
 
 
 # Standard logging functions for convenience. depth=1 records the caller's

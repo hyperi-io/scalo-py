@@ -14,6 +14,7 @@ using Typer's CliRunner for CLI integration testing.
 
 import asyncio
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -21,6 +22,7 @@ from typing import Any
 
 import pytest
 from common.fake_secrets import opaque_secret
+from common.log_capture import plain
 from typer.testing import CliRunner
 
 from scalo.cli.app import CommonArgs, ServiceApp, _build_typer_app, _is_async_overridden
@@ -33,6 +35,8 @@ from scalo.cli.error import (
 )
 from scalo.cli.version_info import VersionInfo
 from scalo.logger import flush, logger
+from scalo.logger.scrub import NoOpScrubber
+from scalo.plugins import Plugins
 
 runner = CliRunner()
 
@@ -565,6 +569,7 @@ class TestServiceApp:
         assert "postgresql://app:[CREDENTIAL_FIELD_REDACTED]@" in result.output
         assert password not in result.output
 
+    @pytest.mark.usefixtures("own_logger")
     @pytest.mark.parametrize("where", ["service", "thread", "async", "group", "cancelled"])
     def test_an_uncaught_error_is_logged_with_a_scrubbed_traceback(self, where, monkeypatch, capfd):
         password = opaque_secret("dsn")
@@ -597,8 +602,6 @@ class TestServiceApp:
         app = _Crashes() if where in {"service", "thread"} else _CrashesAsync()
         with pytest.raises(SystemExit) as ended:
             app.cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
-        if where == "thread":
-            flush()
 
         assert ended.value.code == (0 if where == "thread" else 1)
         printed = capfd.readouterr().err
@@ -610,8 +613,72 @@ class TestServiceApp:
         assert record["fields"].get("thread_name") == ("refresher" if where == "thread" else None)
         # The record is out before the line that repeats its message.
         after = printed.partition("uncaught error")[2]
-        assert (printed.count("fatal: "), after.count("fatal: ")) == ((0, 0) if where == "thread" else (1, 1))
+        repeated = "thread refresher ended: cannot connect" if where == "thread" else "fatal: "
+        assert (printed.count(repeated), after.count(repeated)) == (1, 1)
 
+    @pytest.mark.usefixtures("own_logger")
+    def test_a_threads_error_is_reported_where_no_sink_takes_it(self, monkeypatch, capfd):
+        password = opaque_secret("dsn")
+        monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
+
+        def crash() -> None:
+            raise RuntimeError(f"cannot reach postgresql://app:{password}@db.example.com/orders")
+
+        class _LosesAThread(_SyncApp):
+            def run_service(self, config: Any) -> None:
+                worker = threading.Thread(target=crash, name="refresher")
+                worker.start()
+                worker.join()
+
+        with pytest.raises(SystemExit):
+            _LosesAThread().cli(["run", "--log-level", "critical", "--metrics-addr", EPHEMERAL_ADDR])
+        printed = plain(capfd.readouterr().err)
+        assert "thread refresher ended: cannot reach postgresql://app:[" in " ".join(printed.split())
+        assert password not in printed
+
+    @pytest.mark.usefixtures("own_logger")
+    @pytest.mark.parametrize("command", [["config-check"], ["run", "--metrics-addr", EPHEMERAL_ADDR]])
+    @pytest.mark.parametrize(
+        ("taken", "says"),
+        [
+            pytest.param("instance", None, id="set-on-the-instance"),
+            pytest.param([], "must return a scalo.plugins.Plugins, not a list", id="a-class-attribute"),
+            pytest.param(lambda _self: ["mine"], "must return a scalo.plugins.Plugins, not a list", id="a-method"),
+        ],
+    )
+    def test_an_app_with_a_plugins_of_its_own(self, command, taken, says):
+        class _App(_SyncApp):
+            def __init__(self) -> None:
+                super().__init__()
+                if taken == "instance":
+                    self.__dict__["plugins"] = ["mine"]
+
+        if taken != "instance":
+            setattr(_App, "plugins", taken)  # noqa: B010 -- ty refuses the assignment, which is the point
+        result = runner.invoke(_build_typer_app(_App()), command)
+        assert result.exit_code == (1 if says else 0), result.output
+        assert (says or "") in " ".join(plain(result.output).split())
+
+    @pytest.mark.usefixtures("own_logger")
+    @pytest.mark.parametrize(
+        "command", [["config-check"], ["run", "--metrics-addr", EPHEMERAL_ADDR], ["plugins", "check"]]
+    )
+    def test_the_plugins_hook_runs_once_a_command(self, command):
+        class _KeepsOneRegistry(_SyncApp):
+            held = Plugins()
+
+            def plugins(self) -> Plugins:
+                self.held.register_scrubber("staff_names", lambda _section: NoOpScrubber())
+                return self.held
+
+        result = runner.invoke(_build_typer_app(_KeepsOneRegistry()), [*command, "--log-level", "error"])
+        assert "staff_names" in _KeepsOneRegistry.held.scrubber
+        assert "already registered" not in result.output
+        # This scrubber masks nothing, which the check fails it for.
+        assert result.exit_code == (1 if command[0] == "plugins" else 0), result.output
+        assert os.environ["LOG_LEVEL"] == "ERROR"
+
+    @pytest.mark.usefixtures("own_logger")
     @pytest.mark.parametrize("before_run", [True, False], ids=["set-before-run", "set-while-running"])
     def test_an_apps_own_thread_hook_gets_the_error(self, before_run, monkeypatch):
         seen = []
@@ -624,24 +691,29 @@ class TestServiceApp:
             def run_service(self, config: Any) -> None:
                 if not before_run:
                     monkeypatch.setattr(threading, "excepthook", own_hook)
+                crash_a_thread()
+
+        def crash_a_thread() -> None:
+            worker = threading.Thread(target=lambda: 1 / 0)
+            worker.start()
+            worker.join()
 
         if before_run:
             monkeypatch.setattr(threading, "excepthook", own_hook)
         with pytest.raises(SystemExit):
             _HasAHook().cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
 
-        worker = threading.Thread(target=lambda: 1 / 0)
-        worker.start()
-        worker.join()
-        assert seen == [ZeroDivisionError]
+        crash_a_thread()
+        assert seen == [ZeroDivisionError] * 2
 
+    @pytest.mark.usefixtures("own_logger")
     def test_a_thread_that_outlives_the_run_is_still_scrubbed(self, monkeypatch, capfd):
         password = opaque_secret("dsn")
         monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
         ended = threading.Event()
 
         def crash() -> None:
-            ended.wait(timeout=30)
+            assert ended.wait(timeout=60)
             raise RuntimeError(f"cannot reach postgresql://app:{password}@db.example.com/orders")
 
         worker = threading.Thread(target=crash)
@@ -659,6 +731,7 @@ class TestServiceApp:
         assert "a thread ended on an uncaught error" in printed
         assert password not in printed
 
+    @pytest.mark.usefixtures("own_logger")
     def test_an_error_with_no_message_is_named(self, capfd):
         class _SaysNothing(_SyncApp):
             def run_service(self, config: Any) -> None:
@@ -668,6 +741,7 @@ class TestServiceApp:
             _SaysNothing().cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
         assert "fatal: RuntimeError" in capfd.readouterr().err
 
+    @pytest.mark.usefixtures("own_logger")
     def test_a_thread_that_exits_on_purpose_logs_nothing(self, monkeypatch, capfd):
         monkeypatch.setattr(threading, "excepthook", threading.__excepthook__)
 
@@ -677,11 +751,12 @@ class TestServiceApp:
                 worker.start()
                 worker.join()
 
-        with pytest.raises(SystemExit):
+        with pytest.raises(SystemExit, match="^0$"):
             _Exits().cli(["run", "--metrics-addr", EPHEMERAL_ADDR])
         flush()
         assert "uncaught" not in capfd.readouterr().err
 
+    @pytest.mark.usefixtures("own_logger")
     def test_an_error_before_the_logger_is_up_is_one_scrubbed_line(self, capfd):
         password = opaque_secret("dsn")
 
@@ -696,7 +771,7 @@ class TestServiceApp:
                 _NoVersion().cli(["run"])
         finally:
             logger.remove(sink)
-        printed = capfd.readouterr().err
+        printed = plain(capfd.readouterr().err)
         assert ended.value.code == 1
         assert "fatal: cannot read postgresql://app:[" in " ".join(printed.split())
         assert password not in printed
