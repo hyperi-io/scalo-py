@@ -209,6 +209,8 @@ class KafkaAdmin:
             answer = self._admin.list_consumer_group_offsets([request], request_timeout=timeout)[group].result()
         except Exception as e:
             raise KafkaAdminError.wrap(f"Failed to read offsets for {group}", e) from e
+        if refused := next((tp.error for tp in answer.topic_partitions if tp.error), None):
+            raise KafkaAdminError.wrap(f"Failed to read offsets for {group}", refused)
         return {tp.partition: tp.offset for tp in answer.topic_partitions if tp.offset >= 0}
 
     def describe_group(self, group: str, *, timeout: float = 10.0) -> tuple[str, int]:
@@ -440,10 +442,14 @@ class KafkaAdmin:
         target: Callable[[list[int]], dict[int, int]],
     ) -> dict[int, int]:
         """Commit the offsets ``target`` finds for the topic's partitions to the group, and return them."""
+
+        def commit_offsets(request: ConsumerGroupTopicPartitions, *, timeout: float) -> Any:
+            return self._admin.alter_consumer_group_offsets([request], request_timeout=timeout)[group_id].result()
+
         try:
             offsets = target(list(range(self._get_partition_count(topic, timeout))))
             request = ConsumerGroupTopicPartitions(group_id, [TopicPartition(topic, p, o) for p, o in offsets.items()])
-            answer = self._admin.alter_consumer_group_offsets([request], request_timeout=timeout)[group_id].result()
+            answer = broker_call(timeout, commit_offsets, request)
         except KafkaAdminError, KafkaTimeoutError:
             raise
         except Exception as e:

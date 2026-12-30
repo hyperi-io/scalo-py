@@ -16,9 +16,12 @@ import asyncio
 import socket
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from confluent_kafka import KafkaError
 
 from scalo.kafka import (
     AsyncKafkaClient,
@@ -97,10 +100,42 @@ def test_a_silent_broker_ends_the_call_with_a_timeout_error(silent_broker, call)
     assert isinstance(raised, TimeoutError)
 
 
-def test_an_admin_call_that_gets_no_answer_raises_the_admin_error(silent_broker):
-    raised = _ends(lambda: KafkaAdmin(silent_broker).list_topic_names(timeout=0.5))
+@pytest.mark.parametrize(
+    "call",
+    [
+        pytest.param(lambda admin: admin.list_topic_names(timeout=0.5), id="topics"),
+        pytest.param(lambda admin: admin.committed_offsets("t", timeout=0.5), id="committed-offsets"),
+        pytest.param(lambda admin: admin.group_offsets("g", "t", [0], timeout=0.5), id="group-offsets"),
+    ],
+)
+def test_an_admin_call_that_gets_no_answer_raises_the_admin_error(silent_broker, call):
+    raised = _ends(lambda: call(KafkaAdmin(silent_broker)))
     assert isinstance(raised, KafkaAdminError)
     assert raised.code
+
+
+def test_an_offset_reset_whose_commit_gets_no_answer_raises_the_timeout_error(silent_broker, monkeypatch):
+    """The reads before it are answered when only the group's coordinator is down."""
+    admin = KafkaAdmin(silent_broker)
+    monkeypatch.setattr(admin, "_get_partition_count", lambda _topic, _timeout: 1)
+    raised = _ends(lambda: admin._reset_offsets("g", "t", 0.5, lambda _partitions: {0: 0}))
+    assert isinstance(raised, KafkaTimeoutError), repr(raised)
+
+
+def test_a_partition_the_broker_refuses_is_an_error_not_a_gap():
+    refused = KafkaError(KafkaError.TOPIC_AUTHORIZATION_FAILED)
+    partitions = [
+        SimpleNamespace(partition=0, offset=7, error=None),
+        SimpleNamespace(partition=1, offset=-1001, error=refused),
+    ]
+    answer: Future[Any] = Future()
+    answer.set_result(SimpleNamespace(topic_partitions=partitions))
+    admin = KafkaAdmin({"bootstrap.servers": "127.0.0.1:1"})
+    answers: Any = SimpleNamespace(list_consumer_group_offsets=lambda _request, **_options: {"g": answer})
+    admin._admin = answers
+    with pytest.raises(KafkaAdminError) as raised:
+        admin.group_offsets("g", "t", [0, 1])
+    assert raised.value.code == "TOPIC_AUTHORIZATION_FAILED"
 
 
 @pytest.mark.parametrize(

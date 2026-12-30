@@ -95,7 +95,8 @@ admin.reset_offsets_to_time(
 
 `alter_config()` uses `incremental_alter_configs` so unspecified keys
 keep their current values rather than reverting to broker defaults.
-`KafkaAdminError` wraps the exception of a failed admin call.
+`KafkaAdminError` wraps the exception of a failed admin call, a timeout included. An
+offset reset that gets no answer raises `KafkaTimeoutError` instead.
 
 ## Async clients
 
@@ -183,7 +184,7 @@ The consumer keys and values the module sets before your config is merged over t
 
 ### Admin defaults (`ADMIN_DEFAULTS`)
 
-`ADMIN_DEFAULTS` sets `request.timeout.ms: 30000`. Every blocking metadata, watermark, committed-offset and offsets-for-times call in `KafkaClient`, `AsyncKafkaClient`, `ReadOnlyKafkaClient` and `KafkaConsumer` waits at most the config's `socket.timeout.ms`, or 30 s where it is unset. `KafkaAdmin` bounds the same calls by each method's `timeout` argument. A call that gets no broker answer in time raises `KafkaTimeoutError`, a `TimeoutError` naming the call. `describe_topic` waits twice, for the topic and then its offsets, so it can take up to 2 bounds however many partitions the topic has. A `socket.timeout.ms` that is not a positive number fails the client's constructor with `ValueError`.
+`ADMIN_DEFAULTS` sets `request.timeout.ms: 30000`. Every blocking metadata, watermark, committed-offset and offsets-for-times call in `KafkaClient`, `AsyncKafkaClient`, `ReadOnlyKafkaClient` and `KafkaConsumer` waits at most the config's `socket.timeout.ms`, or 30 s where it is unset. `KafkaAdmin` bounds the same calls by each method's `timeout` argument. A client or consumer call, or an admin offset reset, that gets no answer in time raises `KafkaTimeoutError`, a `TimeoutError` naming the call. Any other admin call raises `KafkaAdminError`. `describe_topic` waits twice, for the topic and then its offsets, so it can take up to 2 bounds however many partitions the topic has. A `socket.timeout.ms` that is not a positive number fails the client's constructor with `ValueError`.
 
 ### Loading from elsewhere
 

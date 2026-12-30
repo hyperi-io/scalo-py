@@ -410,8 +410,8 @@ def find_provider(name: str, plugins: Plugins | None = None) -> KafkaProvider:
     return KnownProvider(name)
 
 
-# Brokers, login and TLS, under every name librdkafka has for one.
-_NOT_TUNING = re.compile(r"bootstrap|broker\.list|security|sasl|ssl|oauth|https")
+# Brokers, login and TLS, under every name librdkafka or scalo has for one.
+_NOT_TUNING = re.compile(r"bootstrap|broker\.list|security|sasl|ssl|tls|oauth|https")
 _SETTING = re.compile(r"[a-z0-9._]+")
 
 
