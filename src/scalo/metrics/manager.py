@@ -7,7 +7,9 @@ Falls back to Prometheus-only if OTel packages are not installed.
 
 import atexit
 import copy
+import functools
 import re
+import sys
 from collections.abc import Callable, Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +55,9 @@ class MetricsManager:
         >>> metrics.histogram("latency", "Request latency").observe(0.123)
     """
 
+    _exit_hook: Callable[[], None] | None = None
+    """Stops a backend of the app's own as the process ends."""
+
     def __init__(
         self,
         app_name: str,
@@ -90,7 +95,7 @@ class MetricsManager:
             backend = chosen_backend(lower_keys(self.backend_config))
         if backend is None:
             try:
-                backend = _settings_metrics().get("backend") or None
+                backend = chosen_backend(_settings_metrics())
             except Exception:
                 backend = None
         self._backend_chosen = backend is not None
@@ -153,13 +158,13 @@ class MetricsManager:
             The backend.
         """
         registered = plugins.metrics if plugins else {}
-        backend = str(backend)
         runs_on = running_backend(backend, registered)
 
         def build_own(name: str) -> MetricsBackend:
             built = registered[name](app_name, backend_section(name, self.backend_config))
             # It may hold values that only its stop sends.
-            atexit.register(built.stop_auto_update)
+            self._exit_hook = functools.partial(_stop_at_exit, built)
+            atexit.register(self._exit_hook)
             self._actual_backend = name
             return built
 
@@ -351,11 +356,15 @@ class MetricsManager:
     def start_auto_update(self) -> None:
         """Start background metric updates (Prometheus only)."""
         if self.enabled:
+            if self._exit_hook is not None:
+                atexit.unregister(self._exit_hook)
+                atexit.register(self._exit_hook)
             self._backend.start_auto_update()
 
     def stop_auto_update(self) -> None:
         """Stop background metric updates. On OTel this flushes and stops the readers."""
-        atexit.unregister(self._backend.stop_auto_update)
+        if self._exit_hook is not None:
+            atexit.unregister(self._exit_hook)
         # One that turned itself off can still have a thread to end.
         self._backend.stop_auto_update()
 
@@ -439,7 +448,10 @@ def create_metrics(
 def chosen_backend(metrics_config: Mapping[str, Any]) -> str | None:
     """Return the backend ``METRICS_BACKEND`` names, else ``metrics.backend``, or None when neither is set."""
     named = control_var("METRICS_BACKEND") or metrics_config.get("backend")
-    return str(named) if named else None
+    if not named:
+        return None
+    # By its type alone, because the name is logged and a section can hold a login.
+    return named if isinstance(named, str) else f"<{type(named).__name__}>"
 
 
 def running_backend(chosen: str | None, registered: Collection[str]) -> str:
@@ -452,12 +464,23 @@ def running_backend(chosen: str | None, registered: Collection[str]) -> str:
     Returns:
         ``chosen``, or ``prometheus`` when it is unknown or is OpenTelemetry without its SDK.
     """
-    name = chosen or "opentelemetry"
+    name = "opentelemetry" if chosen is None else chosen
     if name in registered:
         return name
+    if name != "opentelemetry":
+        return "prometheus"
+    # Only here, because this loads the OpenTelemetry SDK.
     from .opentelemetry_backend import OTEL_AVAILABLE
 
-    return name if name == "opentelemetry" and OTEL_AVAILABLE else "prometheus"
+    return name if OTEL_AVAILABLE else "prometheus"
+
+
+def _stop_at_exit(backend: MetricsBackend) -> None:
+    """Stop a backend as the process ends, naming only the type of an error, which Python would print whole."""
+    try:
+        backend.stop_auto_update()
+    except Exception as error:
+        print(f"the metrics backend failed to stop: {type(error).__name__}", file=sys.stderr)
 
 
 def section_key(name: str) -> str:

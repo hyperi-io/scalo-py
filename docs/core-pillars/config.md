@@ -188,7 +188,7 @@ These bypass the cascade and change scalo-py's behaviour. Most are read as `<PRE
 | `AUTO_DETECT` | Auto-detect container/runtime environment | `true` |
 | `CONTAINER_BASE_PATH` | Base of the container paths | `/app` |
 | `METRIC_PREFIX` | Prefix on scalo's built-in metrics | bare (no prefix) |
-| `METRICS_BACKEND` | `opentelemetry` or `prometheus` | `opentelemetry` |
+| `METRICS_BACKEND` | `opentelemetry`, `prometheus` or a registered [plug-in's](../api/plugins.md) name | `opentelemetry` |
 
 `APP_NAME` is read bare first, then prefixed. `CONTAINER_BASE_PATH` is always bare, and the container paths are the ones `get_runtime_paths()` returns.
 
