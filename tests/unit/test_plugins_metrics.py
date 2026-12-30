@@ -8,6 +8,7 @@
 
 """A metrics plug-in from registration to the check, with a backend that keeps its numbers in memory."""
 
+import os
 import re
 import subprocess
 import sys
@@ -30,14 +31,14 @@ EPHEMERAL_ADDR = "127.0.0.1:0"
 
 
 class _Entry(NoOpMetric):
-    """Takes labels by keyword alone, as every call scalo makes does."""
+    def __init__(self, ledger, name, names=(), tags=""):
+        self._ledger, self._name, self._names, self._tags = ledger, name, names, tags
 
-    def __init__(self, ledger, name, tags=""):
-        self._ledger, self._name, self._tags = ledger, name, tags
-
-    def labels(self, **labels):
+    def labels(self, *values, **labels):
+        labels |= dict(zip(self._names, values, strict=not labels))
         escaped = {key: re.sub(r'[\\"]', r"\\\g<0>", value).replace("\n", r"\n") for key, value in labels.items()}
-        return _Entry(self._ledger, self._name, "{" + ",".join(f'{key}="{escaped[key]}"' for key in labels) + "}")
+        tags = "{" + ",".join(f'{key}="{escaped[key]}"' for key in labels) + "}"
+        return _Entry(self._ledger, self._name, tags=tags)
 
     def inc(self, amount=1):
         self._ledger.add(self._name + self._tags, amount)
@@ -72,13 +73,13 @@ class Ledger(MetricsBackend):
             self.held[name] += amount
 
     def counter(self, name, description, labels=None):
-        return _Entry(self, name)
+        return _Entry(self, name, labels or ())
 
     def gauge(self, name, description, labels=None):
-        return _Entry(self, name)
+        return _Entry(self, name, labels or ())
 
     def histogram(self, name, description, labels=None, buckets=None):
-        return _Entry(self, name)
+        return _Entry(self, name, labels or ())
 
 
 class WithAPage(Ledger):
@@ -116,7 +117,7 @@ class OutlivesOneRun(WithAPage):
 class ThrowsLabelsAway(WithAPage):
     def counter(self, name, description, labels=None):
         entry = super().counter(name, description, labels)
-        entry.labels = lambda **_labels: entry
+        entry.labels = lambda *_values, **_labels: entry
         return entry
 
 
@@ -124,8 +125,30 @@ class KeepsOneKind(WithAPage):
     def counter(self, name, description, labels=None):
         entry = super().counter(name, description, labels)
         keep = entry.labels
-        entry.labels = lambda kind: keep(kind=kind) if kind == "a" else NoOpMetric()
+        entry.labels = lambda *values, **labels: (
+            keep(*values, **labels) if "a" in (*values, *labels.values()) else NoOpMetric()
+        )
         return entry
+
+
+class LabelsByKeywordAlone(WithAPage):
+    def counter(self, name, description, labels=None):
+        entry = super().counter(name, description, labels)
+        keep = entry.labels
+        entry.labels = lambda **labels: keep(**labels)
+        return entry
+
+
+class DropsPairs(WithAPage):
+    def gauge(self, name, description, labels=None):
+        return NoOpMetric() if len(labels or ()) > 1 else super().gauge(name, description, labels)
+
+
+class OneLabelAtMost(WithAPage):
+    def gauge(self, name, description, labels=None):
+        if len(labels or ()) > 1:
+            raise ValueError("too many labels")
+        return super().gauge(name, description, labels)
 
 
 class ForgetsToEscape(WithAPage):
@@ -208,7 +231,7 @@ class DropsOne(WithAPage):
     kind, labelled = "", False
 
     def _entry(self, kind, name, labels):
-        return NoOpMetric() if (kind, bool(labels)) == (self.kind, self.labelled) else _Entry(self, name)
+        return NoOpMetric() if (kind, bool(labels)) == (self.kind, self.labelled) else _Entry(self, name, labels or ())
 
     def counter(self, name, description, labels=None):
         return self._entry("counter", name, labels)
@@ -346,6 +369,9 @@ _EVERY_VALUE = {"counter", "gauge", "histogram", *NO_PAGE}
         pytest.param(lambda: OutlivesOneRun("t"), set(), set(), marks=_needs_extra),
         pytest.param(lambda: ThrowsLabelsAway("t"), {"counter"}, set(), marks=_needs_extra),
         pytest.param(lambda: KeepsOneKind("t"), {"counter"}, set(), marks=_needs_extra),
+        (lambda: LabelsByKeywordAlone("t"), {"counter"}, set()),
+        (lambda: OneLabelAtMost("t"), {"gauge"}, set()),
+        (lambda: DropsPairs("t"), {"gauge"}, set()),
         pytest.param(lambda: ForgetsToEscape("t"), _EVERY_VALUE, set(), marks=_needs_extra),
         pytest.param(lambda: ServesANameTwice("t"), _EVERY_VALUE, set(), marks=_needs_extra),
         pytest.param(lambda: GaugeSetAdds("t"), {"gauge"}, set(), marks=_needs_extra),
@@ -374,33 +400,77 @@ def _never_built(_section) -> SecretProvider:
 
 
 @pytest.mark.parametrize(
-    ("config", "checked"),
+    ("config", "name", "checked"),
     [
-        pytest.param({}, {"opentelemetry"}, id="the-default-is-replaced"),
-        pytest.param({"metrics": {"backend": "prometheus", "otel": {}}}, {"opentelemetry"}, id="otel-section"),
+        pytest.param({}, None, {"opentelemetry"}, id="the-default-is-replaced"),
+        pytest.param({"metrics": {"backend": "prometheus", "otel": {}}}, None, {"opentelemetry"}, id="otel-section"),
+        pytest.param(
+            {"metrics": {"backend": "prometheus", "opentelemetry": {"size": 1}}},
+            "opentelemetry",
+            {"opentelemetry"},
+            id="old-section",
+        ),
+        pytest.param({"secrets": {"openboa": {}}}, "opentelemetry", {"opentelemetry"}, id="another-parts-mistake"),
         pytest.param(
             {"metrics": {"otel": {}}, "secrets": {"drawer": {}}},
+            None,
             {"opentelemetry", "drawer"},
             id="beside-a-secrets-provider-no-source-names",
         ),
     ],
 )
-def test_every_part_config_names_is_checked(monkeypatch, config, checked):
+def test_every_part_config_names_is_checked(monkeypatch, config, name, checked):
     monkeypatch.delenv("METRICS_BACKEND", raising=False)
     plugins = Plugins()
     plugins.replace_metrics("opentelemetry", WithAPage)
     plugins.register_secrets("drawer", _never_built)
-    results = check.run(plugins, config)
+    results = check.run(plugins, config, name)
     assert {result.name for result in results} == checked
     assert not [result for result in results if result.failed]
 
 
-def test_importing_plugins_loads_no_metrics():
-    script = "import sys, scalo.plugins; print('scalo.metrics' in sys.modules)"
+_PLAIN_APP = """
+from scalo.cli.app import ServiceApp
+from scalo.cli.version_info import VersionInfo
+class App(ServiceApp):
+    name, env_prefix = "plain", "PLAIN"
+    def version_info(self): return VersionInfo("plain", "1.0.0")
+    def run_service(self, config): pass
+try:
+    App().cli(["{command}", "--metrics-addr", "127.0.0.1:0"])
+except SystemExit as ended:
+    assert not ended.code
+"""
+_PICKS_PROMETHEUS = (
+    "from scalo.metrics import create_metrics; create_metrics(backend='prometheus', enable_auto_update=False)"
+)
+
+
+@pytest.mark.parametrize(
+    ("script", "unwanted"),
+    [
+        pytest.param("import scalo.plugins", ["scalo.metrics"], id="the-registry"),
+        pytest.param(_PICKS_PROMETHEUS, ["scalo.metrics.opentelemetry_backend"], id="prometheus-picked"),
+        pytest.param(_PLAIN_APP.format(command="run"), ["scalo.plugins", "scalo.secrets"], id="run-without-plug-ins"),
+        pytest.param(
+            _PLAIN_APP.format(command="config-check"), ["scalo.plugins", "scalo.secrets"], id="check-without-plug-ins"
+        ),
+    ],
+)
+def test_what_an_app_does_not_use_is_never_loaded(tmp_path, script, unwanted):
+    env = {name: value for name, value in os.environ.items() if not name.endswith("LOGGER_CONFIG")}
+    env |= {"METRICS_BACKEND": "", "OTEL_EXPORTER_OTLP_ENDPOINT": ""}
     done = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True
+        [sys.executable, "-c", f"{script}\nimport sys\nprint([m for m in {unwanted} if m in sys.modules])"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
     )
-    assert done.stdout == "False\n"
+    assert done.stdout.splitlines()[-1:] == ["[]"], done.stderr
 
 
 @pytest.mark.parametrize(
@@ -411,6 +481,8 @@ def test_importing_plugins_loads_no_metrics():
         ("register_metrics", "prometheus", "replace_metrics"),
         ("register_metrics", "namespace", "is a setting"),
         ("register_metrics", "otel", "is a setting"),
+        ("register_metrics", "address", "is a setting"),
+        ("register_metrics", "backend", "is a setting"),
         ("register_metrics", "ledger", "already registered"),
         ("replace_metrics", "opentelemetry", None),
         ("replace_metrics", "ledger", "no built-in"),
@@ -471,6 +543,32 @@ def test_a_backend_that_cannot_be_built_is_an_error(backend, config, error, says
         )
 
 
+def test_the_backend_a_config_section_names_runs_without_plug_ins(monkeypatch):
+    monkeypatch.delenv("METRICS_BACKEND", raising=False)
+    manager = create_metrics("orders", backend_config={"BACKEND": "prometheus"}, enable_auto_update=False)
+    assert (manager.backend_name, type(manager._backend)) == ("prometheus", PrometheusBackend)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        pytest.param({"backend": ""}, id="blank"),
+        pytest.param({"backend_config": {"backend": {"name": "ledger", "token": "made-up-token"}}}, id="a-section"),
+    ],
+)
+def test_a_backend_that_is_no_name_is_prometheus_and_its_text_is_not_logged(monkeypatch, asked):
+    monkeypatch.delenv("METRICS_BACKEND", raising=False)
+    said = []
+    sink = logger.add(said.append, level="WARNING", format="{message}")
+    try:
+        manager = create_metrics("orders", enable_auto_update=False, **asked)
+    finally:
+        logger.remove(sink)
+    assert (manager.backend_name, type(manager._backend)) == ("prometheus", PrometheusBackend)
+    assert "Unknown metrics backend" in "".join(said)
+    assert "made-up" not in "".join(said)
+
+
 @pytest.mark.parametrize("replaced", [False, True])
 def test_a_misspelt_backend_falls_back_and_names_yours(replaced):
     said = []
@@ -508,26 +606,45 @@ def test_a_replaced_default_that_config_does_not_use_is_named_by_its_section(mon
         check.run(plugins, {"metrics": {"backend": "prometheus"}}, "opentelemetry")
 
 
-@pytest.mark.parametrize("stops_it", [False, True])
-def test_a_backend_is_stopped_once_when_the_process_ends(stops_it):
+@pytest.mark.parametrize(
+    ("then", "stop", "printed", "reported"),
+    [
+        pytest.param("", "print('sent')", "sent\n", "", id="left-running"),
+        pytest.param("metrics.stop_auto_update()", "print('sent')", "sent\n", "", id="stopped"),
+        pytest.param(
+            "metrics.stop_auto_update(); metrics.start_auto_update()",
+            "print('sent')",
+            "sent\nsent\n",
+            "",
+            id="started-again",
+        ),
+        pytest.param("metrics.start_auto_update()", "print('sent')", "sent\n", "", id="started-twice"),
+        pytest.param(
+            "Holds.enabled = False; metrics.stop_auto_update()", "print('sent')", "sent\n", "", id="turned-itself-off"
+        ),
+        pytest.param("", "raise OSError('made-up-token')", "", "failed to stop: OSError\n", id="fails"),
+    ],
+)
+def test_a_backend_is_stopped_once_when_the_process_ends(then, stop, printed, reported):
     """Only its stop sends what it still holds."""
     script = (
         "from scalo.metrics import MetricsBackend, NoOpMetric, create_metrics\n"
         "from scalo.plugins import Plugins\n"
         "class Holds(MetricsBackend):\n"
-        "    enabled = False\n"
         "    def counter(self, *args): return NoOpMetric()\n"
         "    gauge = histogram = counter\n"
-        "    def stop_auto_update(self): print('sent')\n"
+        f"    def stop_auto_update(self): {stop}\n"
         "plugins = Plugins()\n"
         "plugins.register_metrics('holds', Holds)\n"
         "metrics = create_metrics('orders', backend='holds', plugins=plugins)\n"
-        f"if {stops_it}: metrics.stop_auto_update()\n"
+        f"{then}\n"
     )
     done = subprocess.run(
         [sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True
     )
-    assert done.stdout == "sent\n"
+    assert done.stdout == printed
+    assert "made-up" not in done.stderr
+    assert reported in done.stderr
 
 
 class _App(ServiceApp):
@@ -612,6 +729,7 @@ def test_a_service_stops_its_own_backend(own_logger, tmp_path, monkeypatch, fail
         with pytest.raises(SystemExit) as ended:
             service.cli(["run", "--config", str(settings), "--metrics-addr", EPHEMERAL_ADDR])
         assert ended.value.code == int(fails)
+        assert isinstance(service.metrics()._backend, _WorksOnAThread)
         assert not any(thread.name == "ledger-worker" for thread in threading.enumerate())
     finally:
         service.metrics().stop_auto_update()
@@ -679,9 +797,13 @@ def test_env_vars_alone_configure_it(own_logger, monkeypatch, tmp_path, capsys, 
     monkeypatch.setenv("LEDGERAPP_METRICS__LEDGER__SIZE", "3")
     address = [] if command[0] == "plugins" else ["--metrics-addr", EPHEMERAL_ADDR]
     monkeypatch.setattr(_App, "backend", _OnlyKnowsItsApp)
+    service = _App()
     with pytest.raises(SystemExit) as ended:
-        _App().cli([*command, *address])
-    assert ended.value.code == 0, capsys.readouterr()
+        service.cli([*command, *address])
+    printed = capsys.readouterr()
+    assert ended.value.code == 0, printed
+    if command == ["run"]:
+        assert isinstance(service.ran_on, _OnlyKnowsItsApp)
 
 
 def test_the_env_var_picks_what_is_checked(monkeypatch):

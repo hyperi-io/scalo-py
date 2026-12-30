@@ -9,6 +9,7 @@
 """A scrubber plug-in from registration to the check, with one that masks the names of staff."""
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -200,7 +201,7 @@ def test_no_cut_shows_part_of_a_name(stderr, counted):
 
 @pytest.mark.parametrize("registered", [True, False])
 def test_a_number_and_names_masked_alike_all_reach_the_log(stderr, registered):
-    masks = StaffNames({"names": ["Jane", "Bob", "Kay", "48213", "6.25"]})
+    masks = StaffNames({"names": ["Jane", "Bob", "Kay", "48213", "6.25", "True"]})
     if registered:
         stream = _log(stderr, lambda _section: masks)
     else:
@@ -310,10 +311,49 @@ def test_no_setting_can_be_a_name():
 @pytest.mark.parametrize("module", ["scalo.plugins", "scalo.plugins.check"])
 def test_importing_plugins_loads_no_scrubber(module):
     script = f"import sys, {module}; print('grippo' in sys.modules)"
+    env = {name: value for name, value in os.environ.items() if not name.endswith("LOGGER_CONFIG")}
     ran = subprocess.run(
-        [sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8", timeout=60, check=True
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=True,
     )
     assert ran.stdout.strip() == "False"
+
+
+def test_a_logger_set_up_on_import_withholds_lines_until_the_app_registers_its_scrubber(tmp_path):
+    (tmp_path / "settings.yaml").write_text("logger: {scrub: {type: masks_all}}\n", encoding="utf-8")
+    script = (
+        "from scalo.logger import logger, setup\n"
+        "from scalo.plugins import Plugins\n"
+        "class MasksAll:\n"
+        "    def __init__(self, _section): pass\n"
+        "    def scrub(self, text): return text.replace('Jane', '[STAFF]')\n"
+        "logger.info('early Jane')\n"
+        "plugins = Plugins()\n"
+        "plugins.register_scrubber('masks_all', MasksAll)\n"
+        "setup(plugins=plugins, otel_tracing=False)\n"
+        "logger.info('late Jane')\n"
+    )
+    env = {name: value for name, value in os.environ.items() if not name.endswith("LOGGER_CONFIG")}
+    ran = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env | {"AUTO_LOGGER_CONFIG": "1", "LOG_ENQUEUE": "0", "LOG_FORMAT": "json", "LOG_LEVEL": "INFO"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    early, late = [json.loads(line) for line in ran.stderr.splitlines()]
+    assert "exception" not in str(early)
+    assert "late [STAFF]" in str(late)
+    assert "Jane" not in ran.stdout + ran.stderr
 
 
 _REST = ["examples", "twice", "marks", "concurrent"]
