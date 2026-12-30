@@ -494,6 +494,8 @@ class _NeverRead(httpx2.ByteStream):
     [
         (200, {"Content-Length": "101"}, True),
         (200, {"Content-Length": "9" * 5000}, True),
+        (200, {"Content-Length": "0" * 20 + "101"}, True),
+        (200, {"Content-Length": "0" * 20 + "100"}, False),
         (200, {"Content-Length": "100"}, False),
         (200, {"Content-Length": "-101"}, False),
         (200, {"Content-Length": "ten"}, False),
