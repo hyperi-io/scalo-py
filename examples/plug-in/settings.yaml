@@ -1,0 +1,5 @@
+secrets:
+  consul_kv:
+    address: http://127.0.0.1:8500  # the token comes from CONSUL_APP_SECRETS__CONSUL_KV__TOKEN
+  sources:
+    db_password: {provider: consul_kv, path: prod/db, key: password, dc: dc1}
