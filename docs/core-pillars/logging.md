@@ -29,7 +29,7 @@ Each selector and its output:
 
 So a service in a container logs JSON with no configuration, and the same code in a terminal logs text. A CLI that people read through a pipe gets JSON too, so it passes `log_format=os.environ.get("LOG_FORMAT") or "text"` to `setup()`. An unrecognised value is treated as `auto` and reported with a warning once the sinks are up. `json`, `text`, `pretty`, `human` and `auto` are the values scalo-rs accepts as well, and `console` is scalo-py's alone.
 
-Importing `scalo.logger` installs nothing, so a library that imports scalo never replaces its host's logging. `AUTO_LOGGER_CONFIG=1` runs `setup()` on import instead, without span export, and `NO_LOGGER_CONFIG=1` vetoes that.
+Importing `scalo.logger` installs nothing, so a library that imports scalo never replaces its host's logging. `AUTO_LOGGER_CONFIG=1` runs `setup()` on import instead, without span export, and `NO_LOGGER_CONFIG=1` vetoes that. Where config picks a [scrubber of your own](../api/plugins.md#write-a-log-scrubber), a line logged before your app registers it is withheld.
 
 Until `setup()` runs, records go to loguru's default stderr sink. The first scalo module to load loguru (`scalo.logger`, `scalo.config`, the tracing modules) rebuilds that sink with `diagnose=False`, because loguru's default prints every local variable of a logged traceback, secrets included. A `LOGURU_DIAGNOSE` you set is left to decide, and an app that removed the sink before importing scalo gets none back. The rebuilt sink has a new id, so call `logger.remove()` with no id to clear it.
 

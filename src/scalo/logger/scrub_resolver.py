@@ -118,6 +118,23 @@ def resolve_scrubber(
     return build_scrubber(metrics=scrub_metrics)
 
 
+class UnregisteredScrubberError(ValueError):
+    """``logger.scrub.type`` names a scrubber no one registered."""
+
+
+class Withheld:
+    """Stands in for an app's scrubber that isn't there: the logger withholds what a scrubber raises on."""
+
+    def __init__(self, _section: Any = None) -> None:
+        """Take the section the real one would be built from."""
+
+    def scrub(self, text: str) -> str:
+        """Raise on any text, because none of it can be shown."""
+        if not text:
+            return text
+        raise RuntimeError("the app's scrubber isn't there")
+
+
 def _own_scrubber(config: ScrubConfig, plugins: Plugins | None) -> Scrubber | None:
     """Build the scrubber ``config.type`` names, or return None when it names none."""
     if config.type is None:
@@ -125,7 +142,7 @@ def _own_scrubber(config: ScrubConfig, plugins: Plugins | None) -> Scrubber | No
     registered = plugins.scrubber if plugins else {}
     if config.type not in registered:
         # Falling back to scalo's rules alone would log what the app's own would have masked.
-        raise ValueError(
+        raise UnregisteredScrubberError(
             f"logger.scrub.type is {config.type!r}, and no scrubber is registered under that name: "
             f"{', '.join(sorted(registered)) or 'there are none'}"
         )
