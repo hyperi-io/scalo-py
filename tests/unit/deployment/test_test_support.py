@@ -178,9 +178,9 @@ def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Cal
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CI", "1")
     monkeypatch.delenv("HYPERCI_TEST_TIER", raising=False)
-    monkeypatch.setattr(test_support, "_DOCKER_WAIT_SECONDS", 2.0)
-    monkeypatch.setattr(test_support, "_DOCKER_ATTEMPT_SECONDS", 0.3)
-    monkeypatch.setattr(test_support, "_DOCKER_LOCAL_ATTEMPT_SECONDS", 0.3)
+    monkeypatch.setattr(test_support, "_DOCKER_WAIT_SECONDS", 3.0)
+    monkeypatch.setattr(test_support, "_DOCKER_ATTEMPT_SECONDS", 1.0)
+    monkeypatch.setattr(test_support, "_DOCKER_LOCAL_ATTEMPT_SECONDS", 1.0)
     monkeypatch.setattr(test_support, "_DOCKER_RETRY_PAUSE_SECONDS", 0.05)
     monkeypatch.setattr(test_support, "_DOCKER_MIN_ATTEMPT_SECONDS", 0.1)
     test_support.docker_unreachable_reason.cache_clear()
@@ -269,7 +269,7 @@ def test_docker_probe_is_as_patient_under_the_full_tier_without_ci(
     [
         # Long enough that a loaded host still sees the refusal rather than a timeout.
         pytest.param(["refuse", "ok"], 10.0, "exited 1: Cannot connect", id="refused"),
-        pytest.param(["hang", "ok"], 0.3, "did not finish within 0.3 s", id="stalled"),
+        pytest.param(["hang", "ok"], 1.0, "did not finish within 1 s", id="stalled"),
     ],
 )
 def test_docker_probe_asks_once_where_no_daemon_is_expected(

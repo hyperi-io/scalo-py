@@ -167,8 +167,8 @@ class Namespace:
         self.name = f"scalo-test-{uuid.uuid4().hex[:10]}"
         self._post("/api/v1/namespaces", {"metadata": {"name": self.name}})
 
-    def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        response = self.admin.post(path, json=body)
+    def _post(self, path: str, body: dict[str, Any], headers: dict[str, str] | None = None) -> dict[str, Any]:
+        response = self.admin.post(path, json=body, headers=headers)
         response.raise_for_status()
         return response.json()
 
@@ -207,13 +207,15 @@ class Namespace:
         issued = self._post(f"{ns}/serviceaccounts/{account}/token", {"spec": {"expirationSeconds": 3600}})
         token_file.touch(mode=0o600)
         token_file.write_text(issued["status"]["token"], encoding="utf-8")
-        self._wait_for_role(account, secret_names[0])
+        self._wait_for_role(account, issued["status"]["token"], secret_names[0])
 
-    def _wait_for_role(self, account: str, secret_name: str) -> None:
-        """Wait until the API server applies the role, since it authorises from a cache that lags the write."""
+    def _wait_for_role(self, account: str, token: str, secret_name: str) -> None:
+        """Wait until the API server applies the role, since it authorises from a cache that lags the write.
+
+        The account asks for itself, which every account may, so the admin needs no cluster-wide permission.
+        """
         review = {
             "spec": {
-                "user": f"system:serviceaccount:{self.name}:{account}",
                 "resourceAttributes": {
                     "namespace": self.name,
                     "verb": "update",
@@ -223,7 +225,8 @@ class Namespace:
             }
         }
         deadline = time.monotonic() + _ROLE_DEADLINE_SECS
-        while not self._post("/apis/authorization.k8s.io/v1/subjectaccessreviews", review)["status"]["allowed"]:
+        path, headers = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", {"Authorization": f"Bearer {token}"}
+        while not self._post(path, review, headers)["status"]["allowed"]:
             if time.monotonic() > deadline:
                 raise TimeoutError(f"the API server did not apply {account}'s role in {_ROLE_DEADLINE_SECS} s")
             time.sleep(0.02)
