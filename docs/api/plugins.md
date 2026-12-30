@@ -4,15 +4,24 @@ Add a part to scalo from your own project, under a name your config picks it by.
 
 ## Write a secrets provider
 
-Subclass `SecretProvider` and give it `name` and `get_sync`. This one reads an HTTP service:
+Subclass `SecretProvider` and give it `name` and `get_sync`. This one reads an HTTP service, with the `httpx2` that `scalo[http]` installs:
 
 ```python
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 import httpx2
 
 from scalo.crypto import ssl_context
-from scalo.secrets import ProviderError, SecretNotFoundError, SecretProvider, SecretValue, credential_digest, json_key
+from scalo.secrets import (
+    ProviderError,
+    SecretNotFoundError,
+    SecretPermissionError,
+    SecretProvider,
+    SecretValue,
+    credential_digest,
+    json_key,
+)
 
 
 class AcmeVault(SecretProvider):
@@ -36,11 +45,13 @@ class AcmeVault(SecretProvider):
 
     def get_sync(self, path, key=None, *, region="syd"):
         try:
-            answer = self._http.get(f"/{region}/{path}")
+            answer = self._http.get(f"/{region}/{quote(path)}")
         except httpx2.HTTPError as e:
             raise ProviderError(self.name, f"no answer: {type(e).__name__}") from None
         if answer.status_code == 404:
             raise SecretNotFoundError(path, self.name)
+        if answer.status_code == 403:
+            raise SecretPermissionError(self.name, "read", path)
         if answer.status_code != 200:
             raise ProviderError(self.name, f"HTTP {answer.status_code}")
         data = json_key(answer.content, path, key, self.name) if key else answer.content
@@ -50,7 +61,7 @@ class AcmeVault(SecretProvider):
         self._http.close()
 ```
 
-- `get_sync` raises `SecretNotFoundError` for a secret that isn't there and `ProviderError` for an outage. The manager serves a cached value through an outage and drops it when the secret is gone.
+- `get_sync` raises `SecretNotFoundError` for a secret that isn't there, `SecretPermissionError` for one this login may not read and `ProviderError` for an outage. The manager serves a cached value through an outage and drops it on the other two, so a refusal raised as a plain `ProviderError` keeps a secret in use after access is taken away.
 - Several threads call one provider at once.
 - An error's text never quotes the secret, because errors are logged.
 - An async method you leave out runs the sync one on a worker thread. Any other method you leave out, such as `create_sync` or `list_sync`, raises `OperationNotSupportedError`, and a provider with no `health_check_sync` is left out of `health_check()`.
@@ -67,11 +78,12 @@ from scalo.metrics import MetricsBackend, NoOpMetric
 
 
 class Counter(NoOpMetric):
-    def __init__(self, send, name, labels=()):
-        self._send, self._name, self._labels = send, name, labels
+    def __init__(self, send, name, names, labels=()):
+        self._send, self._name, self._names, self._labels = send, name, names, labels
 
-    def labels(self, **labels):
-        return Counter(self._send, self._name, tuple(labels.items()))
+    def labels(self, *values, **labels):
+        given = dict(zip(self._names, values)) | labels
+        return Counter(self._send, self._name, self._names, tuple(given.items()))
 
     def inc(self, amount=1):
         tags = ",".join(f"{key}:{value}" for key, value in self._labels)
@@ -88,7 +100,7 @@ class StatsD(MetricsBackend):
         self._socket.sendto(line.encode(), self._agent)
 
     def counter(self, name, description, labels=None):
-        return Counter(self._send, name)
+        return Counter(self._send, name, labels or ())
 
     def gauge(self, name, description, labels=None):
         return NoOpMetric()
@@ -101,6 +113,7 @@ class StatsD(MetricsBackend):
 - scalo asks for the same name more than once and from several threads, and every ask is one metric.
 - `get_metrics` is the body of `/metrics`, empty unless you override it with `get_content_type`.
 - `stop_auto_update` runs when a `ServiceApp` ends, or else when the process does, so send what you hold there. A second call must do nothing, and a metric recorded after it must not raise. A SIGTERM skips it unless the app [handles one](../core-pillars/shutdown.md).
+- Python waits for every thread that isn't a daemon before it runs an exit hook. Outside a `ServiceApp`, a backend with such a thread hangs unless you call `stop_auto_update()` on the manager yourself.
 - A subclass of a built-in backend needs a constructor of its own, because scalo builds those with other arguments.
 
 ## Write a Kafka provider
@@ -167,6 +180,7 @@ class StaffNames:
 ## Register it
 
 ```python
+from scalo.config import settings
 from scalo.plugins import Plugins
 from scalo.secrets import SecretsManager
 
@@ -174,6 +188,7 @@ plugins = Plugins()
 plugins.register_secrets("acme_vault", AcmeVault.from_config)
 
 secrets = SecretsManager.from_config(settings.get("secrets"), plugins=plugins)
+password = secrets.get_string_sync("db_password")  # an entry of secrets.sources, below
 ```
 
 A `ServiceApp` builds its metrics backend itself, from the `plugins()` of the next section. Anywhere else, pass yours on:
@@ -205,7 +220,7 @@ plugins.register_scrubber("staff_names", StaffNames)
 setup(plugins=plugins)
 ```
 
-Config picks the other three by name, and the constructor gets its section with the keys in lower case:
+Config, such as a `settings.yaml` in the working directory, picks the other three by name. The constructor gets its section with the keys in lower case:
 
 ```yaml
 secrets:
@@ -224,14 +239,23 @@ logger:
 
 A source's `path` (or `secret_id`), `key` and `env_fallback` mean what they do for a built-in. Any other key, such as `region`, goes to `get_sync`, and to a `get_async` of your own, as a keyword argument. One they don't take fails when the config loads.
 
-A name is lowercase letters and digits with single `_` between them, so `ACME_SECRETS__ACME_VAULT__TOKEN` can set the token of an app whose prefix is `ACME`. A name that is taken or built in is an error. To swap a built-in for yours, say so with `plugins.replace_secrets("openbao", ...)`, `plugins.replace_metrics("opentelemetry", ...)` or `plugins.replace_kafka("msk", ...)`. A backend that replaces `opentelemetry` gets the `metrics.otel` section. A scrubber name nothing is registered under stops the app from starting. scalo never searches installed packages for plug-ins, so a dependency can't add one unseen.
+A name starts with a letter and has lowercase letters and digits, with single `_` between them, so `ACME_SECRETS__ACME_VAULT__TOKEN` can set the token of an app whose prefix is `ACME`. A name that is taken or built in is an error. To swap a built-in for yours, say so with `plugins.replace_secrets("openbao", ...)`, `plugins.replace_metrics("opentelemetry", ...)` or `plugins.replace_kafka("msk", ...)`. A backend that replaces `opentelemetry` gets the `metrics.otel` section. A scrubber name nothing is registered under stops the app from starting. scalo never searches installed packages for plug-ins, so a dependency can't add one unseen.
 
 ## Check it
 
 In a `ServiceApp`, return your plug-ins from `plugins()`:
 
 ```python
+from scalo.cli import ServiceApp, VersionInfo
+
+
 class MyService(ServiceApp):
+    name = "my-service"
+    env_prefix = "ACME"
+
+    def version_info(self):
+        return VersionInfo(self.name, "1.0.0")
+
     def plugins(self):
         plugins = Plugins()
         plugins.register_secrets("acme_vault", AcmeVault.from_config)
@@ -241,16 +265,20 @@ class MyService(ServiceApp):
 
     def run_service(self, config):
         secrets = SecretsManager.from_config(config.get("secrets"), plugins=self.plugins())
+
+
+def main():
+    MyService().cli()
 ```
 
-That adds a command, which exits 1 when a plug-in breaks a rule or there is none to check. It checks a secrets provider by reading the entries of `secrets.sources` that name it, and skips one no entry names. It checks a metrics backend or a scrubber that the app would run on, or that config has a section for, and every Kafka provider. A failure gives the error's type and the line that raised it, never its text, which can hold a secret:
+That adds a command, which exits 1 when a plug-in breaks a rule or there is none to check. It checks a secrets provider by reading the entries of `secrets.sources` that name it, so the backend must answer and each entry must exist. It skips one no entry names, and fails one that an entry names and that has no section. It checks a metrics backend or a scrubber that the app would run on, or that config has a section for, and every Kafka provider. A failure gives the error's type and the line that raised it, never its text, which can hold a secret:
 
 ```bash
 my-service plugins check               # each plug-in the config uses
 my-service plugins check acme_vault
 ```
 
-The same check runs from a test. `other` is your provider built from a second config, which the cache rule needs:
+The same check runs from a test. `options` holds a source's extra keys, and `other` is your provider built from a second config, which the cache rule needs:
 
 ```python
 from scalo.plugins import check
@@ -258,7 +286,7 @@ from scalo.secrets import SourceConfig
 
 
 def test_acme_vault(vault, other_vault):
-    examples = [SourceConfig("acme_vault", path="demo/db", key="password")]
+    examples = [SourceConfig("acme_vault", path="demo/db", key="password", options={"region": "mel"})]
     results = check.secrets(vault, examples, other=other_vault)
     assert [str(result) for result in results if result.failed] == []
 ```
@@ -269,4 +297,6 @@ def test_acme_vault(vault, other_vault):
 
 `check.scrubber(StaffNames(section), ["order for Jane Citizen"])` takes text your scrubber must change. A failure gives an example's number, never its text.
 
-The secrets and metrics checks close what they check. No check can know what your backend holds, so assert the values themselves in your own tests. Each result's `id` stays the same when its text changes.
+The secrets and metrics checks close what they check, `other` included. No check can know what your backend holds, so assert the values themselves in your own tests. Each result's `id` stays the same when its text changes.
+
+[examples/plug-in](../../examples/plug-in/) is a whole project with a provider, its service and its tests.

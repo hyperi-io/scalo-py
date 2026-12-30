@@ -70,6 +70,37 @@ scalo-py and scalo-rs share conventions and have separate APIs and repositories,
 | `tests/{unit,integration,e2e,smoke}/` | Split by what each needs in order to run |
 | `docs/architecture.md` | Layering, the module dependency graph, and what scalo-rs has that this does not |
 
+### Adding a provider or a backend
+
+A secrets provider, metrics backend, Kafka provider or log scrubber starts in your own project, where it works without us.
+
+1. Write it as a [plug-in](docs/api/plugins.md). It imports only names those docs use, so it can move here as it is.
+2. Run `<your app> plugins check`, and run the same check from a test that asserts your own values.
+3. Open a feature request that says what it talks to, who runs one and what it depends on. Wait for a yes.
+4. Send the file, its test and the check's output in one pull request, wired in as below.
+
+| Part | The file goes in | What picks it |
+|------|------------------|---------------|
+| Secrets provider | `src/scalo/secrets/providers/` | A `ProviderType` member (`src/scalo/secrets/types.py`), and a builder in `_BUILT_IN` (`src/scalo/secrets/manager.py`) that imports the file when called |
+| Metrics backend | `src/scalo/metrics/` | `BUILT_IN_BACKENDS`, `running_backend` and `_create_backend` in `src/scalo/metrics/manager.py` |
+| Kafka provider | Nowhere: its facts join the tables | `DERIVATION` and `KnownProvider` in `src/scalo/kafka/providers.py` |
+| Log scrubber | [grippo](https://github.com/hyperi-io/grippo-rs), as a rule | Every app gets it, with no name to pick |
+
+Metrics and Kafka names are also listed in `src/scalo/plugins/__init__.py`, so nobody registers a second one. An extra is needed for each package that scalo doesn't have yet.
+
+A source's extra keys, such as `dc` in the example, reach plug-ins alone. A secrets provider that takes any adds itself in two places in `src/scalo/secrets/manager.py`. Without the `options=` line of `read_source` it reads the wrong secret with no error. Without the `check_options` test in `from_config` a misspelt key fails at the first read and not at start-up.
+
+[examples/plug-in](examples/plug-in/) is a whole project with one in it.
+
+<details><summary>Agent</summary>
+
+- DO: run the check against the real service before you open anything, and paste its output
+- TRAP: an import from `scalo.secrets.manager` or a name with a `_` -> the names in [docs/api/plugins.md](docs/api/plugins.md) alone
+- TRAP: a secret's value in an error's text -> the error's type and what was asked for
+- SHORTCUT: a check that fails and is left out of the pull request -> fix it, or say which rule can't hold and why
+
+</details>
+
 ### Commands that prove a change
 
 ```bash

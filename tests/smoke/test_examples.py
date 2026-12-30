@@ -1,12 +1,12 @@
 #  Project:   scalo
-#  File:      tests/smoke/test_greeter_example.py
-#  Purpose:   Run examples/greeter as its own process against this checkout
+#  File:      tests/smoke/test_examples.py
+#  Purpose:   Run the example projects as their own processes against this checkout
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""The example runs on the scalo in this checkout, on ports the system picks."""
+"""The examples run on the scalo in this checkout, on ports the system picks."""
 
 import http.client
 import json
@@ -22,8 +22,11 @@ import pytest
 pytest.importorskip("uvicorn")
 
 _ROOT = Path(__file__).resolve().parents[2]
-_EXAMPLE = _ROOT / "examples" / "greeter"
-_SETTINGS = ("GREETER_", "METRIC_", "METRICS_", "OTEL_", "LOG_", "CLI_CONFIG")
+_EXAMPLES = _ROOT / "examples"
+_SETTINGS = (
+    *("GREETER_", "CONSUL_APP_", "METRIC_", "METRICS_", "OTEL_", "LOG_", "CLI_CONFIG"),
+    *("SECRETS_", "DYNACONF_", "PYTEST_ADDOPTS"),
+)
 
 
 def _get(port: int, path: str) -> str:
@@ -35,16 +38,20 @@ def _get(port: int, path: str) -> str:
         connection.close()
 
 
-def _env(**extra: str) -> dict[str, str]:
+def _env(example: Path, **extra: str) -> dict[str, str]:
     kept = {name: value for name, value in os.environ.items() if not name.startswith(_SETTINGS)}
-    return kept | {"PYTHONPATH": os.pathsep.join([str(_EXAMPLE / "src"), str(_ROOT / "src"), *sys.path])} | extra
+    # Blank turns the OTLP push off, and unset dials localhost.
+    kept["OTEL_EXPORTER_OTLP_ENDPOINT"] = ""
+    return kept | {"PYTHONPATH": os.pathsep.join([str(example / "src"), str(_ROOT / "src"), *sys.path])} | extra
 
 
 @pytest.mark.smoke
-def test_the_greeter_examples_own_tests_pass():
+@pytest.mark.parametrize("name", ["greeter", "plug-in"])
+def test_an_examples_own_tests_pass(name):
+    example = _EXAMPLES / name
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     done = subprocess.run(
-        command, cwd=_EXAMPLE, env=_env(), capture_output=True, encoding="utf-8", errors="replace", timeout=60
+        command, cwd=example, env=_env(example), capture_output=True, encoding="utf-8", errors="replace", timeout=60
     )
 
     assert done.returncode == 0, done.stdout + done.stderr
@@ -53,11 +60,12 @@ def test_the_greeter_examples_own_tests_pass():
 @pytest.mark.smoke
 def test_the_greeter_example_serves_greetings_probes_and_metrics(tmp_path):
     log = tmp_path / "greeter.log"
-    env = _env(GREETER_GREETING="Kia-ora", GREETER_HTTP_PORT="0", METRICS_ADDR="127.0.0.1:0")
+    example = _EXAMPLES / "greeter"
+    env = _env(example, GREETER_GREETING="Kia-ora", GREETER_HTTP_PORT="0", METRICS_ADDR="127.0.0.1:0")
     with log.open("w", encoding="utf-8") as output:
         service = subprocess.Popen(
             [sys.executable, "-c", "from greeter import main; main()", "run"],
-            cwd=_EXAMPLE,
+            cwd=example,
             env=env,
             stdout=output,
             stderr=output,

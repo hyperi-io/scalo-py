@@ -1,0 +1,34 @@
+# Project:   scalo
+# File:      examples/plug-in/pyproject.toml
+# Purpose:   Example project with its own secrets provider
+# Language:  Python
+#
+# License:   Apache-2.0
+# Copyright: (c) 2026 HYPERI PTY LIMITED
+
+[project]
+name = "consul-app"
+version = "0.1.0"
+description = "A scalo secrets provider for the Consul KV store"
+requires-python = ">=3.15"
+dependencies = [
+    "scalo[http]>=2.32.65",
+]
+
+[project.scripts]
+consul-app = "consul_app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
+
+[tool.pytest]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<1"]
+build-backend = "uv_build"
+
+[tool.uv]
+package = true
