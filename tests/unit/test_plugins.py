@@ -29,6 +29,7 @@ from scalo.secrets import (
     ProviderError,
     ProviderNotAvailableError,
     ProviderNotConfiguredError,
+    SecretMetadata,
     SecretNotFoundError,
     SecretPermissionError,
     SecretProvider,
@@ -98,10 +99,21 @@ class ClosesOnce(Drawer):
 
 
 class Labelled(Drawer):
-    """A drawer that names its cache identity."""
+    """A drawer that names its cache identity, and notes each write."""
+
+    def __init__(self, file):
+        super().__init__(file)
+        self.written = []
 
     def cache_identity(self, salt):
         return (self.name, str(self._file))
+
+    def create_sync(self, path, value, tags=None):
+        self.written.append((path, value, tags))
+        return SecretMetadata(path)
+
+    def update_sync(self, path, value):
+        return SecretMetadata(path)
 
 
 @pytest.fixture
@@ -258,6 +270,7 @@ async def test_what_a_plug_in_leaves_out_says_it_is_not_supported(drawer_file):
 
     versioned = Versioned(drawer_file)
     assert (await versioned.get_version_async("token", "bottom")).data == b"bottom-token"
+    assert (await versioned.get_version_async("login", "top", "password")).data == b"made-up-pw"
     assert await versioned.list_versions_async("token") == ["token"]
 
     # No check of its own is neither healthy nor unhealthy.
@@ -298,7 +311,11 @@ async def test_two_sources_on_one_path_are_refreshed_and_dropped_apart(tmp_path,
     assert cached() == (set(), 0), "a write may change what both read"
     assert [manager.get_sync(shelf).decode() for shelf in sources] == ["new-top", "new-bottom"]
     # Another process writes, and knows neither source.
-    _manager(drawer_file, _plugins(Labelled.from_config), cache=cache)._forget("drawer", "token")
+    other = _manager(drawer_file, _plugins(Labelled.from_config), cache=cache)
+    drawer: Any = other._get_provider("drawer")
+    await other.create("new", b"x", provider="drawer", tags={"team": "a"})
+    assert drawer.written == [("new", b"x", {"team": "a"})]
+    await other.update("token", b"y", provider="drawer")
     assert cached()[1] == 0
 
 

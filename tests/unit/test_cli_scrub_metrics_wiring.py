@@ -20,12 +20,15 @@ producing nothing.
 from __future__ import annotations
 
 import pytest
+from common.fake_secrets import github_server_token
 
 from scalo.cli import ServiceApp, VersionInfo
 
 pytestmark = pytest.mark.usefixtures("own_logger")
 
-SECRET_LINE = "token ghp_abcdefghijklmnopqrstuvwxyz0123456789 for a@b.com"
+# Made at run time, because the scrubber leaves a placeholder such as the alphabet in order.
+TOKEN = github_server_token()
+SECRET_LINE = f"token {TOKEN} for a@b.com"
 
 
 class _ScrubApp(ServiceApp):
@@ -52,21 +55,16 @@ def _run(app: ServiceApp) -> None:
 
 
 class TestServiceAppEmitsScrubMetrics:
-    def test_scrub_matches_are_emitted(self):
+    def test_what_was_masked_is_counted_and_never_shown(self):
         app = _ScrubApp()
         _run(app)
-        assert "log_scrub_matches_total" in app.scraped
-
-    def test_redactions_are_emitted(self):
-        app = _ScrubApp()
-        _run(app)
-        assert "log_scrub_redactions_total" in app.scraped
-
-    def test_the_secret_itself_never_reaches_the_metrics(self):
+        for name in ("log_scrub_matches_total", "log_scrub_redactions_total"):
+            counts = [line.rsplit(" ", 1) for line in app.scraped.splitlines() if line.startswith(name + "{")]
+            # The token and the email are of two types.
+            assert len(counts) >= 2, app.scraped
+            assert all(float(count) >= 1 for _, count in counts), app.scraped
         # Metric labels carry the TYPE, never the matched value.
-        app = _ScrubApp()
-        _run(app)
-        assert "ghp_abcdefghijklmnopqrstuvwxyz0123456789" not in app.scraped
+        assert TOKEN not in app.scraped
         assert "a@b.com" not in app.scraped
 
 
