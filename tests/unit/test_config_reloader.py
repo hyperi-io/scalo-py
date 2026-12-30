@@ -134,14 +134,20 @@ class TestReloadNowValidation:
 class TestReloadNowExceptions:
     """reload_now() handles exceptions gracefully without crashing."""
 
-    def test_callback_exception_returns_false(self, reload_log: pytest.LogCaptureFixture) -> None:
+    def test_a_callback_that_raises_fails_the_reload_and_the_new_config_is_live(
+        self, probe_setting: pytest.MonkeyPatch, reload_log: pytest.LogCaptureFixture
+    ) -> None:
+        from scalo.config import settings
+
         def bad_callback(_s: object) -> None:
             raise RuntimeError("callback exploded")
 
         reloader = ConfigReloader(on_reload=bad_callback)
+        probe_setting.setenv("RL_RELOAD_PROBE", "better")
         result = reloader.reload_now()
 
         assert result is False
+        assert settings.get("RELOAD_PROBE") == "better"
         assert reloader.reload_count_error == 1
         assert _reload_records(reload_log) == [("ERROR", "Config reload failed")]
 

@@ -342,7 +342,8 @@ def test_a_logger_set_up_on_import_withholds_lines_until_the_app_registers_its_s
     ran = subprocess.run(
         [sys.executable, "-c", script],
         cwd=tmp_path,
-        env=env | {"AUTO_LOGGER_CONFIG": "1", "LOG_ENQUEUE": "0", "LOG_FORMAT": "json", "LOG_LEVEL": "INFO"},
+        env=env
+        | {"AUTO_LOGGER_CONFIG": "1", "LOG_ENQUEUE": "0", "LOG_FORMAT": "json", "LOG_LEVEL": "INFO", "DEBUG": ""},
         capture_output=True,
         text=True,
         encoding="utf-8",

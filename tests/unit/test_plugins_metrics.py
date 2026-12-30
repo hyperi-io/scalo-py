@@ -459,7 +459,7 @@ _PICKS_PROMETHEUS = (
 )
 def test_what_an_app_does_not_use_is_never_loaded(tmp_path, script, unwanted):
     env = {name: value for name, value in os.environ.items() if not name.endswith("LOGGER_CONFIG")}
-    env |= {"METRICS_BACKEND": "", "OTEL_EXPORTER_OTLP_ENDPOINT": ""}
+    env |= {"METRICS_BACKEND": "", "OTEL_EXPORTER_OTLP_ENDPOINT": "", "CLI_CONFIG": ""}
     done = subprocess.run(
         [sys.executable, "-c", f"{script}\nimport sys\nprint([m for m in {unwanted} if m in sys.modules])"],
         cwd=tmp_path,
