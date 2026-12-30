@@ -20,25 +20,41 @@ Two subclasses with none shared one disk cache entry, so one could read the othe
 
 `Plugins.register_secrets` adds a provider under a name config picks, and `plugins check` tests it. See [api/plugins.md](api/plugins.md).
 
-A `SecretProvider` subclass needs only `name` and `get_sync`. `ProviderType` is a `StrEnum`, and `SourceConfig.provider` may be a plug-in's name.
+A `SecretProvider` subclass needs only `name` and `get_sync`. `SourceConfig.provider` may be a plug-in's name.
+
+## 2.32.65 -- `ServiceApp.plugins` and `ProviderType` (BEHAVIOUR CHANGE)
+
+`plugins` is now a hook of `ServiceApp`. A subclass that defines a `plugins` of its own, and returns something other than a `Plugins`, stops `run` and `config-check` with a `ConfigError`. One set on the instance is left alone.
+
+`ProviderType` is a `StrEnum`, so `str(ProviderType.FILE)` is `file`, where it was `ProviderType.FILE`, and a member equals its text.
+
+**Consumer adjustment** -- rename a `plugins` of your own. Code that prints a `ProviderType` or keys a dict by both forms checks what it gets.
 
 ## 2.32.65 -- A crash is logged with its traceback (BEHAVIOUR CHANGE)
 
-An uncaught error in `run_service` or `run_service_async` left one plain line on stderr, `fatal: <message>`. A `ServiceApp` now logs it first at CRITICAL with its traceback, scrubbed and in the log's own format. An uncaught error in a thread is logged at ERROR, where Python printed it unscrubbed. A `CliError`, `ServiceError` included, still prints as its message alone.
+An uncaught error in `run_service` or `run_service_async` left one plain line on stderr, `fatal: <message>`. A `ServiceApp` now logs it first at CRITICAL with its traceback, in the log's own format. An uncaught error in a thread is logged at ERROR and printed, scrubbed, on stderr, where Python printed it unscrubbed. A `CliError`, `ServiceError` included, still prints as its message alone.
 
-**Consumer adjustment** -- none. An app that sets `threading.excepthook` before `run` keeps its own.
+The traceback is a log line, so `logger.scrub.enabled: false` or `log_levels.error: false` leaves it unmasked. The `fatal:` line is masked either way.
+
+**Consumer adjustment** -- an app that turns scrubbing off keeps secrets out of its errors. An app that sets `threading.excepthook` before `run` keeps its own.
 
 ## 2.32.65 -- `KafkaAdmin` raises one error type (BEHAVIOUR CHANGE)
 
-`list_topic_names()` and `committed_offsets()` let a `KafkaException` through when the broker didn't answer. Both now raise `KafkaAdminError`, as the other calls do. `committed_offsets()` also raises it for a topic that doesn't exist or can't be described, where it returned `{}`.
+`list_topic_names()` and `committed_offsets()` let a `KafkaException` through when the broker didn't answer. Both now raise `KafkaAdminError`, as the other calls do. `committed_offsets()` also raises it for a topic that doesn't exist or can't be described, where it returned `{}`. It and `group_offsets()` raise it for a partition the broker refuses, where they left the partition out. An offset reset that gets no answer raises `KafkaTimeoutError`, now for its commit too.
 
 **Consumer adjustment** -- a caller that catches `KafkaException` around either one catches `KafkaAdminError`.
 
 ## 2.32.65 -- `DirectoryConfigStore` reports a file that appears (BEHAVIOUR CHANGE)
 
-An `on_change` callback never fired for a table whose file first appeared after the store started, or was removed and put back. It now does, as in scalo-rs.
+An `on_change` callback never fired for a table whose file first appeared after the store started, or was removed and put back. It now does, as in scalo-rs. Removing a table that was empty no longer calls it, because nothing changed. A write during a callback can call it twice with the newest data, and its last call always has that. A write waits for a refresh that is reading the files.
 
-**Consumer adjustment** -- a callback that relied on the first version of a new file being silent now gets it.
+**Consumer adjustment** -- a callback that relied on the first version of a new file being silent now gets it, and one called twice with the same data does no harm.
+
+## 2.32.65 -- A reply that declares a body over the limit is refused unread (BEHAVIOUR CHANGE)
+
+`HttpClient` read a body up to `max_response_bytes` before it raised `ResponseTooLargeError`. It now raises at once where `Content-Length` is over the limit, so a reply that declares more than it sends is refused too.
+
+**Consumer adjustment** -- none.
 
 ## 2.32.65 -- A log scrubber from your own project (additive)
 
@@ -61,6 +77,12 @@ A scrubber passed as `setup(scrubber=...)` with no `scrub_value` of its own now 
 ## 2.32.65 -- A metrics backend from your own project (additive)
 
 `Plugins.register_metrics` adds a backend that `metrics.backend` picks by name, and `plugins check` tests it. `MetricsBackend` is exported from `scalo.metrics`, and a subclass needs only `counter`, `gauge` and `histogram`. See [api/plugins.md](api/plugins.md).
+
+## 2.32.65 -- `create_metrics` reads the backend from `backend_config` (BEHAVIOUR CHANGE)
+
+A `backend` key in `backend_config` was ignored. It now picks the backend, after `backend=` and `METRICS_BACKEND` and before `settings.metrics.backend`, so a caller that passes its `metrics` section gets the backend the section names.
+
+**Consumer adjustment** -- a caller whose `backend_config` says `prometheus` while it ran on OpenTelemetry stops pushing over OTLP. Take the key out to keep the push.
 
 ## 2.32.64 -- A systemd service's own limits are reported (BEHAVIOUR CHANGE)
 
