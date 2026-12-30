@@ -5,7 +5,7 @@ How the pieces fit: the layering, which module imports which, and what each modu
 ```mermaid
 flowchart LR
     accTitle: L3 Components -- scalo-py layers
-    accDescr: The clients and top layer (cli, mcp, kafka, deployment) import from the feature modules. The feature modules import from the runtime layer and the core. The runtime layer imports from the core, which holds config, logger, concurrency and crypto.
+    accDescr: The clients and top layer (cli, mcp, kafka, plugins, deployment) import from the feature modules. The feature modules import from the runtime layer and the core. The runtime layer imports from the core, which holds config, logger, concurrency and crypto.
 
     subgraph scalo["scalo-py"]
         direction LR
@@ -29,7 +29,7 @@ Each layer in Figure 1 groups modules by what they import.
 
 | Box | What it holds |
 | --- | --- |
-| Clients and top layer | `cli`, `mcp`, `kafka` and `deployment` |
+| Clients and top layer | `cli`, `mcp`, `kafka`, `plugins` and `deployment` |
 | Feature modules | the modules an app wires as it needs them |
 | Runtime | environment detection and container-aware paths |
 | Core | `config`, `logger`, `concurrency` and `crypto` |
@@ -38,8 +38,8 @@ Each layer in Figure 1 groups modules by what they import.
 
 Four layers, top to bottom:
 
-- Clients and top layer: the Kafka producer, consumer (sync and async) and admin (sync) clients, the deployment generators (the `DeploymentContract` Pydantic model and the Dockerfile, container manifest, Compose and ArgoCD AppProject generators), `mcp` and `cli`. The scalo-service chart renders the Kubernetes objects from the serialised contract.
-- Feature modules, which an app wires as it needs them: `api`, `ddl`, `expression`, `health`, `http`, `metrics`, `plugins`, `resilience`, `rules`, `scaling`, `secrets` and `version_check`. Most import only the core. `rules` imports `expression`, `plugins` imports `secrets` and, once it checks one of theirs, `metrics`, `kafka` and `logger`, `secrets` imports `health` and `metrics`, and `metrics` imports `runtime`.
+- Clients and top layer: the Kafka producer, consumer (sync and async) and admin (sync) clients, the deployment generators (the `DeploymentContract` Pydantic model and the Dockerfile, container manifest, Compose and ArgoCD AppProject generators), `mcp`, `plugins` and `cli`. `plugins` imports `secrets` and, once it checks one of theirs, `metrics`, `kafka` and `logger`. The scalo-service chart renders the Kubernetes objects from the serialised contract.
+- Feature modules, which an app wires as it needs them: `api`, `ddl`, `expression`, `health`, `http`, `metrics`, `resilience`, `rules`, `scaling`, `secrets` and `version_check`. Most import only the core. `rules` imports `expression`, `secrets` imports `health` and `metrics`, and `metrics` imports `runtime`.
 - Runtime: environment detection (K8s / Docker / BareMetal) and container-aware paths. `config` runs its container detection at import, which `runtime` reuses, and `metrics` reads `RuntimeEnvironment` for its container gauges.
 - Core: `config` and `logger`, importing each other, with `concurrency` and `crypto`. Nearly every other module imports `config` or `logger`.
 
@@ -113,7 +113,6 @@ Each module under `src/scalo/` and what you import from it.
 - `health` exports `HealthManager`, `create_health_router` and `serve_observability`.
 - `http` exports `HttpClient` and `AsyncHttpClient`.
 - `metrics` exports `create_metrics`, `groups/*` and `CardinalityTracker`.
-- `plugins` exports `Plugins`, which holds an app's own secrets providers, metrics backends, Kafka providers and log scrubbers, and `check`, which tests them.
 - `resilience` exports `CircuitBreaker`, `CircuitBreakerConfig` and `ReconnectingResilience`.
 - `scaling` exports `ScalingPressure`, `ScalingPressureConfig` and `PressureSnapshot`.
 - `secrets` exports `SecretsManager` and the providers (file/openbao/aws/gcp/azure/kubernetes).
@@ -133,6 +132,7 @@ Each module under `src/scalo/` and what you import from it.
 - `deployment` exports `DeploymentContract`, `generate_*`, `ContractIdentity` and `test_support`.
 - `kafka` exports `KafkaProducer`, `KafkaConsumer`, `AsyncKafka*`, `KafkaAdmin` and `SchemaAnalyser`.
 - `mcp` exports `mount`, `McpServer` and `tools_from_spec` (the `mcp` extra).
+- `plugins` exports `Plugins`, which holds an app's own secrets providers, metrics backends, Kafka providers and log scrubbers, and `check`, which tests them.
 
 ## Against scalo-rs
 

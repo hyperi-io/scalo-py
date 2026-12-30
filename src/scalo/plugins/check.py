@@ -24,6 +24,7 @@ never quotes an error, which can hold a secret: it gives the error's type and th
 """
 
 import asyncio
+import contextlib
 import functools
 import importlib.resources
 import json
@@ -34,7 +35,7 @@ import threading
 import traceback
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from pathlib import Path
 from types import MappingProxyType
@@ -190,9 +191,18 @@ class _SecretsCheck(_Checks):
     needed = "found"
     last = "close"
 
-    def __init__(self, provider: SecretProvider, examples: Sequence[SourceConfig], other: SecretProvider | None):
+    def __init__(
+        self,
+        provider: SecretProvider,
+        examples: Sequence[SourceConfig],
+        other: SecretProvider | None,
+        names: Sequence[str] = (),
+    ):
         self._provider = provider
         self._examples = examples
+        # What a result calls each example, because its path may be a name the app's scrubber masks.
+        self._names = names or [f"example {number}" for number in range(1, len(examples) + 1)]
+        self._own_async = type(provider).get_async is not SecretProvider.get_async
         self._other = other
         self._loop = _OwnLoop()
 
@@ -245,8 +255,9 @@ class _SecretsCheck(_Checks):
         return keyed
 
     def found(self) -> None:
-        for example in self._examples:
-            named = f"the source that reads {self._path(example)!r}"
+        for named, example in zip(self._names, self._examples, strict=True):
+            if not self._path(example):
+                raise _Broken(f"{named} has no path or secret_id")
             try:
                 check_options(named, example, self._provider)
                 options_key(named, example)
@@ -277,20 +288,18 @@ class _SecretsCheck(_Checks):
 
     def error_hides_value(self) -> None:
         looked_for = 0
+        reads = [self._read, self._read_async] if self._own_async else [self._read]
         for example in self._examples:
-            path = self._path(example)
+            path, name = self._path(example), self._provider.name
             values = _values_in(self._read(example).data)
-            try:
-                values |= _values_in(self._read(replace(example, key=None)).data)
-                errors: list[Exception | None] = []
-            except Exception as error:
-                errors = [error]  # A backend may read by key alone.
-            errors += [self._error_of(self._read, replace(example, key=_ABSENT))]
-            errors += [self._error_of(self._read, self._absent(example))]
+            whole = replace(example, key=None)
+            with contextlib.suppress(Exception):  # A backend may read by key alone.
+                values |= _values_in(self._read(whole).data)
+            wrong = (whole, replace(example, key=_ABSENT), self._absent(example))
+            errors = [self._error_of(read, asked) for read in reads for asked in wrong]
             # A value an honest error could hold anyway proves nothing.
-            honest = (
-                f"{SecretNotFoundError(f'{path}[{example.key}]', self._provider.name)!r} {_ABSENT} {example.options}"
-            )
+            missing = SecretNotFoundError(f"{path}[{example.key}]", name)
+            honest = f"{missing!r} {SecretPermissionError(name, 'read', path)!r} {_ABSENT} {example.options}"
             long_enough = [_forms(value) for value in values if len(value.strip()) >= _SHORTEST_VALUE]
             distinct = [forms for forms in long_enough if not any(form in honest for form in forms)]
             looked_for += len(distinct)
@@ -343,7 +352,11 @@ class _SecretsCheck(_Checks):
 
     def close(self) -> None:
         try:
-            self._loop.run(self._provider.close())
+            try:
+                self._loop.run(self._provider.close())
+            finally:
+                if self._other is not None and self._other is not self._provider:
+                    self._loop.run(self._other.close())
         finally:
             self._loop.close()
 
@@ -417,14 +430,23 @@ class _MetricsCheck(_Checks):
         by_kind = self._backend.counter("scalo_check_kinds_total", "Plug-in check", ["kind"])
         for counter in (plain, by_kind.labels(kind="a")):
             _must_have(counter, "count_exceptions")
+        # scalo's own metrics have two labels, and an app may give their values by position.
+        two = self._backend.counter("scalo_check_pairs_total", "Plug-in check", ["kind", "other"])
 
         def record() -> None:
             plain.inc()
             for kind in _KINDS:
                 by_kind.labels(kind=kind).inc(2)
+            two.labels(kind="a", other="b").inc()
+            two.labels("a", "b").inc()
 
         self._must_add(
-            {"scalo_check_plain_total": {"": 1}, "scalo_check_kinds_total": dict.fromkeys(_KINDS, 2)}, record
+            {
+                "scalo_check_plain_total": {"": 1},
+                "scalo_check_kinds_total": dict.fromkeys(_KINDS, 2),
+                "scalo_check_pairs_total": {"a": 2},
+            },
+            record,
         )
 
     def gauge(self) -> None:
@@ -438,8 +460,10 @@ class _MetricsCheck(_Checks):
             gauge.inc(4)
             gauge.dec()
             gauge.dec(2)
+        self._backend.gauge("scalo_check_info", "Plug-in check", ["kind", "other"]).labels(kind="a", other="b").set(1)
         self._must_serve("scalo_check_gauge", {"": 7})
         self._must_serve("scalo_check_kinds_now", {"a": 7})
+        self._must_serve("scalo_check_info", {"a": 1})
 
     def histogram(self) -> None:
         plain = self._backend.histogram("scalo_check_seconds", "Plug-in check")
@@ -544,6 +568,9 @@ class _KafkaCheck(_Checks):
         ):
             if not isinstance(given, wanted):
                 raise _Broken(f"it gave a {type(given).__name__} where {wanted.__name__} belongs")
+        for field in fields(facts):
+            if field.name != "auth_kind" and not isinstance(flag := getattr(facts, field.name), bool):
+                raise _Broken(f"{field.name} is a {type(flag).__name__}, and must be True or False")
         protocol, mechanism = login(self._provider)
         kind = {"": AuthKind.NONE, "OAUTHBEARER": AuthKind.IAM}.get(mechanism, AuthKind.USER_PASSWORD)
         if facts.auth_kind is not kind:
@@ -554,6 +581,8 @@ class _KafkaCheck(_Checks):
     def overrides(self) -> None:
         from scalo.kafka.providers import KafkaProviderError, tuning
 
+        # An error of the provider's own may quote its login, where one from the rules never does.
+        self._provider.transport_overrides()
         try:
             tuning(self._provider)
         except KafkaProviderError as error:
@@ -579,7 +608,7 @@ class _KafkaCheck(_Checks):
         }
         # The first client in a process sets the TLS versions and suites of every later one.
         ran = subprocess.run(
-            [sys.executable, "-c", _BUILD_THE_CLIENTS],
+            [sys.executable, "-P", "-c", _BUILD_THE_CLIENTS],
             input=json.dumps({"path": sys.path, **clients}),
             capture_output=True,
             text=True,
@@ -660,7 +689,7 @@ class _ScrubberCheck(_Checks):
             raise _Broken(f"{right.count(False)} of {_AT_ONCE} got another answer")
 
 
-def _where(error: Exception) -> str:
+def _where(error: BaseException) -> str:
     """Name an error, those under it and the line that raised it, but none of its text, which can hold a secret."""
     raised = traceback.extract_tb(error.__traceback__)[-1]
     named = " from ".join(type(link).__name__ for link in _error_chain(error))
@@ -675,7 +704,7 @@ def _end(work: Callable[[], object]) -> tuple[Outcome, str]:
         return Outcome.SKIPPED, str(skipped)
     except _Broken as broken:
         return Outcome.FAILED, str(broken)
-    except Exception as error:
+    except (Exception, asyncio.CancelledError) as error:
         return Outcome.FAILED, _where(error)
     return Outcome.OK, ""
 
@@ -706,7 +735,7 @@ def secrets(
     other: SecretProvider | None = None,
     name: str | None = None,
 ) -> list[CheckResult]:
-    """Check a secrets provider. It is only read from, and closed at the end.
+    """Check a secrets provider. It is only read from, and closed at the end, as ``other`` is.
 
     Args:
         provider: The provider, built from a config that works.
@@ -812,24 +841,33 @@ def _metrics_to_check(
     return {
         known: functools.partial(build, known)
         for known in sorted(plugins.metrics)
-        if (known == runs_on or section_key(known) in section) and name in (None, known)
+        if (known == runs_on or {section_key(known), known} & section.keys()) and name in (None, known)
     }
 
 
 def _secrets_to_check(
     plugins: Plugins, config: Mapping[str, Any], name: str | None, alone: bool
 ) -> dict[str, Callable[[], _Checks]]:
-    """Return how to build each secrets plug-in config has a section for.
+    """Return how to build each secrets plug-in config has a section for or a source names.
 
     Raises:
         ValueError: The section is one ``SecretsManager.from_config`` refuses, or no source names a plug-in
             and it is ``alone``, so there is nothing to check.
     """
     constructors = plugins.secrets
+    if name is not None and name not in constructors:
+        return {}
     sections = read_sections(config.get("secrets"), constructors)
-    configured = [known for known in sorted(constructors) if known in sections and name in (None, known)]
-    sources = [read_source(key, source, plugins) for key, source in (sections.get("sources") or {}).items()]
-    examples = {chosen: [source for source in sources if source.provider == chosen] for chosen in configured}
+    sources = {
+        f"secrets.sources.{key}": read_source(key, source, plugins)
+        for key, source in (sections.get("sources") or {}).items()
+    }
+    wanted = {*sections, *(str(source.provider) for source in sources.values())}
+    configured = [known for known in sorted(constructors) if known in wanted and name in (None, known)]
+    examples = {
+        chosen: {named: source for named, source in sources.items() if source.provider == chosen}
+        for chosen in configured
+    }
     if configured and alone and not any(examples.values()):
         raise ValueError(
             f"no entry of secrets.sources has provider {' or '.join(configured)}, so there is none to read"
@@ -838,7 +876,10 @@ def _secrets_to_check(
     def build(chosen: str) -> _SecretsCheck:
         if not examples[chosen]:
             raise _Skipped("no entry of secrets.sources names it")
-        return _SecretsCheck(constructors[chosen](lower_keys(sections[chosen])), examples[chosen], None)
+        if chosen not in sections:
+            raise _Broken(f"{next(iter(examples[chosen]))} names it, and config has no secrets.{chosen}")
+        provider = constructors[chosen](lower_keys(sections[chosen]))
+        return _SecretsCheck(provider, list(examples[chosen].values()), None, list(examples[chosen]))
 
     return {chosen: functools.partial(build, chosen) for chosen in configured}
 

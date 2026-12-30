@@ -93,8 +93,8 @@ _KAFKA_PROVIDERS = frozenset(
     }
 )
 
-# A double _ separates the parts of an env var, so no name can have one.
-_NAME = re.compile(r"[a-z0-9]+(_[a-z0-9]+)*")
+# A double _ separates the parts of an env var, so no name can have one, and config reads a bare number as one.
+_NAME = re.compile(r"[a-z][a-z0-9]*(_[a-z0-9]+)*")
 
 
 def _build_secrets(name: str, constructor: SecretsConstructor, section: Mapping[str, Any]) -> SecretProvider:
@@ -139,26 +139,34 @@ def _build_scrubber(name: str, constructor: ScrubberConstructor, section: Mappin
     return scrubber
 
 
+_NO_NAMES: Mapping[str, str] = MappingProxyType({})
+
+
 class _Part[T]:
     """One part of scalo that takes plug-ins, and those registered, by the name config picks them by."""
 
     def __init__(
-        self, part: str, built_in: Iterable[str], *, settings: Collection[str] = (), old: Collection[str] = ()
+        self, part: str, built_in: Iterable[str], *, settings: Collection[str] = (), old: Mapping[str, str] = _NO_NAMES
     ):
         self._part = part
         self._built_in = frozenset(built_in)
         self._settings = settings
         self._old = old
-        """Deprecated spellings of a built-in, which are neither free nor replaceable."""
+        """Deprecated spellings of a built-in, each with the name that replaces it."""
         self.held: dict[str, T] = {}
 
     def add(self, name: str, constructor: T) -> None:
         if not _NAME.fullmatch(name):
-            raise ValueError(f"plug-in name {name!r} must be lowercase letters and digits, with single _ between them")
+            raise ValueError(
+                f"plug-in name {name!r} must be lowercase letters and digits, a letter first, with single _ between them"
+            )
         if name in self._settings:
             raise ValueError(f"{self._part}.{name} is a setting, so no plug-in can have that name")
         if name in self._built_in or name in self._old:
-            raise ValueError(f"{name!r} is built in to {self._part}: replace_{self._part} swaps it for yours")
+            built_in = self._old.get(name, name)
+            raise ValueError(
+                f"{name!r} is built in to {self._part}: replace_{self._part}({built_in!r}, ...) swaps it for yours"
+            )
         if name in self.held:
             raise ValueError(f"a {self._part} plug-in is already registered as {name!r}")
         self.held[name] = constructor
@@ -176,7 +184,10 @@ class Plugins:
 
     def __init__(self) -> None:
         self._secrets = _Part[SecretsConstructor](
-            "secrets", set(ProviderType) - {ProviderType.VAULT}, settings=SECRETS_SETTINGS, old={ProviderType.VAULT}
+            "secrets",
+            set(ProviderType) - {ProviderType.VAULT},
+            settings=SECRETS_SETTINGS,
+            old={ProviderType.VAULT: ProviderType.OPENBAO.value},
         )
         self._kafka: _Part[KafkaProvider] = _Part("kafka", _KAFKA_PROVIDERS)
         self._metrics = _Part[MetricsConstructor]("metrics", _METRICS_BACKENDS, settings=_METRICS_SETTINGS)

@@ -112,6 +112,7 @@ USES = {
                 "ssl.cipher.suites",
                 "ssl_ca",
                 "https.ca.location",
+                "tls",
             )
         ),
         ({"client.id": "app\nmetadata.broker.list=other:9092"}, "one line of text"),
@@ -310,6 +311,7 @@ _REST = {"facts", "overrides", "client"}
         ({"login": ("SASL_TLS", "SCRAM-SHA-512")}, {"auth"}, "that Kafka has"),
         ({"facts": {"managed": True}}, {"facts"}, "a dict where ProviderCapabilities belongs"),
         ({"facts": dataclasses.replace(_FACTS, auth_kind="made-up")}, {"facts"}, "a str where AuthKind belongs"),
+        ({"facts": dataclasses.replace(_FACTS, managed="false")}, {"facts"}, "managed is a str"),
         ({"metadata_mode": lambda: "kraft"}, {"facts"}, "a str where MetadataMode belongs"),
         ({"schema_registry": lambda: "none"}, {"facts"}, "a str where SchemaRegistry belongs"),
         ({"facts": dataclasses.replace(_FACTS, auth_kind=AuthKind.IAM)}, {"facts"}, "auth_kind is IAM"),
@@ -364,13 +366,19 @@ class _App(ServiceApp):
         """Do nothing."""
 
 
-def test_an_error_a_provider_raises_is_named_and_not_quoted():
-    def capabilities():
-        raise RuntimeError("the login is made-up")
+@pytest.mark.parametrize(
+    ("method", "failing"), [("capabilities", "facts"), ("transport_overrides", "overrides"), ("auth", "auth")]
+)
+@pytest.mark.parametrize("error", [RuntimeError, KafkaProviderError])
+def test_an_error_a_provider_raises_is_named_and_not_quoted(method, failing, error):
+    def raises():
+        raise error("the login is made-up")
 
-    failed = [result for result in check.kafka(AutoMq(capabilities=capabilities), name="mine") if result.failed]
-    assert [(result.name, result.id) for result in failed] == [("mine", "facts")]
-    assert re.fullmatch(r"RuntimeError at test_plugins_kafka\.py:\d+", failed[0].detail)
+    results = check.kafka(AutoMq(**{method: raises}), name="mine")
+    [failed] = [result for result in results if result.id == failing]
+    assert (failed.name, failed.outcome) == ("mine", check.Outcome.FAILED)
+    assert re.fullmatch(rf"{error.__name__} at test_plugins_kafka\.py:\d+", failed.detail)
+    assert "made-up" not in " ".join(map(str, results))
 
 
 def test_a_provider_is_checked_beside_a_secrets_plug_in():
