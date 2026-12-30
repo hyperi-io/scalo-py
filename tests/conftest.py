@@ -1,5 +1,6 @@
 """Pytest configuration and fixtures for scalo tests."""
 
+import importlib.util
 import os
 import socket
 import sys
@@ -212,6 +213,17 @@ if env_file.exists():
                 # Strip quotes from value
                 value = value.strip().strip('"').strip("'")
                 os.environ[key] = value
+
+# One signal's endpoint beats the blank one, wherever it came from.
+for _signal in ("LOGS", "METRICS", "TRACES"):
+    os.environ.pop(f"OTEL_EXPORTER_OTLP_{_signal}_ENDPOINT", None)
+
+# A test that starts Python in another folder imports the scalo this process does.
+_scalo = importlib.util.find_spec("scalo")
+assert _scalo is not None
+assert _scalo.origin is not None
+_given = [Path(entry) for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
+os.environ["PYTHONPATH"] = os.pathsep.join(str(path.resolve()) for path in (Path(_scalo.origin).parent.parent, *_given))
 
 # A proxy in the environment would otherwise get the requests tests send to their own local servers. One list for both
 # spellings, because a client that finds the lower-case one ignores the other.
