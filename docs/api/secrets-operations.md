@@ -7,7 +7,7 @@ How reads fail, what the manager caches and refreshes, rotation callbacks, healt
 scalo-py and scalo-rs answer a failed read differently:
 
 - An outage: refused connection, timeout, 5xx, a refused login -- scalo-py: the newest cached value within `stale_grace_secs`, else the error. scalo-rs: the same.
-- `SecretNotFoundError`, `SecretPendingDeletionError`, `SecretPermissionError` -- scalo-py: drops the path from both cache tiers and raises. scalo-rs: a cached value within the grace, else the error.
+- `SecretNotFoundError`, `SecretPendingDeletionError`, `SecretPermissionError` -- scalo-py: drops what that source cached, from both tiers, and raises. scalo-rs: a cached value within the grace, else the error.
 - Any error on a named source, once the cache has no answer -- scalo-py: the source's ENV fallback, when set. scalo-rs: the error: there is no ENV fallback.
 - A name that is not a configured source -- scalo-py: read as a file path, confined by `file.root`. scalo-rs: `NotFound`.
 
@@ -17,15 +17,15 @@ OpenBao answers 403 for an expired or revoked token as well as for a policy deni
 
 ## Caching
 
-Two tiers: an in-process memory cache, one per `SecretsManager` instance, and a disk cache. Both expire on `ttl_secs`. On an outage (a `ProviderError` such as a refused connection, a timeout or a 5xx, or an `AuthenticationError`) the manager returns the most recent cached value from either tier while it is within `stale_grace_secs` past TTL. A `SecretNotFoundError`, `SecretPendingDeletionError` or `SecretPermissionError` is an answer about the secret itself: the manager drops the path from both tiers and raises it.
+Two tiers: an in-process memory cache, one per `SecretsManager` instance, and a disk cache. Both expire on `ttl_secs`. On an outage (a `ProviderError` such as a refused connection, a timeout or a 5xx, or an `AuthenticationError`) the manager returns the most recent cached value from either tier while it is within `stale_grace_secs` past TTL. A `SecretNotFoundError`, `SecretPendingDeletionError` or `SecretPermissionError` is an answer about the secret itself: the manager drops what that source cached, from both tiers, and raises it. A source at the same path with other keys keeps its value.
 
 ## Disk cache
 
-The disk tier writes only when `encryption_key` is set, which seals each entry with AES-256-GCM under a key HKDF-SHA384 derives from it, or when `allow_plaintext_disk_cache` is True. Sealing needs the `cryptography` package (`pip install cryptography`), which no scalo extra installs. A key set without it logs a warning and leaves the disk tier off. Without either it is off, the cache is memory-only, and a plaintext file found in the cache directory is not read. The plaintext opt-in is ignored once `encryption_key` is set, and refused at startup when the app environment is `production` or `prod`.
+The disk tier writes only when `encryption_key` is set, which seals each entry with AES-256-GCM under a key HKDF-SHA384 derives from it, or when `allow_plaintext_disk_cache` is True. Sealing needs the `cryptography` package, which the `metrics` extra installs. A key set without it logs a warning and leaves the disk tier off. Without either it is off, the cache is memory-only, and a plaintext file found in the cache directory is not read. The plaintext opt-in is ignored once `encryption_key` is set, and refused at startup when the app environment is `production` or `prod`.
 
 An entry is envelope version 2, the format scalo-rs writes. The two name their entries differently, so neither serves one the other wrote. A version 1 entry, from before HKDF-SHA384, reads as a miss: the file is dropped and the next fetch writes version 2.
 
-Every manager on a host shares the disk directory, so each entry is keyed by the provider's backend and principal (`cache_identity`: address, namespace, mount, role, region, profile, project or vault, with a token, key id, role id or client secret as a scrypt digest salted from the directory's 0600 `.salt` file) as well as the path and sub-key. Two apps on an EC2 instance role or temporary AWS keys, with no `AWS_ROLE_ARN` or profile set, look the same to it, so give each its own `directory`. An `update` or `delete` through the manager drops the path and its sub-keys from both tiers, and a read that began before it caches nothing. A change made outside the manager is served from cache until `ttl_secs`.
+Every manager on a host shares the disk directory, so each entry is keyed by the provider's backend and principal (`cache_identity`: address, namespace, mount, role, region, profile, project or vault, with a token, key id, role id or client secret as a scrypt digest salted from the directory's 0600 `.salt` file) as well as the path and sub-key. Two apps on an EC2 instance role or temporary AWS keys, with no `AWS_ROLE_ARN` or profile set, look the same to it, so give each its own `directory`. An `update` or `delete` through the manager drops the path from both tiers, for every sub-key and every source, and a read that began before it caches nothing. A change made outside the manager is served from cache until `ttl_secs`.
 
 The disk directory is `directory`, else `SECRETS_CACHE_DIR`, else `<user cache dir>/scalo/secrets`, the directory scalo-rs uses: `$XDG_CACHE_HOME` or `~/.cache` on Linux, `~/Library/Caches` on macOS, `%LOCALAPPDATA%` on Windows. For migration, the cache also reads, and deletes from, the old default (`$XDG_CACHE_HOME/hs-secrets`, else `scalo/secrets-cache` under `~/.cache` or `%LOCALAPPDATA%`), and a new directory takes its `.salt`, so entries written there still serve. A directory that cannot be created, or a salt file there that cannot be read or created, logs a warning and leaves that manager's disk tier off, and reads go on.
 
@@ -62,6 +62,8 @@ sm.on_rotation(on_rotate, names=["openbao:secret/data/db:password"])  # None = a
 `event.name` and `names` use `{provider}:{path}:{key}`, with a trailing colon when there is no sub-key, and not the source name.
 
 Triggered when the cached and the freshly fetched `SecretValue.version` are both set and differ. A value with no version never reports a rotation. The file provider derives its version from `mtime:size`, and the cloud providers use the native version ID.
+
+An event's name is the provider, path and key. Two sources of a [plug-in](plugins.md) that differ only in a key of its own, such as a region, share one name.
 
 With `"enabled": False` there is no cached version to compare against, so no rotation event fires.
 

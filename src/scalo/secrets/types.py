@@ -153,8 +153,8 @@ class SourceConfig:
     env_fallback: str | None = None
     """ENV variable name to use if provider is unavailable (e.g. MY_API_KEY)."""
 
-    options: dict[str, Any] = field(default_factory=dict)
-    """Any other keys, passed to a plug-in's ``get`` as keyword arguments."""
+    options: dict[str, Any] = field(default_factory=dict, repr=False)
+    """Any other keys, passed to a plug-in's ``get`` as keyword arguments. repr=False because one may be a token."""
 
 
 @dataclass

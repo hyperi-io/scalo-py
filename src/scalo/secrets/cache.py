@@ -223,9 +223,9 @@ class DiskCache:
             return None
         return salt if len(salt) == _SALT_BYTES else None
 
-    def _paths_for(self, secret_name: str, group: str | None) -> list[Path]:
+    def _paths_for(self, secret_name: str, group: str | None, part: str = "") -> list[Path]:
         """Return the entry's path in the current directory, then in the legacy one."""
-        path = self._key_to_path(secret_name, group)
+        path = self._key_to_path(secret_name, group, part)
         if self._legacy_directory is None:
             return [path]
         return [path, self._legacy_directory / path.name]
@@ -240,26 +240,28 @@ class DiskCache:
     def _digest(text: str) -> str:
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
-    def _key_to_path(self, secret_name: str, group: str | None = None) -> Path:
+    def _key_to_path(self, secret_name: str, group: str | None = None, part: str = "") -> Path:
         """Convert secret name to cache file path.
 
         Uses hash to avoid filesystem issues with special characters. An entry in
-        a ``group`` is named by the group's digest first, so :meth:`delete_group`
-        finds every entry in it.
+        a ``group`` is named by the group's digest first, then its ``part``'s, so
+        :meth:`delete_group` finds every entry in either.
         """
         name_hash = self._digest(secret_name)
         if group is not None:
-            return self._directory / f"{self._digest(group)}-{name_hash}.cache"
+            within = f"{self._digest(part)}-" if part else ""
+            return self._directory / f"{self._digest(group)}-{within}{name_hash}.cache"
         # Sanitize name for filename (keep first 50 chars)
         safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in secret_name)[:50]
         return self._directory / f"{safe_name}_{name_hash}.cache"
 
-    def get(self, secret_name: str, group: str | None = None) -> SecretValue | None:
+    def get(self, secret_name: str, group: str | None = None, part: str = "") -> SecretValue | None:
         """Get cached secret if valid.
 
         Args:
             secret_name: The entry's key.
             group: The group the entry was set in, if any.
+            part: The part of the group, if any.
 
         Returns:
             SecretValue if cache hit and not expired, None otherwise.
@@ -267,7 +269,7 @@ class DiskCache:
         if not self._disk_enabled:
             return None
 
-        path = next((p for p in self._paths_for(secret_name, group) if p.exists()), None)
+        path = next((p for p in self._paths_for(secret_name, group, part) if p.exists()), None)
         if path is None:
             return None
 
@@ -320,7 +322,7 @@ class DiskCache:
             logger.warning("Cache read failed", extra={"secret_name": secret_name, "error": str(e)})
             return None
 
-    def set(self, secret_name: str, value: SecretValue, group: str | None = None) -> None:
+    def set(self, secret_name: str, value: SecretValue, group: str | None = None, part: str = "") -> None:
         """Cache a secret value.
 
         Uses a UNIQUE tempfile (tempfile.NamedTemporaryFile in the same
@@ -335,7 +337,7 @@ class DiskCache:
         if not self._disk_enabled:
             return
 
-        path = self._key_to_path(secret_name, group)
+        path = self._key_to_path(secret_name, group, part)
 
         try:
             cached = {
@@ -380,21 +382,25 @@ class DiskCache:
         except Exception as e:
             logger.warning("Cache write failed", extra={"secret_name": secret_name, "error": str(e)})
 
-    def delete(self, secret_name: str, group: str | None = None) -> bool:
+    def delete(self, secret_name: str, group: str | None = None, part: str = "") -> bool:
         """Delete cached secret.
 
         Returns:
             True if deleted, False if not found or error.
         """
         try:
-            for path in self._paths_for(secret_name, group):
+            for path in self._paths_for(secret_name, group, part):
                 path.unlink(missing_ok=True)
             return True
         except Exception:
             return False
 
-    def delete_group(self, group: str) -> int:
+    def delete_group(self, group: str, part: str | None = None) -> int:
         """Delete every entry set in ``group``, from the legacy directory as well.
+
+        Args:
+            group: The group.
+            part: Delete the entries of this part alone, "" being those set with none.
 
         Returns:
             Number of entries deleted.
@@ -403,10 +409,14 @@ class DiskCache:
             OSError: An entry exists and cannot be removed, so this cache could still serve it.
         """
         count = 0
+        if part is None:
+            entries = "*"
+        else:
+            entries = f"{self._digest(part)}-*" if part else "?" * len(self._digest(""))
         for directory in self._directories():
             if not directory.exists():
                 continue
-            for cache_file in directory.glob(f"{self._digest(group)}-*.cache"):
+            for cache_file in directory.glob(f"{self._digest(group)}-{entries}.cache"):
                 try:
                     cache_file.unlink(missing_ok=True)
                 except OSError as e:
