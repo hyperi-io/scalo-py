@@ -12,7 +12,8 @@ import sys
 import pytest
 
 import scalo._env_compat as ec
-from scalo._env_compat import control_flag, control_var, env_prefix, set_control_var, set_env_prefix
+from scalo._env_compat import control_flag, control_var, env_prefix, lower_keys, set_control_var, set_env_prefix
+from scalo.config import get_config
 
 
 @pytest.fixture(autouse=True)
@@ -123,3 +124,24 @@ def test_a_value_that_is_not_utf8_reads_as_unset_on_every_reader(monkeypatch, ca
         for name in ("NONUTF_KNOB", "NONUTF_SECRET", "APP_CONFIG", "APP_NONUTF_KEY", "NONUTF_MAPPED")
     ]
     assert not any("\udce4" in message or "pss" in message for message in warned)
+
+
+@pytest.mark.parametrize(
+    ("section", "lowered"),
+    [
+        (None, {}),
+        ({"ROOT": "a", "Nested": {"KEY": 1}}, {"root": "a", "nested": {"KEY": 1}}),
+        ({"root": "a", "ROOT": "b"}, {"root": "a"}),
+        ({"ROOT": "b", "root": "a"}, {"root": "a"}),
+        ({1: "a"}, {"1": "a"}),
+    ],
+)
+def test_lower_keys(section, lowered):
+    assert lower_keys(section) == lowered
+
+
+def test_lower_keys_reads_an_interpolated_value(tmp_path):
+    settings = tmp_path / "settings.yaml"
+    settings.write_text("base: /srv\nfile: {root: '@format {this.BASE}/secrets'}\n", encoding="utf-8")
+    config = get_config(additional_files=[str(settings)], load_dotenv=False, merge_existing=False)
+    assert lower_keys(config.get("file")) == {"root": "/srv/secrets"}

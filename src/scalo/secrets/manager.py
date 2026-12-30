@@ -133,7 +133,7 @@ def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
     Returns:
         The connection config.
     """
-    auth = cfg.get("auth") or {}
+    auth = lower_keys(cfg.get("auth"))
     method = auth.get("method")
     token = auth.get("token") or _vault_env("VAULT_TOKEN")
     role_id = auth.get("role_id") or _vault_env("VAULT_ROLE_ID")
@@ -182,7 +182,7 @@ def _tls_exception(cfg: Mapping[str, Any]) -> TlsException | None:
     Raises:
         TlsExceptionError: What :func:`scalo.crypto.exception_from_config` refuses.
     """
-    return exception_from_config((cfg.get("tls") or {}).get("exception"))
+    return exception_from_config(lower_keys(cfg.get("tls")).get("exception"))
 
 
 def _openbao_config_from_env() -> OpenBaoConfig | None:
@@ -273,7 +273,8 @@ def read_sections(config: Mapping[str, Any] | None, registered: Mapping[str, Any
     sections = lower_keys(config)
     if "vault" in sections:
         vault = sections.pop("vault")
-        if not sections.get("openbao"):
+        replaced = "openbao" in registered
+        if (vault or replaced) and not ("openbao" in sections if replaced else sections.get("openbao")):
             _deprecated("secrets.vault", "secrets.openbao")
             sections["openbao"] = vault
     if not sections.get("openbao") and "openbao" not in registered:
@@ -328,12 +329,19 @@ def options_key(named: str, source: SourceConfig) -> str:
     if not source.options:
         return ""
     try:
-        text = json.dumps(source.options, sort_keys=True)
+        text = json.dumps(source.options)
     except TypeError as e:
         raise ValueError(f"{named} has a value that JSON can't hold: {e}") from e
     if json.loads(text) != source.options:
-        raise ValueError(f"{named} has a value that JSON can't hold: a key inside it isn't text")
+        raise ValueError(f"{named} has a value that JSON can't hold: use text keys, and a list for a tuple")
     return text
+
+
+def _options_digest(options: str) -> str:
+    """Return a source's other keys, in any order, as a digest, because the cache logs its keys, or "" for none."""
+    if not options:
+        return ""
+    return hashlib.sha384(json.dumps(json.loads(options), sort_keys=True).encode()).hexdigest()
 
 
 def _options(cache_key: _CacheKey) -> dict[str, Any]:
@@ -437,14 +445,11 @@ class SecretsManager:
             self._providers["file"] = FileProvider()
 
         self._sources = sources or {}
-        self._source_options = {
-            name: options_key(f"secrets.sources.{name}", source) for name, source in self._sources.items()
-        }
+        for name, source in self._sources.items():
+            options_key(f"secrets.sources.{name}", source)
         self._metrics = _secrets_metrics(metrics)
         self._cache = DiskCache(cache or cache_config or CacheConfig())
         self._env_prefix = env_prefix.rstrip("_") if env_prefix else None
-        # Source name -> (that name, its ENV fallback variable), both from configuration, never from a caller.
-        self._env_fallbacks = {name: (name, self._env_fallback_var(name, src)) for name, src in self._sources.items()}
         self._rotation_callbacks: list[tuple[RotationCallback, list[str] | None]] = []
         self._refresh_task: asyncio.Task | None = None
         self._refresh_stop_event: asyncio.Event | None = None
@@ -515,7 +520,7 @@ class SecretsManager:
 
         sources = {name: read_source(name, section, plugins) for name, section in (config.get("sources") or {}).items()}
         for name, source in sources.items():
-            if str(source.provider) in providers:
+            if str(source.provider) in providers.keys() & registered.keys():
                 check_options(f"secrets.sources.{name}", source, providers[str(source.provider)])
 
         # Parse cache config
@@ -1143,13 +1148,21 @@ class SecretsManager:
             ProviderNotConfiguredError: No provider by that name is configured.
         """
         identity = self._identity(cache_key.provider)
-        options = [hashlib.sha384(cache_key.options.encode()).hexdigest()] if cache_key.options else []
-        return json.dumps([list(identity), cache_key.path, cache_key.key, *options], separators=(",", ":"))
+        options = _options_digest(cache_key.options)
+        named = [list(identity), cache_key.path, cache_key.key, *([options] if options else [])]
+        return json.dumps(named, separators=(",", ":"))
 
     def _disk_group(self, provider_name: str, path: str) -> str:
         """Group a path's disk entries, every sub-key of it, so one change can drop them all."""
         identity = self._identity(provider_name)
         return json.dumps([list(identity), path], separators=(",", ":"))
+
+    def _disk_get(self, cache_key: _CacheKey) -> SecretValue | None:
+        """Return the disk entry, or None for a provider whose secrets stay out of that cache."""
+        if not self._identity(cache_key.provider):
+            return None
+        group = self._disk_group(cache_key.provider, cache_key.path)
+        return self._cache.get(self._disk_key(cache_key), group, _options_digest(cache_key.options))
 
     def _identity(self, provider_name: str) -> tuple[str, ...]:
         """Return a provider's cache identity, deriving it once: its credential digests cost a KDF each.
@@ -1170,18 +1183,30 @@ class SecretsManager:
             self._identities[provider_name] = identity
         return identity
 
-    def _forget(self, provider_name: str, path: str) -> None:
-        """Drop every cached entry for ``path`` from both tiers, after a write or delete there.
+    def _forget(self, provider_name: str, path: str, options: str | None = None) -> None:
+        """Drop the cached entries for ``path`` from both tiers.
+
+        Args:
+            provider_name: The provider they came from.
+            path: The path.
+            options: The other keys of the source whose read was refused, or None after a write, which may change
+                what every source at the path reads.
 
         Raises:
             OSError: A disk entry could not be removed, so it could still be served.
         """
+        provider = self._get_provider(provider_name)
+        # OpenBao's is held under its old name as well.
+        names = [name for name, held in self._providers.items() if held is provider]
+        part = None if options is None else _options_digest(options)
         with self._store_lock:
-            self._generations[(provider_name, path)] = self._generations.get((provider_name, path), 0) + 1
+            for name in names:
+                self._generations[(name, path)] = self._generations.get((name, path), 0) + 1
             with self._memory_cache_lock:
-                for cache_key in [k for k in self._memory_cache if k.provider == provider_name and k.path == path]:
-                    del self._memory_cache[cache_key]
-            self._cache.delete_group(self._disk_group(provider_name, path))
+                for cache_key in [k for k in self._memory_cache if k.provider in names and k.path == path]:
+                    if part in (None, _options_digest(cache_key.options)):
+                        del self._memory_cache[cache_key]
+            self._cache.delete_group(self._disk_group(provider_name, path), part)
 
     def _generation(self, provider_name: str, path: str) -> tuple[int, int]:
         """The cache clears and the changes to ``path`` so far: a read records them before it starts."""
@@ -1200,7 +1225,8 @@ class SecretsManager:
                 return
             old_value = self._memory_put(cache_key, value)
             if fetched and self._identity(cache_key.provider):
-                self._cache.set(self._disk_key(cache_key), value, self._disk_group(cache_key.provider, cache_key.path))
+                group = self._disk_group(cache_key.provider, cache_key.path)
+                self._cache.set(self._disk_key(cache_key), value, group, _options_digest(cache_key.options))
         if fetched:
             self._check_rotation(cache_key.label(), old_value, value)
 
@@ -1252,14 +1278,14 @@ class SecretsManager:
             return f"{self._env_prefix}_{upper}"
         return upper
 
-    def _resolve_env_fallback(self, name: str) -> SecretValue | None:
+    def _resolve_env_fallback(self, name: str, source: SourceConfig) -> SecretValue | None:
         """Look up a configured source's ENV fallback, or None when it is not set.
 
         The log names the source and the variable from configuration, so nothing a caller
         passed in, which may be a secret's path, reaches it.
         """
-        source_name, env_var = self._env_fallbacks[name]
-        if env_var is None:
+        source_name = next((known for known in list(self._sources) if known == name), None)
+        if source_name is None or (env_var := self._env_fallback_var(source_name, source)) is None:
             return None
         env_value = os.environ.get(env_var)
         if env_value is None:
@@ -1280,9 +1306,10 @@ class SecretsManager:
             raise SecretsError(f"source '{name}' has no path or secret_id")
 
         try:
-            return await self._get_from_provider(provider_name, path, key or source.key, self._source_options[name])
+            options = options_key(f"secrets.sources.{name}", source)
+            return await self._get_from_provider(provider_name, path, key or source.key, options)
         except ProviderError, ProviderNotConfiguredError, SecretNotFoundError:
-            fallback = None if key and key != source.key else self._resolve_env_fallback(name)
+            fallback = None if key and key != source.key else self._resolve_env_fallback(name, source)
             if fallback is not None:
                 return fallback
             raise
@@ -1297,9 +1324,10 @@ class SecretsManager:
             raise SecretsError(f"source '{name}' has no path or secret_id")
 
         try:
-            return self._get_from_provider_sync(provider_name, path, key or source.key, self._source_options[name])
+            options = options_key(f"secrets.sources.{name}", source)
+            return self._get_from_provider_sync(provider_name, path, key or source.key, options)
         except ProviderError, ProviderNotConfiguredError, SecretNotFoundError:
-            fallback = None if key and key != source.key else self._resolve_env_fallback(name)
+            fallback = None if key and key != source.key else self._resolve_env_fallback(name, source)
             if fallback is not None:
                 return fallback
             raise
@@ -1313,7 +1341,6 @@ class SecretsManager:
     ) -> SecretValue:
         """Fetch from provider with caching and fallback."""
         cache_key = _CacheKey(provider_name, path, key or "", options)
-        disk_key = self._disk_key(cache_key)
         generation = self._generation(provider_name, path)
 
         remembered = self._memory_get(cache_key)
@@ -1323,7 +1350,7 @@ class SecretsManager:
             return remembered
 
         # Check disk cache
-        cached = self._cache.get(disk_key, self._disk_group(provider_name, path))
+        cached = self._disk_get(cache_key)
         if cached and not cached.is_expired(self._cache.config.ttl_secs):
             self._store(cache_key, cached, generation, fetched=False)
             logger.debug("Disk cache hit", extra={"key": cache_key.label()})
@@ -1338,7 +1365,7 @@ class SecretsManager:
             return value
 
         except _AUTHORITATIVE:
-            self._forget(provider_name, path)
+            self._forget(provider_name, path, options)
             raise
         except ProviderError as e:
             stale = self._stale_fallback(remembered, cached)
@@ -1359,7 +1386,6 @@ class SecretsManager:
     ) -> SecretValue:
         """Fetch from provider with caching and fallback (sync)."""
         cache_key = _CacheKey(provider_name, path, key or "", options)
-        disk_key = self._disk_key(cache_key)
         generation = self._generation(provider_name, path)
 
         remembered = self._memory_get(cache_key)
@@ -1368,7 +1394,7 @@ class SecretsManager:
             return remembered
 
         # Check disk cache
-        cached = self._cache.get(disk_key, self._disk_group(provider_name, path))
+        cached = self._disk_get(cache_key)
         if cached and not cached.is_expired(self._cache.config.ttl_secs):
             self._store(cache_key, cached, generation, fetched=False)
             self._count_hit()
@@ -1385,7 +1411,7 @@ class SecretsManager:
             return value
 
         except _AUTHORITATIVE:
-            self._forget(provider_name, path)
+            self._forget(provider_name, path, options)
             raise
         except ProviderError as e:
             stale = self._stale_fallback(remembered, cached)
@@ -1477,7 +1503,7 @@ class SecretsManager:
             try:
                 await self._fetch(cache_key)
             except _AUTHORITATIVE:
-                self._forget(cache_key.provider, cache_key.path)
+                self._forget(cache_key.provider, cache_key.path, cache_key.options)
             except Exception as e:
                 logger.warning(
                     "Refresh failed",
@@ -1527,9 +1553,9 @@ class SecretsManager:
         for name, provider in self._providers.items():
             try:
                 results[name] = await provider.health_check_async()
-            except OperationNotSupportedError:
-                continue
             except Exception as fault:
+                if isinstance(fault, OperationNotSupportedError) and fault.operation == "check health":
+                    continue
                 await self._arecord_health_fault(name, fault)
                 results[name] = False
             else:
@@ -1548,9 +1574,9 @@ class SecretsManager:
         for name, provider in self._providers.items():
             try:
                 results[name] = provider.health_check_sync()
-            except OperationNotSupportedError:
-                continue
             except Exception as fault:
+                if isinstance(fault, OperationNotSupportedError) and fault.operation == "check health":
+                    continue
                 self._record_health_fault(name, fault)
                 results[name] = False
             else:
@@ -1569,7 +1595,8 @@ class SecretsManager:
     async def close(self) -> None:
         """Close manager and release resources."""
         await self.stop_refresh()
-        for provider in self._providers.values():
+        # OpenBao's is held under its old name as well.
+        for provider in {id(held): held for held in self._providers.values()}.values():
             await provider.close()
 
 

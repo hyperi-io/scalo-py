@@ -4,6 +4,7 @@ import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -24,6 +25,7 @@ from scalo.secrets.types import (
     RotationEvent,
     SecretFilter,
     SecretValue,
+    SourceConfig,
 )
 
 
@@ -786,6 +788,12 @@ class TestOldOpenBaoSpellings:
         assert provider._config.address == "https://new:8200"
         assert "deprecated" not in caplog.text
 
+    @pytest.mark.parametrize("empty", [{}, None])
+    def test_an_empty_vault_section_is_no_server_and_quiet(self, caplog, empty):
+        with caplog.at_level("WARNING", logger="scalo.secrets.manager"):
+            assert set(SecretsManager.from_config({"vault": empty})._providers) == {"file"}
+        assert "deprecated" not in caplog.text
+
 
 def _counter(metrics, name: str) -> float:
     for line in metrics.get_metrics().decode().splitlines():
@@ -895,6 +903,57 @@ async def test_an_empty_key_reads_the_whole_secret_either_way(tmp_path, mode):
 @pytest.mark.parametrize("section", ["file", "openbao", "aws", "cache", "sources"])
 def test_a_section_left_empty_reads_as_absent(section):
     assert "file" in SecretsManager.from_config({section: None})._providers
+
+
+def test_a_config_in_upper_case_reads_as_one_in_lower(vault_env, monkeypatch):
+    """An env var's name reaches a section in upper case, and the login it sets beats the one in the environment."""
+    monkeypatch.setenv("VAULT_TOKEN", "from-env")
+    given = {
+        "OPENBAO": {"ADDRESS": "https://bao.invalid", "AUTH": {"TOKEN": "from-config"}},
+        "CACHE": {"ENABLED": False},
+    }
+    manager = SecretsManager.from_config(given)
+    provider: Any = manager._get_provider("openbao")
+    assert provider._config.token == "from-config"
+    assert manager._cache.config.enabled is False
+    tls = {"EXCEPTION": {"no_such_key": True}}
+    with pytest.raises(ValueError, match="no_such_key"):
+        SecretsManager.from_config({"OPENBAO": {"ADDRESS": "https://bao.invalid", "TLS": tls}})
+
+
+def test_a_built_in_source_ignores_a_key_that_is_not_its_own(tmp_path):
+    (tmp_path / "pw").write_text("made-up-pw", encoding="utf-8")
+    source = {"path": str(tmp_path / "pw"), "description": "the database login"}
+    assert SecretsManager.from_config({"sources": {"db": source}}).get_sync("db").data == b"made-up-pw"
+
+
+def test_a_source_added_or_changed_later_is_read_as_it_stands(tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    sources = {"first": SourceConfig("file", path=str(tmp_path / "a"))}
+    manager = SecretsManager(sources=sources, cache=CacheConfig(enabled=False))
+    sources["second"] = SourceConfig("file", path=str(tmp_path / "a"))
+    sources["first"] = SourceConfig("file", path=str(tmp_path / "b"))
+    assert [manager.get_sync(name).data for name in sources] == [b"b", b"a"]
+    monkeypatch.delenv("THIRD", raising=False)
+    sources["third"] = SourceConfig("file", path=str(tmp_path / "gone"))
+    with pytest.raises(SecretNotFoundError):
+        manager.get_sync("third")
+    monkeypatch.setenv("THIRD", "from-env")
+    assert manager.get_sync("third").data == b"from-env"
+
+    class RemovedMeanwhile(FileProvider):
+        def get_sync(self, path, key=None):
+            sources.pop("third")
+            raise SecretNotFoundError(path, self.name)
+
+    manager._providers["file"] = RemovedMeanwhile()
+    with pytest.raises(SecretNotFoundError):
+        manager.get_sync("third")
+
+
+def test_a_sources_own_keys_stay_out_of_its_repr():
+    assert "made-up" not in repr(SourceConfig("acme", path="x", options={"token": "made-up-token"}))
 
 
 def test_a_source_left_empty_says_it_has_no_path():

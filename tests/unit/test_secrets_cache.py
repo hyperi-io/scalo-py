@@ -344,6 +344,26 @@ class TestDiskCache:
 
         assert new.get(gone, group=group) is None
 
+    def test_a_groups_file_name_is_what_released_versions_wrote(self, moved):
+        old, _, _ = moved
+        assert old._key_to_path("grouped", "g").name == "cd0aa9856147b6c5-053d4d953dfbf779.cache"
+
+    def test_a_part_is_deleted_apart_from_the_rest_of_its_group(self, moved):
+        cache, _, _ = moved
+        for part in ("a", "b"):
+            cache.set("grouped", SecretValue(data=part.encode(), fetched_at=datetime.now(UTC)), "g", part)
+
+        def left():
+            return [value.decode() for part in ("", "a", "b") if (value := cache.get("grouped", "g", part))]
+
+        assert left() == ["two", "a", "b"]
+        assert cache.delete("grouped", "g", "a")
+        assert left() == ["two", "b"]
+        cache.delete_group("g", "")
+        assert left() == ["b"]
+        cache.delete_group("g")
+        assert left() == []
+
     def test_auto_directory_resolution_env(self, tmp_path, monkeypatch):
         """Test automatic directory resolution with SECRETS_CACHE_DIR."""
         custom_dir = tmp_path / "custom-cache"

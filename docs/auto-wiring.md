@@ -30,7 +30,7 @@ observability port -- Wired at: `ServiceApp` `run` (unless `serve_observability 
 
 `version_check` -- Wired at: `check_on_startup(product, version)` call. What's automatic: Daemon thread fires-and-forgets a probe to the app's configured `version_check.api_url`, and does nothing without one. It never blocks and never raises.
 
-`secrets` -- Wired at: `SecretsManager.from_config(config)`. What's automatic: One provider per backend key in the dict (`openbao` or `vault`, `aws`, `gcp`, `azure`, `kubernetes`), plus `file` always, and one per registered [plug-in](api/plugins.md) the dict names. Each named source picks its provider. A provider with its SDK missing is left out with a warning.
+`secrets` -- Wired at: `SecretsManager.from_config(config)`. What's automatic: One provider per backend key in the dict (`openbao` or `vault`, `aws`, `gcp`, `azure`, `kubernetes`), plus `file` always, and one per registered [plug-in](api/plugins.md) the dict names. Each named source picks its provider. A provider with its SDK missing is left out with a warning, unless it replaces `file`, which stops the load.
 
 ## What's manual
 
