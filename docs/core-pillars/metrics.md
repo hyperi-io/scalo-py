@@ -48,8 +48,8 @@ The metric objects take prometheus_client's calls on both backends: positional `
 ## Backend selection
 
 Backend resolves in this priority: explicit `backend=` arg, then the
-`METRICS_BACKEND` env var, then `settings.metrics.backend`, then
-`"opentelemetry"`. Without the OTel SDK the manager uses the Prometheus backend, and logs an error only where you chose `opentelemetry`. With no `metrics` extra at all, metrics are off and one warning says so.
+`METRICS_BACKEND` env var, then `backend` in `backend_config`, then
+`settings.metrics.backend`, then `"opentelemetry"`. Without the OTel SDK the manager uses the Prometheus backend, and logs an error only where you chose `opentelemetry`. With no `metrics` extra at all, metrics are off and one warning says so.
 
 The env var is subject to the env prefix like every other control var:
 bare `METRICS_BACKEND` by default, or `<PREFIX>_METRICS_BACKEND` when
