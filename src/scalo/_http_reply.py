@@ -46,7 +46,11 @@ def _declares_over(response: httpx2.Response, limit: int) -> bool:
     if not length.isdecimal() or response.headers.keys() & {"content-encoding", "transfer-encoding"}:
         return False
     # The reply to a HEAD, a 204 and a 304 can give a length and send no body.
-    return int(length[:20]) > limit and response.status_code not in (204, 304) and response.request.method != "HEAD"
+    return (
+        int(length.lstrip("0")[:20] or 0) > limit
+        and response.status_code not in (204, 304)
+        and response.request.method != "HEAD"
+    )
 
 
 class _Body:
