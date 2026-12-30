@@ -3,6 +3,29 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.65](https://github.com/hyperi-io/scalo-py/compare/v2.32.64...v2.32.65) (2026-12-30)
+
+### Bug Fixes
+
+* **cli:** log a crash with its traceback ([efeea3d](https://github.com/hyperi-io/scalo-py/commit/efeea3d691aab74d4a7c2a82ff1996730a01d4d7))
+* **cli:** mask a stderr error by the app's own rules ([e61144e](https://github.com/hyperi-io/scalo-py/commit/e61144ec55a29551b0d63cc190b9bd6187f9565e))
+* **cli:** report a crashed thread on stderr ([ce1b481](https://github.com/hyperi-io/scalo-py/commit/ce1b48142f2aa6b9151a3b62efc6caecaac8f091))
+* **config:** call callbacks with the newest data last ([0340964](https://github.com/hyperi-io/scalo-py/commit/0340964540842abde5309bb9550b2d55843fc988))
+* **config:** report table files and fix push logging ([5a6e352](https://github.com/hyperi-io/scalo-py/commit/5a6e352d9c948f37b65daf25807369c3281e12a5))
+* **deps:** vendor scalo-rs v2.15.2 ([396959b](https://github.com/hyperi-io/scalo-py/commit/396959bc9ef2c492fd09abe897c1ed50e83c722c))
+* **deps:** vendor scalo-rs v2.15.3 ([8490c95](https://github.com/hyperi-io/scalo-py/commit/8490c959f2e629c8dee861c0efa62caaac11bc1f))
+* **http:** read a declared size with leading zeros ([8c02c82](https://github.com/hyperi-io/scalo-py/commit/8c02c82591437c55a256d332e14290f5289a27de))
+* **http:** reject replies with a declared size over the limit ([f71ca5e](https://github.com/hyperi-io/scalo-py/commit/f71ca5ecdd49800348798ede77a58f7c68e06363))
+* **kafka:** add a project Kafka provider ([c20d393](https://github.com/hyperi-io/scalo-py/commit/c20d393d54c54c2380691f90a4491c9d73dc5fb9)), references [#352](https://github.com/hyperi-io/scalo-py/issues/352)
+* **kafka:** raise KafkaAdminError for a failed topic list ([e22b9b4](https://github.com/hyperi-io/scalo-py/commit/e22b9b4138aaee0bd36c21ca9828de8b161806a5))
+* **kafka:** raise when a partition's offset read fails ([aaa8a66](https://github.com/hyperi-io/scalo-py/commit/aaa8a663c965152eb744f8a0338c255b5fa00aef))
+* **logger:** add a project log scrubber ([79197e7](https://github.com/hyperi-io/scalo-py/commit/79197e791ec87f94e59ee5f8e0093bca7e531585)), references [#352](https://github.com/hyperi-io/scalo-py/issues/352)
+* **metrics:** add a project metrics backend ([2145341](https://github.com/hyperi-io/scalo-py/commit/21453412511fde320d1de8e88bcd959e0cf9be00)), references [#352](https://github.com/hyperi-io/scalo-py/issues/352)
+* **metrics:** report a backend that fails at exit ([2aed56f](https://github.com/hyperi-io/scalo-py/commit/2aed56fc5f45c1206c9f08095c7832cbfa9e12f2))
+* **plugins:** check more plug-in behaviour ([a6f61b1](https://github.com/hyperi-io/scalo-py/commit/a6f61b198918964b87eb92eced9b75082852263c))
+* **secrets:** add a project secrets provider ([9524368](https://github.com/hyperi-io/scalo-py/commit/9524368dc7b7a58d6a69b930e7642b1c7fcf2f42)), references [#352](https://github.com/hyperi-io/scalo-py/issues/352)
+* **secrets:** read section keys in any case ([23f7f70](https://github.com/hyperi-io/scalo-py/commit/23f7f701e83f4cdb4bdc39aad2b36447ab48a7f7))
+
 ## [2.32.64](https://github.com/hyperi-io/scalo-py/compare/v2.32.63...v2.32.64) (2026-12-29)
 
 ### Bug Fixes
