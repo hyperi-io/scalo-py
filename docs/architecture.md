@@ -146,7 +146,7 @@ scalo-rs has pieces scalo-py does not, by design. It has a transport layer, with
 | Config | `figment` 7-layer | `dynaconf` 7-layer |
 | Logger | `tracing` | `loguru` |
 | Metrics | `metrics` crate + `metrics-exporter-prometheus` + OTel | `prometheus-client` + `opentelemetry-*` |
-| CLI | `clap` + `src/cli/app.rs` | `typer` + `src/scalo/cli/app.py` |
+| CLI | `clap` + `crates/scalo/src/sub/cli/app.rs` | `typer` + `src/scalo/cli/app.py` |
 | Expression | grippo and the `cel` crate (cel-rust) | grippo's Python binding, with cel-rust as its fallback |
 
 The doc subdirs match where the concept maps one to one. Where scalo-py lacks the concept, the subdir is absent: there is no `pipeline/`, and `transport/` covers Kafka alone.

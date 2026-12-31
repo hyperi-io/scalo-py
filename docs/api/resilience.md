@@ -2,7 +2,7 @@
 
 Three primitives, all in the base package with no extra to install:
 
-- `CircuitBreaker` -- trip-and-reject a one-shot outbound call. It runs the three-state machine (CLOSED / OPEN / HALF_OPEN) and the defaults of the breaker in scalo-rs's tiered sink, `src/tiered_sink/circuit.rs`. The API differs, and so do the behaviours listed under "Cross-language parity" below.
+- `CircuitBreaker` -- trip-and-reject a one-shot outbound call. It runs the three-state machine (CLOSED / OPEN / HALF_OPEN) and the defaults of the breaker in scalo-rs's tiered sink, `crates/scalo/src/sub/tiered_sink/circuit.rs`. The API differs, and so do the behaviours listed under "Cross-language parity" below.
 - `ReconnectingResilience` -- reconnect and retry a pooled connection through a transient outage, until it recovers or a budget runs out. It is for a dependency you hold a pool against (a ClickHouse client, or any other pooled backend) rather than a single request/response call. scalo-rs has no equivalent.
 - `Backoff` (`scalo.backoff`) -- the wait between retries, doubling to a ceiling with +/-20% jitter, as `scalo::backoff` in scalo-rs. See "Backoff" below.
 
@@ -172,7 +172,7 @@ The name appears in `CircuitBreakerError` messages. Pass the same string as the 
 
 ## Cross-language parity (CircuitBreaker)
 
-The Rust breaker is `scalo::tiered_sink::CircuitBreaker`, in `src/tiered_sink/circuit.rs`.
+The Rust breaker is `scalo::tiered_sink::CircuitBreaker`, in `crates/scalo/src/sub/tiered_sink/circuit.rs`.
 
 The two implementations, behaviour by behaviour:
 

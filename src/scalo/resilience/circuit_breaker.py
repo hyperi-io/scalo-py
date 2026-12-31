@@ -6,7 +6,7 @@
 #  License:      Apache-2.0
 #  Copyright:    (c) 2026 HYPERI PTY LIMITED
 
-"""Circuit breaker on the state machine of scalo-rs ``src/tiered_sink/circuit.rs``.
+"""Circuit breaker on the state machine of scalo-rs ``crates/scalo/src/sub/tiered_sink/circuit.rs``.
 
 State machine:
     CLOSED -> OPEN:      consecutive_failures >= failure_threshold
