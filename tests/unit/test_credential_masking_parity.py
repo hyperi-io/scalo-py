@@ -8,7 +8,7 @@
 
 """Every entry of the credential-masking corpus scalo-rs runs too, run against scalo-py.
 
-The corpus is scalo-rs's ``tests/fixtures/credential_masking_parity.json``,
+The corpus is scalo-rs's ``crates/scalo/tests/fixtures/credential_masking_parity.json``,
 vendored to ``tests/fixtures/patterns/`` by ``tools/vendor_patterns.sh``.
 Placeholders are filled the way its ``_comment`` says, so no credential-shaped
 literal sits on disk.

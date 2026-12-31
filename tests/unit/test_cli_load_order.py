@@ -13,7 +13,7 @@ only from a flag or an env var. These assert the order against a RUNNING app
 rather than by reading the source, because the wiring looked right while the
 cascade had no effect.
 
-Mirrors scalo-rs ``tests/logger_cascade_level.rs``.
+Mirrors scalo-rs ``crates/scalo/tests/logger_cascade_level.rs``.
 """
 
 from pathlib import Path

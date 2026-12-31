@@ -27,7 +27,7 @@ Configuration (settings.yaml), all env-overridable::
       export_timeout_ms: 10000
       tls: {}                                 # an https endpoint's settings, see scalo.otel_tls
 
-Mirrors ``scalo-rs/src/otel_tracing/mod.rs``, with one deliberate difference.
+Mirrors ``scalo-rs/crates/scalo/src/sub/otel_tracing/mod.rs``, with one deliberate difference.
 scalo-rs filters its own export path (tonic, hyper, h2) out of the OTel layer,
 because those crates emit ``tracing`` spans and feeding them to the exporter
 makes every export generate the spans for the next one. The Python SDK already

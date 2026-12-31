@@ -7,7 +7,7 @@
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 """The OTLP backoff gate.
 
-Mirrors the unit tests in ``scalo-rs/src/otel_backoff.rs``. The constants are a
+Mirrors the unit tests in ``scalo-rs/crates/scalo/src/sub/otel_backoff/mod.rs``. The constants are a
 cross-language contract, so these assert the same behaviour: one failure blocks
 the next attempt, a success reopens the gate, the wait doubles and stops at the
 ceiling, and a long outage never overflows it.

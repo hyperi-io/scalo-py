@@ -9,7 +9,7 @@
 """scalo-py refuses every contract that scalo-rs's ``DeploymentContract::validate()`` refuses.
 
 Each case differs from a contract that passes in one field, and names the field scalo-rs reports, as the cases in
-scalo-rs's ``src/deployment/checks.rs`` do. A refusal reads ``<field>: <reason>`` in both libraries.
+scalo-rs's ``crates/scalo/src/sub/deployment/checks.rs`` do. A refusal reads ``<field>: <reason>`` in both libraries.
 """
 
 import json

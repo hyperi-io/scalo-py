@@ -1,6 +1,6 @@
 # Scaling
 
-`ScalingPressure` is a weighted composite 0-100 score that a KEDA scaler can target. It runs the same three gates, in the same order, as scalo-rs's `src/scaling/pressure.rs`, with the same `0.8` memory gate, and writes the same `scaling_pressure` gauge, but the component model differs (see [Cross-language parity](#cross-language-parity)). Ships in the base package.
+`ScalingPressure` is a weighted composite 0-100 score that a KEDA scaler can target. It runs the same three gates, in the same order, as scalo-rs's `crates/scalo/src/sub/scaling/pressure.rs`, with the same `0.8` memory gate, and writes the same `scaling_pressure` gauge, but the component model differs (see [Cross-language parity](#cross-language-parity)). Ships in the base package.
 
 ```python
 from scalo.scaling import (

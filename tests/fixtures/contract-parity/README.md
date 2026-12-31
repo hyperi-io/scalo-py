@@ -2,7 +2,7 @@
 
 ## deployment-contract.json
 
-A deployment contract scalo-rs emitted, copied from `hyperi-io/scalo-rs:tests/fixtures/contract-parity/deployment-contract.json` by the `vendor:` block in `.hyperi-ci.yaml`. scalo-rs pins it from its own serialiser in `tests/integration/contract_parity.rs`, which sets every optional field so none is left out of the file. `tests/unit/deployment/test_contract_parity.py` parses it with scalo-py's models, re-emits it and checks nothing was dropped or changed.
+A deployment contract scalo-rs emitted, copied from `hyperi-io/scalo-rs:crates/scalo/tests/fixtures/contract-parity/deployment-contract.json` by the `vendor:` block in `.hyperi-ci.yaml`. scalo-rs pins it from its own serialiser in `crates/scalo/tests/integration/contract_parity.rs`, which sets every optional field so none is left out of the file. `tests/unit/deployment/test_contract_parity.py` parses it with scalo-py's models, re-emits it and checks nothing was dropped or changed.
 
 ## compose.json
 

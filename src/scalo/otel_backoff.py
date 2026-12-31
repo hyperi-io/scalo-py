@@ -24,7 +24,7 @@ OTLP is cumulative by default, so the next export that lands carries the full
 value. For spans it drops the batch, which is the same outcome as the bounded
 queue overflowing, only cheaper.
 
-Mirrors ``scalo-rs/src/otel_backoff.rs``; the constants are the shared contract.
+Mirrors ``scalo-rs/crates/scalo/src/sub/otel_backoff/mod.rs``; the constants are the shared contract.
 
 This module is also where the pieces both OTLP signals need live -- the default
 endpoints, protocol normalisation, and signal-path handling -- so metrics and

@@ -46,7 +46,7 @@ TEST_FILES=(
 )
 
 # Corpora scalo-rs holds the source of truth for, read only by the parity tests.
-SCALO_RS_RELATIVE="tests/fixtures"
+SCALO_RS_RELATIVE="crates/scalo/tests/fixtures"
 SCALO_RS_TEST_FILES=(
     "credential_masking_parity.json"
 )
