@@ -66,6 +66,7 @@ class AcmeVault(SecretProvider):
 - An error's text never quotes the secret, because errors are logged.
 - An async method you leave out runs the sync one on a worker thread. Any other method you leave out, such as `create_sync` or `list_sync`, raises `OperationNotSupportedError`, and a provider with no `health_check_sync` is left out of `health_check()`.
 - `cache_identity` names the backend and the login, so two configs never read each other's secrets from the disk cache. Without it your provider's secrets are cached in memory alone.
+- `canonical_path` returns one spelling for the paths that name one secret, so changing it under one drops the others from the cache. Without it each path is its own secret.
 
 ## Write a metrics backend
 

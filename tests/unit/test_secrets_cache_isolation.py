@@ -8,9 +8,11 @@
 
 """Two SecretsManager instances must not share cached secrets."""
 
+import asyncio
 import json
 import os
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -344,6 +346,258 @@ async def test_a_failing_read_is_answered_from_the_cache_as_it_then_is(tmp_path,
         assert value.data == served
 
 
+class _Shelved(FileProvider):
+    """The file provider with a ``shelf`` option, raising what ``faults`` holds for a path, and keeping ``held`` waiting."""
+
+    # A class of scalo's own, so its disk entries are the ones a FileProvider reads.
+    __module__ = FileProvider.__module__
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.faults: dict[str, Exception] = {}
+        self.held: dict[str, asyncio.Event] = {}
+        self.asked: list[str] = []
+
+    def get_sync(self, path: str, key: str | None = None, *, shelf: str = "") -> SecretValue:
+        self.asked.append(path)
+        if path in self.faults:
+            raise self.faults[path]
+        return super().get_sync(path, key)
+
+    async def get_async(self, path: str, key: str | None = None, *, shelf: str = "") -> SecretValue:
+        if path in self.held:
+            await self.held[path].wait()
+        return self.get_sync(path, key)
+
+
+@pytest.mark.parametrize("kind", ["not-found", "permission", "pending-deletion"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_a_batch_drops_the_secrets_the_provider_rejects(tmp_path, mode, kind):
+    from scalo.secrets.exceptions import ProviderError
+
+    paths = {name: str(tmp_path / "secrets" / name) for name in ("rejected", "down", "fine")}
+    for path in paths.values():
+        _write(Path(path), b'{"k": "OLD"}')
+    provider = _Shelved()
+    cache = _disk_cached(tmp_path / "cache")
+    sources = {"top": SourceConfig(provider="file", path=paths["rejected"], options={"shelf": "top"})}
+    manager = SecretsManager(providers={"file": provider}, sources=sources, cache_config=cache)
+    for name in (*paths.values(), "top"):
+        manager.get_sync(name)
+    manager.get_sync(paths["rejected"], key="k")
+    provider.asked.clear()
+
+    provider.faults = {paths["rejected"]: _failure(kind, paths["rejected"]), paths["down"]: _failure("outage", "x")}
+    asked = [*paths.values(), paths["rejected"]]
+    answers = manager.batch_get_sync(asked) if mode == "sync" else await manager.batch_get(asked)
+    assert list(answers) == [paths["fine"]]
+    assert sorted(provider.asked) == sorted(paths.values()), "a path asked for twice is read once"
+
+    provider.faults = dict.fromkeys(paths.values(), ProviderError("file", "connection refused"))
+    for later in (manager, SecretsManager(providers={"file": provider}, sources=sources, cache_config=cache)):
+        for name in (paths["down"], paths["fine"], "top"):
+            assert later.get_sync(name).data == b'{"k": "OLD"}', name
+        for key in (None, "k"):
+            with pytest.raises(ProviderError, match="connection refused"):
+                later.get_sync(paths["rejected"], key=key)
+
+
+async def test_a_batch_drops_a_rejected_secret_at_once_and_leaves_its_replacement(tmp_path):
+    from scalo.secrets.exceptions import ProviderError
+
+    gone, slow = str(tmp_path / "secrets" / "gone"), str(tmp_path / "secrets" / "slow")
+    for path in (gone, slow):
+        _write(Path(path), b"OLD")
+    provider = _Shelved()
+    manager = SecretsManager(providers={"file": provider}, cache_config=_disk_cached(tmp_path / "cache"))
+    manager.get_sync(gone)
+    provider.faults[gone] = _failure("permission", gone)
+    provider.held[slow] = asyncio.Event()
+
+    batch = asyncio.create_task(manager.batch_get([gone, slow]))
+    async with asyncio.timeout(10):
+        while _CacheKey("file", gone, "") in manager._memory_cache:
+            await asyncio.sleep(0)
+    del provider.faults[gone]
+    _write(Path(gone), b"NEW")
+    manager.get_sync(gone)
+    provider.held[slow].set()
+    await batch
+
+    provider.faults[gone] = ProviderError("file", "connection refused")
+    assert manager.get_sync(gone).data == b"NEW"
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0, reason="needs a directory it can't write"
+)
+async def test_a_rejected_secret_whose_file_cannot_be_removed_is_served_no_more(tmp_path, caplog):
+    from scalo.secrets.exceptions import ProviderError
+
+    paths = [str(tmp_path / "secrets" / name) for name in ("batch", "sync", "refresh", "fine")]
+    for path in paths:
+        _write(Path(path), b"OLD")
+    provider = _Shelved()
+    cache_dir = tmp_path / "cache"
+    manager = SecretsManager(providers={"file": provider}, cache_config=_disk_cached(cache_dir))
+    for path in paths:
+        manager.get_sync(path)
+    provider.faults = {path: _failure("permission", path) for path in paths[:3]}
+
+    cache_dir.chmod(0o500)
+    try:
+        errors = []
+        assert manager.batch_get_sync(paths[1:2]) == {}
+        for drop in (manager.batch_get(paths[:1]), manager._refresh_all()):
+            provider.asked.clear()
+            await drop
+            errors.append(
+                [r.path for r in caplog.records if r.name == "scalo.secrets.manager" and r.levelname == "ERROR"]
+            )
+        assert errors == [[paths[1], paths[0]], [paths[1], paths[0], paths[2]]]
+        assert sorted(provider.asked) == sorted(paths[2:]), "the refresh goes on past the file it can't remove"
+        provider.faults = dict.fromkeys(paths, ProviderError("file", "connection refused"))
+        assert manager.get_sync(paths[3]).data == b"OLD"
+        for path in paths[:3]:
+            with pytest.raises(ProviderError, match="connection refused"):
+                manager.get_sync(path)
+    finally:
+        cache_dir.chmod(0o700)
+
+    # Once the file can go, the disk tier serves that path again.
+    manager._forget("file", paths[0])
+    provider.faults = {}
+    manager.get_sync(paths[0])
+    manager._memory_cache.clear()
+    provider.faults = dict.fromkeys(paths, ProviderError("file", "connection refused"))
+    assert manager.get_sync(paths[0]).data == b"OLD"
+
+
+@pytest.mark.parametrize(
+    ("read", "changed"),
+    [
+        ("secret/db", "secret/data/db"),
+        ("secret/data/db", "secret/db"),
+        ("/v1/secret/data/db", "secret/db"),
+        ("secret/db", "secret/metadata/db"),
+        ("secret/db", "v1/secret/metadata/db"),
+        # The secret is named metadata/db: a delete takes one metadata/ for the endpoint, a read none.
+        ("secret/data/metadata/db", "secret/metadata/metadata/db"),
+        ("secret/metadata/db", "secret/metadata/metadata/db"),
+        ("v1/org/kv/data/db", "v1/org/kv/metadata/db"),
+    ],
+)
+def test_a_change_through_another_spelling_of_an_openbao_path_drops_the_secret(tmp_path, read, changed):
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+    from scalo.secrets.types import OpenBaoConfig
+
+    provider = OpenBaoProvider(OpenBaoConfig(address="https://127.0.0.1:1", token="made-up"))
+    manager = SecretsManager(providers={"openbao": provider}, cache_config=_disk_cached(tmp_path / "cache"))
+    value = SecretValue(data=b"OLD", fetched_at=datetime.now(UTC))
+    for path in (read, "secret/other", "team/db"):
+        manager._store(_CacheKey("openbao", path, ""), value, manager._generation("openbao", path), fetched=True)
+    before = manager._generation("openbao", read)
+
+    manager._forget("openbao", changed)
+
+    assert manager._memory_get(_CacheKey("openbao", read, "")) is None
+    assert manager._disk_get(_CacheKey("openbao", read, "")) is None
+    for kept in ("secret/other", "team/db"):
+        assert manager._memory_get(_CacheKey("openbao", kept, "")) is not None
+        assert manager._disk_get(_CacheKey("openbao", kept, "")) is not None
+    assert manager._generation("openbao", read) != before
+
+
+@pytest.mark.parametrize("secret", ["db", "versions"])
+def test_a_gcp_secret_has_one_spelling_whatever_path_names_it(secret):
+    pytest.importorskip("google.cloud.secretmanager")
+    from scalo.secrets.providers.gcp import GCPProvider
+    from scalo.secrets.types import GCPConfig
+
+    provider = GCPProvider(GCPConfig(project_id="p"))
+    full = f"projects/p/secrets/{secret}"
+    for name in (secret, full, f"{full}/versions/latest", f"{full}/versions/3"):
+        assert provider.canonical_path(name) == full
+    assert provider.canonical_path(f"projects/other/secrets/{secret}") != full
+
+
+def test_a_rejected_read_leaves_the_other_spellings_cached(tmp_path):
+    """A missing version, or a secret whose own name starts ``metadata/``, says nothing about the other path."""
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+    from scalo.secrets.types import OpenBaoConfig
+
+    provider = OpenBaoProvider(OpenBaoConfig(address="https://127.0.0.1:1", token="made-up"))
+    manager = SecretsManager(providers={"openbao": provider}, cache_config=_disk_cached(tmp_path / "cache"))
+    paths = ("secret/db", "secret/data/db", "secret/metadata/db")
+    keys = [_CacheKey("openbao", path, "", options) for path in paths for options in ("", '{"shelf": "top"}')]
+    for rejected in keys:
+        for key in keys:
+            value = SecretValue(data=repr(key).encode(), fetched_at=datetime.now(UTC))
+            manager._store(key, value, manager._generation("openbao", key.path), fetched=True)
+
+        manager._forget("openbao", rejected.path, rejected.options)
+
+        for key in keys:
+            held = [value and value.data for value in (manager._memory_get(key), manager._disk_get(key))]
+            assert held == [None if key == rejected else repr(key).encode()] * 2, (rejected, key)
+
+
+async def test_a_rejected_spelling_leaves_another_secret_s_read_to_cache(tmp_path):
+    """``secret/db`` and ``secret/metadata/db`` are two secrets to a read, and one spelling to a delete."""
+    from scalo.secrets.providers.openbao import OpenBaoProvider
+    from scalo.secrets.types import OpenBaoConfig
+
+    provider = OpenBaoProvider(OpenBaoConfig(address="https://127.0.0.1:1", token="made-up"))
+    manager = SecretsManager(providers={"openbao": provider}, cache_config=_disk_cached(tmp_path / "cache"))
+    key = _CacheKey("openbao", "secret/db", "")
+    for other, kept in (("secret/metadata/db", True), ("secret/db", False)):
+        before = manager._generation("openbao", key.path)
+        manager._forget("openbao", other, "")
+        manager._store(key, SecretValue(data=b"NEW", fetched_at=datetime.now(UTC)), before, fetched=True)
+        assert (manager._memory_get(key) is not None) is kept, other
+
+
+class _Spelled(FileProvider):
+    """The file provider, to which every spelling of a path is one secret."""
+
+    # A class of scalo's own, so its entries reach the disk tier.
+    __module__ = FileProvider.__module__
+
+    def canonical_path(self, path: str) -> str:
+        return os.path.normpath(path)
+
+
+@pytest.mark.parametrize("change", ["create", "update", "delete"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_a_change_under_one_spelling_reaches_the_reads_under_another(tmp_path, mode, change):
+    from scalo.secrets.exceptions import SecretAlreadyExistsError, SecretNotFoundError
+
+    secret, other = tmp_path / "secrets" / "db", tmp_path / "secrets" / "other"
+    for path in (secret, other):
+        _write(path, b"OLD")
+    cache = _disk_cached(tmp_path / "cache")
+    manager = SecretsManager(providers={"file": _Spelled()}, cache_config=cache)
+    read_as = f"{secret.parent}/./db"
+    for path in (read_as, str(other)):
+        manager.get_sync(path)
+    _write(other, b"NEW")
+    if change == "create":
+        # Made again behind the cache's back, so the manager's create is refused and still drops it.
+        _write(secret, b"NEW")
+
+    args = (str(secret),) if change == "delete" else (str(secret), b"NEW")
+    with pytest.raises(SecretAlreadyExistsError) if change == "create" else nullcontext():
+        if mode == "sync":
+            getattr(manager, f"{change}_sync")(*args)
+        else:
+            await getattr(manager, change)(*args)
+
+    for later in (manager, SecretsManager(providers={"file": _Spelled()}, cache_config=cache)):
+        assert later.get_sync(str(other)).data == b"OLD", "another secret stays cached"
+        with pytest.raises(SecretNotFoundError) if change == "delete" else nullcontext():
+            assert later.get_sync(read_as).data == b"NEW"
+
+
 class _Paused(FileProvider):
     """The file provider, pausing its first read after the file is read and before it returns."""
 
@@ -462,7 +716,7 @@ def test_a_cache_directory_that_cannot_be_made_leaves_the_provider_readable(tmp_
 @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root removes any file")
 @pytest.mark.parametrize("disk_enabled", [True, False], ids=["disk-on", "disk-off"])
 def test_an_entry_that_cannot_be_removed_fails_a_write_only_where_the_disk_is_read(tmp_path, caplog, disk_enabled):
-    """With the disk tier off this process never serves the entry, and the write itself went through."""
+    """The write itself went through, and this process serves the old entry no more."""
     secret = tmp_path / "db"
     _write(secret, b"made-up")
     cache_dir = tmp_path / "cache"
@@ -477,7 +731,7 @@ def test_an_entry_that_cannot_be_removed_fails_a_write_only_where_the_disk_is_re
     finally:
         cache_dir.chmod(0o700)
     assert secret.read_bytes() == b"changed"
-    assert manager.get_sync(str(secret)).data == (b"made-up" if disk_enabled else b"changed")
+    assert manager.get_sync(str(secret)).data == b"changed"
     assert ("An old secrets cache entry cannot be removed" in caplog.text) is not disk_enabled
 
 

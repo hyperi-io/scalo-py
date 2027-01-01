@@ -266,6 +266,10 @@ def test_a_denied_read_is_a_permission_error_and_an_outage_is_not(provider, stat
     assert isinstance(caught.value, SecretPermissionError) is refused
 
 
+def test_a_name_in_any_letter_case_is_one_secret(provider):
+    assert provider.canonical_path("DB-Password") == provider.canonical_path("db-password") != "other"
+
+
 @pytest.mark.parametrize("mode", ["sync", "async"])
 @pytest.mark.parametrize("tags", [{"env": "prod"}, None], ids=["tagged", "untagged"])
 async def test_an_update_keeps_the_secrets_tags(provider, monkeypatch, mode, tags):

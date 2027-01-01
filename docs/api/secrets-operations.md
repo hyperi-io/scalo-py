@@ -7,11 +7,11 @@ How reads fail, what the manager caches and refreshes, rotation callbacks, healt
 scalo-py and scalo-rs answer a failed read differently:
 
 - An outage: refused connection, timeout, 5xx, a refused login -- scalo-py: the newest cached value within `stale_grace_secs`, else the error. scalo-rs: the same.
-- `SecretNotFoundError`, `SecretPendingDeletionError`, `SecretPermissionError` -- scalo-py: drops what that source cached, from both tiers, and raises. scalo-rs: a cached value within the grace, else the error.
+- `SecretNotFoundError`, `SecretPendingDeletionError`, `SecretPermissionError` -- scalo-py: drops what that source cached, from both tiers, and raises. scalo-rs: the same.
 - Any error on a named source, once the cache has no answer -- scalo-py: the source's ENV fallback, when set. scalo-rs: the error: there is no ENV fallback.
 - A name that is not a configured source -- scalo-py: read as a file path, confined by `file.root`. scalo-rs: `NotFound`.
 
-scalo-py's answer to a deleted or forbidden secret keeps a revoked credential from being served for `stale_grace_secs` (a day by default) past its TTL.
+That answer to a deleted or forbidden secret keeps a revoked credential from being served for `stale_grace_secs` (a day by default) past its TTL.
 
 OpenBao answers 403 for an expired or revoked token as well as for a policy denial, so on a 403 the provider reads `auth/token/lookup-self` with the same token. A token that can read its own lookup was refused by policy: `SecretPermissionError`. A 401 or 403 on the lookup raises `AuthenticationError`, which serves stale, and an AppRole or Kubernetes login runs again on the next read. AWS sends an expired session as `ExpiredTokenException`, which is an outage, and only `AccessDeniedException` is `SecretPermissionError`. A GCP `PermissionDenied` and an Azure 403 are `SecretPermissionError`. A GCP `Unauthenticated` and an Azure authentication failure serve stale. A file this process may not read is `SecretPermissionError`, and only a missing one is `SecretNotFoundError`.
 
