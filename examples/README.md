@@ -8,7 +8,7 @@ Each example is a complete, runnable project with its own `pyproject.toml`, test
 
 | Example | Description | Key Features |
 |---------|-------------|--------------|
-| [greeter](greeter/) | A whole service | `run` command, health probes, metrics, generated Dockerfile |
+| [greeter](greeter/) | A whole service | `run` command, health probes, metrics, generated Dockerfile, Kubernetes manifest |
 | [plug-in](plug-in/) | Your own secrets provider | A provider for Consul KV, `plugins check`, tests against a local server |
 | [basic-logging](basic-logging/) | Structured logging | RFC 3339 timestamps, log levels, structured context |
 | [config-cascade](config-cascade/) | Configuration system | 7-layer cascade, YAML/ENV, environment detection |
@@ -51,7 +51,7 @@ Most examples have this structure:
 
 - Python at the `requires-python` floor in `pyproject.toml`
 - [uv](https://github.com/astral-sh/uv) package manager (recommended)
-- Docker (for the Kafka example and the greeter's image)
+- Docker (for the Kafka example and the greeter's image), and kind and kubectl to run the greeter on Kubernetes
 
 ## Installing scalo
 
