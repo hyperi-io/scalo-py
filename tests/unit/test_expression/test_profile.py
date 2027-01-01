@@ -311,6 +311,9 @@ class TestProfileConfig:
         from scalo.expression import ProfileConfig
 
         assert ProfileConfig.from_mapping({"allow_regex": True, "other": 1}) == ProfileConfig(allow_regex=True)
+        assert ProfileConfig.from_mapping({"allow_regex": "true", "allow_time": "false"}) == ProfileConfig(
+            allow_regex=True
+        )
         assert ProfileConfig.from_mapping(None) == ProfileConfig()
 
     @pytest.mark.parametrize("raw", [{"allow_regex": "yes"}, {"allow_time": 1}, ["allow_regex"]])

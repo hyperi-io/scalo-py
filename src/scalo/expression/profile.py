@@ -164,6 +164,7 @@ class ProfileConfig:
         flags: dict[str, bool] = {}
         for flag in fields(cls):
             value = raw.get(flag.name, False)
+            value = {"true": True, "false": False}.get(value, value) if isinstance(value, str) else value
             if not isinstance(value, bool):
                 raise ValueError(f"expression.{flag.name} is {value!r}, not true or false")
             flags[flag.name] = value
