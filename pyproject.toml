@@ -356,11 +356,10 @@ no_tips = true
 
 [tool.uv]
 index-strategy = "unsafe-best-match"
-# Supply-chain cooldown, normally "7 days". A CVE fix bypasses it with a per-package entry.
-# Pinned to a fixed cut-off so the lock holds still over the Christmas freeze. Restore "7 days" after it.
-exclude-newer = "2026-12-08T21:30:00Z"  # nosemgrep: package_managers.uv.uv-missing-dependency-cooldown.uv-missing-dependency-cooldown -- risk accepted to #278
+# Supply-chain cooldown. A CVE fix bypasses it with a per-package entry.
+exclude-newer = "7 days"
 # grippo is our own package, so its releases skip the cooldown.
-exclude-newer-package = { grippo = false, pytest-httpx = "2026-12-26T00:00:00Z" }
+exclude-newer-package = { grippo = false }
 # Security floors on transitive packages, over what their dependents declare.
 override-dependencies = [
     # Security fixes are exempt from the release-age cooldown.
