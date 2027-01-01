@@ -148,9 +148,9 @@ def test_skip_appends_not_truncates(tmp_path: Path, capsys: pytest.CaptureFixtur
 
 _FAKE_DOCKER = """#!/bin/sh
 dir="$(dirname "$0")"
-n=$(cat "$dir/calls" 2>/dev/null || echo 0)
-n=$((n + 1))
-echo "$n" > "$dir/calls"
+# One line a call: a probe's timeout can kill this between emptying a file and writing it.
+echo call >> "$dir/calls"
+n=$(wc -l < "$dir/calls")
 action=$(sed -n "${n}p" "$dir/plan")
 [ -n "$action" ] || action=$(tail -n 1 "$dir/plan")
 case "$action" in
@@ -194,7 +194,7 @@ def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Cal
 
 
 def _calls(counter: Path) -> int:
-    return int(counter.read_text(encoding="utf-8"))
+    return len(counter.read_text(encoding="utf-8").splitlines()) if counter.exists() else 0
 
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in docker is a POSIX shell script")
@@ -318,6 +318,7 @@ def test_docker_probe_asks_the_daemon_once_per_process(fake_docker: Callable[[li
     # A loaded host can push the stand-in past its attempt timeout, so the first answer may take several calls.
     assert test_support.docker_available() is True
     first_answer = _calls(calls)
+    assert first_answer >= 1
     assert [test_support.docker_available() for _ in range(2)] == [True, True]
     assert _calls(calls) == first_answer
 
