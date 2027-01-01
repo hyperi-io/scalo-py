@@ -55,7 +55,9 @@ def _run(app: ServiceApp) -> None:
 
 
 class TestServiceAppEmitsScrubMetrics:
-    def test_what_was_masked_is_counted_and_never_shown(self):
+    def test_what_was_masked_is_counted_and_never_shown(self, monkeypatch):
+        for name in ("METRICS__NAMESPACE", "METRIC_PREFIX"):
+            monkeypatch.delenv(f"SCRUB_WIRING_{name}", raising=False)
         app = _ScrubApp()
         _run(app)
         for name in ("log_scrub_matches_total", "log_scrub_redactions_total"):

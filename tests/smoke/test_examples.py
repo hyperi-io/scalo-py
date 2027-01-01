@@ -31,7 +31,9 @@ def _get(port: int, path: str) -> str:
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
     try:
         connection.request("GET", path)
-        return connection.getresponse().read().decode()
+        response = connection.getresponse()
+        assert response.status == 200, (path, response.status)
+        return response.read().decode()
     finally:
         connection.close()
 

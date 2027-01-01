@@ -6,11 +6,13 @@
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""The greeting comes from config, each one is counted, and the Dockerfile matches the contract."""
+"""The greeting comes from config, each one is counted, and the Dockerfile and k8s.yaml match the contract."""
 
 import re
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from greeter import Greeter, build_api
 from scalo.config import get_config
@@ -43,3 +45,21 @@ def test_the_dockerfile_matches_the_contract(tmp_path, monkeypatch):
     assert "8080" in dockerfile
     assert 'CMD ["run"]' in dockerfile
     assert (tmp_path / ".dockerignore").is_file()
+
+
+def test_the_manifest_matches_the_contract():
+    contract = Greeter().deployment_contract()
+    manifest = (Path(__file__).parents[1] / "k8s.yaml").read_text(encoding="utf-8")
+    deployment, service = yaml.safe_load_all(manifest)
+    pod = deployment["spec"]["template"]
+    (container,) = pod["spec"]["containers"]
+    (http,) = contract.extra_ports
+
+    assert {port["name"]: port["containerPort"] for port in container["ports"]} == {
+        http.name: http.port,
+        "metrics": contract.metrics_port,
+    }
+    assert container["livenessProbe"]["httpGet"] == {"path": contract.health.liveness_path, "port": "metrics"}
+    assert container["readinessProbe"]["httpGet"] == {"path": contract.health.readiness_path, "port": "metrics"}
+    assert deployment["spec"]["selector"]["matchLabels"] == pod["metadata"]["labels"] == service["spec"]["selector"]
+    assert service["spec"]["ports"] == [{"name": http.name, "port": http.port}]
