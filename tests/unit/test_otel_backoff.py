@@ -13,7 +13,12 @@ the next attempt, a success reopens the gate, the wait doubles and stops at the
 ceiling, and a long outage never overflows it.
 """
 
+from typing import TYPE_CHECKING
+
 import pytest
+
+if TYPE_CHECKING:
+    from decimal import Decimal
 
 from scalo.otel_backoff import (
     JITTER_PCT,
@@ -256,6 +261,18 @@ class TestGatedSpanExporter:
         inner = _NoTimeout()
         GatedSpanExporter(inner, 5).shutdown(timeout_millis=2_000)
         assert inner.shut_down
+
+    def test_an_exporter_that_raises_in_shutdown_is_shut_down_once(self):
+        budgets = []
+
+        class _Broken(_FlakyExporter):
+            def shutdown(self, timeout_millis: float | Decimal = 30_000):
+                budgets.append(timeout_millis)
+                raise TypeError("its own fault")
+
+        with pytest.raises(TypeError, match="its own fault"):
+            GatedSpanExporter(_Broken([]), 5).shutdown(timeout_millis=2_000)
+        assert budgets == [2_000]
 
     def test_shutdown_reaches_the_inner_exporter(self):
         class _Recorder(_FlakyExporter):
