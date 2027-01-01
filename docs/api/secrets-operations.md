@@ -42,7 +42,7 @@ await sm.start_refresh()  # spawns asyncio task
 await sm.stop_refresh()   # on shutdown
 ```
 
-Background refresh runs every `refresh_interval_secs` (default 1800) plus jitter (`refresh_jitter_secs`, default 300), so a fleet doesn't hit the secrets backend at the same instant.
+Background refresh runs every `refresh_interval_secs` (default 1800, `0` turns it off) plus jitter (`refresh_jitter_secs`, default 300), so a fleet doesn't hit the secrets backend at the same instant.
 
 Each refresh re-reads every secret held in the memory cache from its provider, fresh entries included, replaces the cached value and reports any rotation it finds. A secret whose provider has an outage keeps its cached value, and the failure is logged. One the provider says is gone or forbidden is dropped. With `"enabled": False` the memory cache is empty, so there is nothing to refresh.
 

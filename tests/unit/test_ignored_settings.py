@@ -24,7 +24,6 @@ from scalo.cli import ServiceApp, VersionInfo
 from scalo.cli._held_log import hold_log
 from scalo.kafka.health import _get_health_config
 from scalo.logger.filters import ThrottleConfig, ThrottleFilter
-from scalo.secrets.manager import _vault_timeout
 
 
 class _App(ServiceApp):
@@ -226,7 +225,6 @@ def test_a_later_check_in_the_process_starts_clean(monkeypatch, capsys):
     ("name", "read", "used"),
     [
         ("IGNORED_FLAG", lambda: control_flag("IGNORED_FLAG", default=True), False),
-        ("VAULT_CLIENT_TIMEOUT", _vault_timeout, 60),
         ("KAFKA_HEALTH_LAG_THRESHOLD", lambda: _get_health_config()["lag_threshold"], 10000),
         ("KAFKA_HEALTH_IMBALANCE_RATIO", lambda: _get_health_config()["imbalance_ratio"], 3.0),
         ("LOG_THROTTLE_RATE", lambda: ThrottleConfig.from_env().rate, 1.0),

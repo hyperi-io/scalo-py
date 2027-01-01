@@ -7,19 +7,19 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import os
 import random
-import re
 import threading
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from scalo._ignored import number_or_default, warn_ignored
+from scalo._ignored import note_ignored
 
 from .._bools import read_bool
-from .._env_compat import control_var, lower_keys
+from .._env_compat import _standard_name, control_var, lower_keys
 from ..crypto import TlsException, exception_from_config
 from .cache import DiskCache
 from .exceptions import (
@@ -70,6 +70,8 @@ _AUTHORITATIVE = (SecretNotFoundError, SecretPendingDeletionError, SecretPermiss
 _FAULT_LOG = "Health check of provider %s raised %s: %s"
 
 _VAULT_TIMEOUT_SECS = 60
+# A float holds every whole number up to here exactly.
+_LONGEST_AGE_SECS = 2**53
 DEFAULT_BATCH_CONCURRENCY = 20
 # The fewest reads in a row with no answer that batch_get takes for an outage.
 _OUTAGE_READS = 3
@@ -108,14 +110,10 @@ def _vault_token_from_file() -> str | None:
     return token
 
 
-def _vault_timeout() -> int:
+def _vault_timeout() -> float:
     """Return ``VAULT_CLIENT_TIMEOUT`` in whole seconds, a trailing ``s`` allowed, else 60."""
     raw = (os.environ.get("VAULT_CLIENT_TIMEOUT") or "").strip().rstrip("s")
-    if re.fullmatch(r"\+?[0-9]+", raw) and int(raw) < 2**64:
-        return int(raw)
-    if raw:
-        warn_ignored("VAULT_CLIENT_TIMEOUT", raw, "a whole number of seconds", _VAULT_TIMEOUT_SECS)
-    return _VAULT_TIMEOUT_SECS
+    return _number("VAULT_CLIENT_TIMEOUT", raw or None, _VAULT_TIMEOUT_SECS, whole=True)
 
 
 def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
@@ -158,6 +156,7 @@ def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
         skip_verify = os.environ.get("VAULT_SKIP_VERIFY", "").lower() in _VAULT_TRUE
     else:
         skip_verify = read_bool(skip_verify, "secrets.openbao.skip_verify")
+    timeout = _number("secrets.openbao.timeout_secs", cfg.get("timeout_secs"), None)
     return OpenBaoConfig(
         address=cfg.get("address") or os.environ.get("VAULT_ADDR", ""),
         auth_method=method,
@@ -170,15 +169,55 @@ def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
         namespace=cfg.get("namespace") or _vault_env("VAULT_NAMESPACE"),
         ca_cert=cfg.get("ca_cert") or _vault_env("VAULT_CACERT"),
         skip_verify=bool(skip_verify),
-        timeout_secs=_number("openbao", cfg, "timeout_secs", _vault_timeout()),
+        timeout_secs=_vault_timeout() if timeout is None else timeout,
         tls_exception=_tls_exception(cfg),
     )
 
 
-def _number(section: str, cfg: Mapping[str, Any], key: str, default: int) -> float:
-    """``cfg[key]`` as a number of 0 or more, quoted or not. Anything else warns and gives ``default``."""
-    number = number_or_default(f"secrets.{section}.{key}", cfg.get(key), float(default), float, low=0)
-    return int(number) if number.is_integer() else number
+def _number[D](setting: str, value: Any, default: D, *, whole: bool = False, endless: bool = False) -> float | D:
+    """Return ``value`` as a number of 0 or more, quoted or not, or ``default`` when it is None.
+
+    One past ``_LONGEST_AGE_SECS`` is infinite when ``endless``. Anything else a thread can't wait for gives
+    ``default`` and a warning that leaves the value out, since it may be a secret.
+    """
+    if value is None:
+        return default
+    try:
+        number = _parse_number(value, whole=whole)
+    except TypeError, ValueError, OverflowError:
+        number = math.nan
+    if 0 <= number <= (_LONGEST_AGE_SECS if endless else threading.TIMEOUT_MAX):
+        return number
+    if endless and number > 0:
+        return math.inf
+    note_ignored(setting)
+    logger.warning(
+        "%s is not a %s of 0 or more, so its default applies", setting, "whole number" if whole else "number"
+    )
+    return default
+
+
+def _parse_number(value: Any, *, whole: bool) -> float:
+    """Return ``value`` as a number, exactly where it is a whole one.
+
+    Raises:
+        TypeError: It is a boolean, or no text or number.
+        ValueError: It is text that is not a number, or has a fraction when ``whole``.
+    """
+    if isinstance(value, bool):
+        raise TypeError("a boolean is not a number")
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            if whole:
+                raise
+    elif isinstance(value, int):
+        return value
+    number = float(value)
+    if whole and not number.is_integer():
+        raise ValueError("a whole number has no fraction")
+    return int(number) if whole else number
 
 
 def _tls_exception(cfg: Mapping[str, Any]) -> TlsException | None:
@@ -468,7 +507,7 @@ class SecretsManager:
         # Bumped by clear_cache, so a read that began before it caches nothing.
         self._clears = 0
         # Held across a generation check and the cache writes it allows, and across a change's eviction.
-        self._store_lock = threading.Lock()
+        self._store_lock = threading.RLock()
         # Provider name -> error type its health check last raised, so a probe loop logs one outage once.
         self._health_faults: dict[str, str] = {}
 
@@ -531,13 +570,21 @@ class SecretsManager:
         # Parse cache config
         cache_cfg = lower_keys(config.get("cache"))
         encryption_key = cls._get_encryption_key(cache_cfg)
+
+        def cache_number[D](key: str, default: D) -> float | D:
+            return _number(f"secrets.cache.{key}", cache_cfg.get(key), default, endless=True)
+
+        ttl_secs = cache_number("ttl_secs", None)
+        if ttl_secs is None:
+            variable = "SECRETS_CACHE_TTL"
+            ttl_secs = _number(_standard_name(variable), control_var(variable) or None, 3600, endless=True)
         cache_config = CacheConfig(
             enabled=read_bool(cache_cfg.get("enabled"), "secrets.cache.enabled", default=True),
             directory=cache_cfg.get("directory") or control_var("SECRETS_CACHE_DIR"),
-            ttl_secs=_number("cache", cache_cfg, "ttl_secs", int(control_var("SECRETS_CACHE_TTL") or "3600")),
-            stale_grace_secs=_number("cache", cache_cfg, "stale_grace_secs", 86400),
-            refresh_interval_secs=_number("cache", cache_cfg, "refresh_interval_secs", 1800),
-            refresh_jitter_secs=_number("cache", cache_cfg, "refresh_jitter_secs", 300),
+            ttl_secs=ttl_secs,
+            stale_grace_secs=cache_number("stale_grace_secs", 86400),
+            refresh_interval_secs=cache_number("refresh_interval_secs", 1800),
+            refresh_jitter_secs=cache_number("refresh_jitter_secs", 300),
             encryption_key=encryption_key,
             allow_plaintext_disk_cache=read_bool(
                 cache_cfg.get("allow_plaintext_disk_cache"), "secrets.cache.allow_plaintext_disk_cache", default=False
@@ -580,7 +627,7 @@ class SecretsManager:
             access_key_id=cfg.get("access_key_id"),
             secret_access_key=cfg.get("secret_access_key"),
             endpoint_url=cfg.get("endpoint_url"),
-            timeout_secs=_number("aws", cfg, "timeout_secs", 30),
+            timeout_secs=_number("secrets.aws.timeout_secs", cfg.get("timeout_secs"), 30),
             kms_key_id=cfg.get("kms_key_id"),
             recovery_window_days=int(window) if isinstance(window, str) and window.isdecimal() else window,
         )
@@ -591,7 +638,7 @@ class SecretsManager:
         return GCPConfig(
             project_id=cfg.get("project_id") or os.environ.get("GOOGLE_CLOUD_PROJECT", ""),
             credentials_file=cfg.get("credentials_file") or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"),
-            timeout_secs=_number("gcp", cfg, "timeout_secs", 30),
+            timeout_secs=_number("secrets.gcp.timeout_secs", cfg.get("timeout_secs"), 30),
         )
 
     @staticmethod
@@ -602,7 +649,7 @@ class SecretsManager:
             tenant_id=cfg.get("tenant_id") or os.environ.get("AZURE_TENANT_ID"),
             client_id=cfg.get("client_id") or os.environ.get("AZURE_CLIENT_ID"),
             client_secret=cfg.get("client_secret") or os.environ.get("AZURE_CLIENT_SECRET"),
-            timeout_secs=_number("azure", cfg, "timeout_secs", 30),
+            timeout_secs=_number("secrets.azure.timeout_secs", cfg.get("timeout_secs"), 30),
         )
 
     @staticmethod
@@ -627,11 +674,11 @@ class SecretsManager:
             settings["allow_insecure_http"] = read_bool(
                 settings["allow_insecure_http"], "secrets.kubernetes.allow_insecure_http", default=False
             )
-        retries = number_or_default("secrets.kubernetes.conflict_retries", cfg.get("conflict_retries"), 5, int, low=0)
+        retries = _number("secrets.kubernetes.conflict_retries", cfg.get("conflict_retries"), 5, whole=True)
         return KubernetesConfig(
             secret_name=cfg["secret_name"],
-            timeout_secs=_number("kubernetes", cfg, "timeout_secs", 30),
-            conflict_retries=retries,
+            timeout_secs=_number("secrets.kubernetes.timeout_secs", cfg.get("timeout_secs"), 30),
+            conflict_retries=int(retries),
             tls_exception=_tls_exception(cfg),
             **settings,
         )
@@ -1137,8 +1184,13 @@ class SecretsManager:
         with self._memory_cache_lock:
             return self._memory_cache.get(cache_key)
 
-    def _stale_fallback(self, *candidates: SecretValue | None) -> SecretValue | None:
-        """Return the most recently fetched candidate still inside the stale-grace window, or None."""
+    def _stale_fallback(self, cache_key: _CacheKey) -> SecretValue | None:
+        """Return the most recently cached value still inside the stale-grace window, or None.
+
+        Both tiers are read again, so a value refused or replaced during the read that failed is not served.
+        """
+        with self._store_lock:
+            candidates = (self._memory_get(cache_key), self._disk_get(cache_key))
         cfg = self._cache.config
         freshest: SecretValue | None = None
         for candidate in candidates:
@@ -1221,7 +1273,8 @@ class SecretsManager:
 
     def _generation(self, provider_name: str, path: str) -> tuple[int, int]:
         """The cache clears and the changes to ``path`` so far: a read records them before it starts."""
-        return self._clears, self._generations.get((provider_name, path), 0)
+        with self._store_lock:
+            return self._clears, self._generations.get((provider_name, path), 0)
 
     def _store(self, cache_key: _CacheKey, value: SecretValue, generation: tuple[int, int], *, fetched: bool) -> None:
         """Cache a value read at ``generation``, unless ``path`` has changed since.
@@ -1379,7 +1432,7 @@ class SecretsManager:
             self._forget(provider_name, path, options)
             raise
         except ProviderError as e:
-            stale = self._stale_fallback(remembered, cached)
+            stale = self._stale_fallback(cache_key)
             if stale is not None:
                 logger.warning(
                     "Provider failed, using stale cache",
@@ -1425,7 +1478,7 @@ class SecretsManager:
             self._forget(provider_name, path, options)
             raise
         except ProviderError as e:
-            stale = self._stale_fallback(remembered, cached)
+            stale = self._stale_fallback(cache_key)
             if stale is not None:
                 logger.warning(
                     "Provider failed, using stale cache",
@@ -1464,8 +1517,8 @@ class SecretsManager:
                     logger.error("Rotation callback failed", extra={"error": str(e)})
 
     async def start_refresh(self) -> None:
-        """Start background refresh task."""
-        if self._refresh_task is not None:
+        """Start the background refresh task, unless it is running or ``refresh_interval_secs`` is 0."""
+        if self._refresh_task is not None or not self._cache.config.refresh_interval_secs:
             return
 
         stop_event = asyncio.Event()

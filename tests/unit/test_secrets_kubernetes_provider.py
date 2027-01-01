@@ -89,6 +89,15 @@ class TestRead:
         assert value.source == "kubernetes"
         assert value.version == kube_api.secrets[(NAMESPACE, SECRET)]["metadata"]["resourceVersion"]
 
+    async def test_a_zero_timeout_sets_no_limit(self, kube_api, token_file):
+        kube_api.add_secret(NAMESPACE, SECRET, {"http": b"v"})
+        p = KubernetesProvider(_config(kube_api, token_file, timeout_secs=0))
+        kube_api.answer_next = [("GET", 503, {})]
+        assert p.get_sync("http").data == b"v"
+        assert (await p.get_async("http")).data == b"v"
+        assert (await p._get_async_client()).timeout == p._sync_client.get().timeout == httpx2.Timeout(None)
+        await p.close()
+
     def test_every_read_goes_to_the_api_server(self, provider, kube_api):
         provider.get_sync("http")
         kube_api.write_behind(NAMESPACE, SECRET, "http", b"rotated\n")
