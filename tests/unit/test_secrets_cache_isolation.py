@@ -289,6 +289,61 @@ def test_only_an_outage_is_answered_from_the_stale_grace_window(tmp_path, kind, 
         assert not list(cache_dir.glob("*.cache")), "a disk entry outlived an authoritative refusal"
 
 
+@pytest.mark.parametrize(
+    ("change", "served"),
+    [
+        ("refused", None),
+        ("written", None),
+        ("cleared", None),
+        ("other-source-refused", b"OLD"),
+        ("read-again", b"NEW"),
+        ("restarted", b"OLD"),
+    ],
+)
+@pytest.mark.parametrize("disk", [True, False], ids=["disk", "memory-only"])
+@pytest.mark.parametrize("mode", ["sync", "async"])
+async def test_a_failing_read_is_answered_from_the_cache_as_it_then_is(tmp_path, mode, disk, change, served):
+    from scalo.secrets.exceptions import ProviderError
+
+    if change == "restarted" and not disk:
+        served = None
+    secret = tmp_path / "secrets" / "db"
+    _write(secret, b"OLD")
+
+    class DownAfterAChange(FileProvider):
+        __module__ = FileProvider.__module__
+        down = False
+
+        def get_sync(self, path: str, key: str | None = None) -> SecretValue:
+            if not self.down:
+                return super().get_sync(path, key)
+            if change == "cleared":
+                manager.clear_cache()
+            elif change == "restarted":
+                manager._memory_cache.clear()
+            elif change == "read-again":
+                self.down = False
+                _write(secret, b"NEW")
+                manager.get_sync(path)
+                self.down = True
+            else:
+                manager._forget("file", path, {"refused": "", "written": None}.get(change, '{"shelf": "top"}'))
+            raise ProviderError("file", "connection refused")
+
+        async def get_async(self, path: str, key: str | None = None) -> SecretValue:
+            return self.get_sync(path, key)
+
+    provider = DownAfterAChange()
+    config = CacheConfig(directory=str(tmp_path / "cache"), encryption_key=_CACHE_KEY if disk else None, ttl_secs=0)
+    manager = SecretsManager(providers={"file": provider}, cache_config=config)
+    assert manager.get_sync(str(secret)).data == b"OLD"
+    provider.down = True
+
+    with pytest.raises(ProviderError, match="connection refused") if served is None else nullcontext():
+        value = manager.get_sync(str(secret)) if mode == "sync" else await manager.get(str(secret))
+        assert value.data == served
+
+
 class _Paused(FileProvider):
     """The file provider, pausing its first read after the file is read and before it returns."""
 

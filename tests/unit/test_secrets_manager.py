@@ -2,12 +2,15 @@
 
 import asyncio
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from scalo._env_compat import set_env_prefix
+from scalo._ignored import forget_ignored, ignored_settings
 from scalo.crypto import TlsException
 from scalo.secrets.exceptions import (
     ProviderNotConfiguredError,
@@ -864,36 +867,121 @@ def test_from_config_refuses_a_value_that_is_no_boolean_and_names_the_key(tmp_pa
         SecretsManager.from_config(_config_with(section, key, "maybe", tmp_path))
 
 
+_CACHE_NUMBERS = {
+    "ttl_secs": 3600,
+    "stale_grace_secs": 86400,
+    "refresh_interval_secs": 1800,
+    "refresh_jitter_secs": 300,
+}
+_PROVIDER_TIMEOUTS = {
+    "openbao": (SecretsManager._parse_openbao_config, 60),
+    "aws": (SecretsManager._parse_aws_config, 30),
+    "gcp": (SecretsManager._parse_gcp_config, 30),
+    "azure": (SecretsManager._parse_azure_config, 30),
+    "kubernetes": (SecretsManager._parse_kubernetes_config, 30),
+}
+
+
+@pytest.fixture
+def no_number_env(monkeypatch, vault_env):
+    for name in ("SECRETS_CACHE_TTL", "SECRETS_CACHE_DIR", "SECRETS_CACHE_KEY"):
+        for prefix in ("", "APP_"):
+            monkeypatch.delenv(prefix + name, raising=False)
+    forget_ignored()
+
+
+@pytest.mark.usefixtures("no_number_env")
+@pytest.mark.parametrize("name", [*(f"cache.{key}" for key in _CACHE_NUMBERS), *_PROVIDER_TIMEOUTS])
 @pytest.mark.parametrize(
     ("given", "read"),
-    [("45", 45), (45, 45), ("0.5", 0.5), ("0", 0), (None, "default"), ("soon", "default"), ("-1", "default")],
+    [
+        *(("45", 45), (45, 45), ("0.5", 0.5), (0.5, 0.5), ("0", 0), (None, "default"), (7776000, 7776000)),
+        *((Decimal("0.5"), 0.5), ("1" + "0" * 400, "endless"), (float("inf"), "endless"), ("1e300", "endless")),
+        *((value, "warned") for value in ("soon-hunter2", "-1", -1, "nan", "-inf", "", True, ["5"])),
+    ],
 )
-def test_from_config_reads_a_number_quoted_or_not(tmp_path, monkeypatch, given, read):
-    monkeypatch.delenv("VAULT_CLIENT_TIMEOUT", raising=False)
-    cache = {"ttl_secs": 3600, "stale_grace_secs": 86400, "refresh_interval_secs": 1800, "refresh_jitter_secs": 300}
-    built = SecretsManager.from_config({"cache": {"directory": str(tmp_path), **dict.fromkeys(cache, given)}})
-    wanted = cache if read == "default" else dict.fromkeys(cache, read)
-    assert {key: getattr(built._cache.config, key) for key in cache} == wanted
+def test_from_config_reads_a_number_quoted_or_not(caplog, name, given, read):
+    caplog.set_level("WARNING", logger="scalo.secrets.manager")
+    section, _, key = name.partition(".")
+    if read == "endless":
+        read = float("inf") if key else "warned"
+    if key:
+        built = SecretsManager.from_config({"cache": {key: given}})._cache.config
+        default = _CACHE_NUMBERS[key]
+        # No other key may take this one's value.
+        assert all(getattr(built, other) == value for other, value in _CACHE_NUMBERS.items() if other != key)
+    else:
+        key = "timeout_secs"
+        parse, default = _PROVIDER_TIMEOUTS[section]
+        built = parse({"secret_name": "made-up", key: given})
 
-    section = {"timeout_secs": given, "secret_name": "made-up", "api_server": "https://127.0.0.1:1"}
-    for parse, default in (
-        (SecretsManager._parse_openbao_config, 60),
-        (SecretsManager._parse_aws_config, 30),
-        (SecretsManager._parse_gcp_config, 30),
-        (SecretsManager._parse_azure_config, 30),
-        (SecretsManager._parse_kubernetes_config, 30),
-    ):
-        assert parse(section).timeout_secs == (default if read == "default" else read), parse.__name__
+    assert getattr(built, key) == (default if read in ("default", "warned") else read)
+    assert ignored_settings() == ([f"secrets.{section}.{key}"] if read == "warned" else [])
+    assert (f"secrets.{section}.{key}" in caplog.text) is (read == "warned")
+    assert "hunter2" not in caplog.text
 
 
-@pytest.mark.parametrize(("given", "read"), [("2", 2), (None, 5), ("-1", 5)])
+@pytest.mark.usefixtures("no_number_env")
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [("2", 2), ("0", 0), (2.0, 2), (None, 5), ("-1", 5), ("2.5", 5), ("2.0000000000000001", 5), (2.5, 5), (True, 5)],
+)
 def test_from_config_reads_the_kubernetes_retries_quoted_or_not(given, read):
     section = {"secret_name": "made-up", "api_server": "https://127.0.0.1:1", "conflict_retries": given}
-    assert SecretsManager._parse_kubernetes_config(section).conflict_retries == read
+    retries = SecretsManager._parse_kubernetes_config(section).conflict_retries
+    assert (retries, type(retries)) == (read, int)
+
+
+@pytest.mark.usefixtures("no_number_env")
+@pytest.mark.parametrize(
+    ("config", "env", "read", "ignored"),
+    [
+        pytest.param(None, "120", 120, [], id="env"),
+        pytest.param(None, "", 3600, [], id="env-blank"),
+        pytest.param("60", "120", 60, [], id="config-over-env"),
+        pytest.param("60", "soon", 60, [], id="env-unread-under-config"),
+        pytest.param(None, "soon", 3600, ["APP_SECRETS_CACHE_TTL"], id="env-not-a-number"),
+        pytest.param("soon", "120", 120, ["secrets.cache.ttl_secs"], id="config-not-a-number"),
+    ],
+)
+def test_the_cache_ttl_comes_from_config_then_the_environment(monkeypatch, config, env, read, ignored):
+    set_env_prefix("APP")
+    monkeypatch.setenv("APP_SECRETS_CACHE_TTL", env)
+    assert SecretsManager.from_config({"cache": {"ttl_secs": config}})._cache.config.ttl_secs == read
+    assert ignored_settings() == ignored
+
+
+@pytest.mark.usefixtures("no_number_env")
+@pytest.mark.parametrize(
+    ("config", "env", "read", "ignored"),
+    [
+        pytest.param("5", "soon", 5, [], id="env-unread-under-config"),
+        pytest.param("later", "90s", 90, ["secrets.openbao.timeout_secs"], id="config-not-a-number"),
+        pytest.param(None, "hunter2", 60, ["VAULT_CLIENT_TIMEOUT"], id="env-not-a-number"),
+        pytest.param(None, "9" * 5000, 60, ["VAULT_CLIENT_TIMEOUT"], id="env-too-long-for-int"),
+    ],
+)
+def test_the_openbao_timeout_comes_from_config_then_vaults_own(monkeypatch, caplog, config, env, read, ignored):
+    monkeypatch.setenv("VAULT_CLIENT_TIMEOUT", env)
+    assert SecretsManager._parse_openbao_config({"timeout_secs": config}).timeout_secs == read
+    assert ignored_settings() == ignored
+    assert all(name in caplog.text for name in ignored)
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.usefixtures("no_number_env")
+def test_a_secret_is_read_twice_under_a_quoted_cache_age(tmp_path):
+    secret = tmp_path / "db"
+    secret.write_text("v1", encoding="utf-8")
+    manager = SecretsManager.from_config({"cache": {"directory": str(tmp_path / "cache"), "ttl_secs": "60"}})
+    assert manager.get_sync(str(secret)).data == b"v1"
+    secret.write_text("v2", encoding="utf-8")
+    assert manager.get_sync(str(secret)).data == b"v1"
 
 
 def test_from_config_reads_the_aws_recovery_window_quoted_or_not():
-    assert SecretsManager._parse_aws_config({"recovery_window_days": "7"}).recovery_window_days == 7
+    for given, read in (("7", 7), ("0", 0), (30, 30), (None, None)):
+        assert SecretsManager._parse_aws_config({"recovery_window_days": given}).recovery_window_days == read
     for refused in ("3", "soon", True):
         with pytest.raises(ValueError, match="recovery_window_days"):
             SecretsManager._parse_aws_config({"recovery_window_days": refused})

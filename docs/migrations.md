@@ -6,7 +6,11 @@ Behaviour and API changes that need a consumer adjustment, indexed by the scalo 
 
 ## 2.32.66 -- A quoted number under `secrets` is read as a number (BEHAVIOUR CHANGE)
 
-`cache.ttl_secs: "60"` raised `TypeError` at the second read of a secret. The cache ages, each provider's `timeout_secs`, `conflict_retries` and `recovery_window_days` now take a quoted number. Except for `recovery_window_days`, a value that isn't a number of 0 or more logs a warning and gives the default. `null` gives the default as well, where a `null` timeout set no limit on AWS, GCP and Azure.
+`cache.ttl_secs: "60"` raised `TypeError` at the second read of a secret. The cache ages, each provider's `timeout_secs`, `conflict_retries` and `recovery_window_days` now take a quoted number. Except for `recovery_window_days`, a value that isn't a number of 0 or more logs a warning and gives the default, and so does a `SECRETS_CACHE_TTL` that isn't, which raised `ValueError`. `null` gives the default as well, where a `null` timeout set no limit on AWS, GCP and Azure.
+
+`timeout_secs: 0` sets no limit on Kubernetes as well, where every call timed out at once. `cache.refresh_interval_secs: 0` turns the background refresh off, where it left the jitter alone to space the reads.
+
+A secret refused or deleted while another read of it fails is no longer served stale.
 
 An `expression` flag takes the quoted words `true` and `false`.
 

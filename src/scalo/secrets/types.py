@@ -114,7 +114,7 @@ class CacheConfig:
     """Stale cache fallback period (default: 24 hours)."""
 
     refresh_interval_secs: float = 1800
-    """Background refresh interval (default: 30 min)."""
+    """Background refresh interval (default: 30 min). ``0`` turns the refresh off."""
 
     refresh_jitter_secs: float = 300
     """Randomize refresh timing (default: 5 min)."""

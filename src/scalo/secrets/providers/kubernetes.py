@@ -295,7 +295,7 @@ class KubernetesProvider(SecretProvider):
     def _build_async_client(self) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(
             base_url=self._base_url(),
-            timeout=self._config.timeout_secs,
+            timeout=self._config.timeout_secs or None,
             verify=self._ssl_verify(),
         )
 
@@ -306,7 +306,7 @@ class KubernetesProvider(SecretProvider):
     def _build_sync_client(self) -> httpx2.Client:
         return httpx2.Client(
             base_url=self._base_url(),
-            timeout=self._config.timeout_secs,
+            timeout=self._config.timeout_secs or None,
             verify=self._ssl_verify(),
         )
 
@@ -400,7 +400,7 @@ class KubernetesProvider(SecretProvider):
         return stamina.retry_context(
             on=_retry_read,
             attempts=_READ_ATTEMPTS,
-            timeout=self._config.timeout_secs,
+            timeout=self._config.timeout_secs or None,
             wait_initial=_READ_WAIT_INITIAL_SECS,
             wait_max=_READ_WAIT_MAX_SECS,
             wait_jitter=_READ_WAIT_JITTER_SECS,
