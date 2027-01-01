@@ -12,7 +12,7 @@
 # runtime rule sets ship inside grippo.
 #
 # NON-BLOCKING: a checkout that cannot be found is skipped with a warning,
-# and the script exits 0 when neither is found. The build / install path
+# and the script exits 0 when none is found. A copy that fails exits 1. The build / install path
 # must keep working for consumers with neither checked out (e.g.
 # installing from PyPI).
 #
@@ -164,6 +164,7 @@ mkdir -p "$FIXTURES_DIR"
 drift_count=0
 copy_count=0
 miss_count=0
+fail_count=0
 
 for index in "${!targets[@]}"; do
     src="${sources[$index]}"
@@ -189,7 +190,11 @@ for index in "${!targets[@]}"; do
         continue
     fi
 
-    cp -- "$src" "$dst"
+    if ! cp -- "$src" "$dst"; then
+        warn "cannot copy $src"
+        fail_count=$((fail_count + 1))
+        continue
+    fi
     info "vendored $file"
     copy_count=$((copy_count + 1))
 done
@@ -202,8 +207,9 @@ if [[ "$CHECK_MODE" == "true" ]]; then
         # to suppress this in their CI configuration.
         exit 1
     fi
-    info "all vendored patterns match canonical"
+    info "$((${#targets[@]} - miss_count)) file(s) compared, all match canonical, $miss_count missing upstream"
     exit 0
 fi
 
-info "summary: $copy_count copied, $miss_count missing"
+info "summary: $copy_count copied, $miss_count missing, $fail_count failed"
+[[ "$fail_count" -eq 0 ]]
