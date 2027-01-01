@@ -31,6 +31,8 @@ endpoints, protocol normalisation, and signal-path handling -- so metrics and
 tracing share one answer rather than each carrying a copy.
 """
 
+import annotationlib
+import inspect
 import sys
 import threading
 import time
@@ -336,6 +338,9 @@ class GatedSpanExporter:
         # copied from the ABC silently drops the bound.
         self._shut_down = True
         try:
-            self._inner.shutdown(timeout_millis=timeout_millis)
-        except TypeError:
+            takes = inspect.signature(self._inner.shutdown, annotation_format=annotationlib.Format.STRING)
+            takes.bind(timeout_millis=timeout_millis)
+        except TypeError, ValueError:
             self._inner.shutdown()
+        else:
+            self._inner.shutdown(timeout_millis=timeout_millis)
