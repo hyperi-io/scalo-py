@@ -10,6 +10,9 @@
 libyaml builds the same documents as the pure-Python loader about nine times faster,
 which is what a directory of a few thousand files waits on at startup. A PyYAML with
 no libyaml falls back to the pure-Python loader.
+
+scalo merges ``<<`` blocks itself, because PyYAML 6.0.4 and 6.0.5 each give one form of
+nested merge the wrong value.
 """
 
 import io
@@ -17,13 +20,54 @@ import re
 from typing import IO, Any
 
 import yaml
-
-SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
-"""``yaml.CSafeLoader`` where PyYAML carries libyaml, else ``yaml.SafeLoader``."""
-
+from yaml.constructor import ConstructorError
 
 MAX_ALIAS_REPLAY = 1_000_000
 """Most nodes alias references may add to one document, serde-saphyr's default in scalo-rs."""
+
+_MERGE = "tag:yaml.org,2002:merge"
+
+
+class SafeLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+    """``yaml.CSafeLoader`` where PyYAML carries libyaml, else ``yaml.SafeLoader``, with scalo's own ``<<`` merge."""
+
+    _merged = 0
+
+    def flatten_mapping(self, node: Any) -> None:
+        """Put each pair a ``<<`` merges in before the block's own, the nearest block's last, so it wins.
+
+        Raises:
+            yaml.YAMLError: ``<<`` names something other than mappings, or merges past ``MAX_ALIAS_REPLAY`` pairs.
+        """
+        merges = [value for key, value in node.value if key.tag == _MERGE]
+        if merges:
+            # Taken out first, so a block that merges itself ends.
+            node.value = [pair for pair in node.value if pair[0].tag != _MERGE]
+            # A key keeps the place it first has and takes the value it last has.
+            first: dict[tuple[int, int], tuple[Any, Any]] = {}
+            last: dict[tuple[int, int], tuple[Any, Any]] = {}
+            for value in merges:
+                blocks = value.value if isinstance(value, yaml.SequenceNode) else [value]
+                for block in reversed(blocks):
+                    if not isinstance(block, yaml.MappingNode):
+                        raise ConstructorError(
+                            "while constructing a mapping",
+                            node.start_mark,
+                            f"expected a mapping or a list of mappings to merge, but found {block.id}",
+                            block.start_mark,
+                        )
+                    self.flatten_mapping(block)
+                    self._merged += 1 + len(block.value)
+                    if self._merged > MAX_ALIAS_REPLAY:
+                        raise yaml.YAMLError(f"YAML aliases expand past {MAX_ALIAS_REPLAY} nodes")
+                    for pair in block.value:
+                        nodes = (id(pair[0]), id(pair[1]))
+                        first.setdefault(nodes, pair)
+                        last.pop(nodes, None)
+                        last[nodes] = pair
+            moved = next((n for n, pair in enumerate(zip(first, last, strict=True)) if pair[0] != pair[1]), len(last))
+            node.value = [*first.values(), *list(last.values())[moved:], *node.value]
+        super().flatten_mapping(node)
 
 
 # The parts of a PyYAML or ruamel message that repeat text from the document.
@@ -85,14 +129,14 @@ def _check_alias_replay(document: Any) -> None:
     stack: list[tuple[Any, bool]] = [(document, False)]
     while stack:
         node, closing = stack.pop()
-        if not isinstance(node, dict | list):
+        if not isinstance(node, dict | list | tuple):
             continue
         children = list(node.values()) if isinstance(node, dict) else node
         node_id = id(node)
         if closing:
             open_ids.discard(node_id)
-            nested = sum(sizes[id(child)] for child in children if isinstance(child, dict | list))
-            scalars = sum(1 for child in children if not isinstance(child, dict | list))
+            nested = sum(sizes[id(child)] for child in children if isinstance(child, dict | list | tuple))
+            scalars = sum(1 for child in children if not isinstance(child, dict | list | tuple))
             sizes[node_id] = 1 + len(node if isinstance(node, dict) else ()) + nested + scalars
         elif node_id in open_ids:
             raise yaml.YAMLError("YAML holds a recursive alias")

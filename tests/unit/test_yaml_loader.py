@@ -98,11 +98,20 @@ def _nan_safe(value: object) -> object:
     return value
 
 
+_TOO_MANY = "expand past 1000000 nodes"
+
+
+def _merges(*lines: str) -> bytes:
+    """A 1,000-key block named ``a``, then ``lines``."""
+    block = ", ".join(f"k{n}: v" for n in range(1000))
+    return "\n".join([f"a: &a {{{block}}}", *lines, ""]).encode()
+
+
 class TestLoader:
     def test_the_installed_pyyaml_parses_through_libyaml(self):
         # Without libyaml every reader falls back to the pure-Python loader, about nine times slower.
         assert yaml.__with_libyaml__
-        assert scalo_yaml.SafeLoader is yaml.CSafeLoader
+        assert issubclass(scalo_yaml.SafeLoader, yaml.CSafeLoader)
 
     @pytest.mark.parametrize("shape", sorted(SHAPES))
     def test_each_shape_reads_as_the_pure_python_loader_reads_it(self, shape):
@@ -137,7 +146,22 @@ class TestLoader:
             pytest.param(hostile.yaml_alias_bomb(9), "expand past 1000000 nodes", id="bomb-9-levels"),
             pytest.param(b"a: &a [*a]\n", "recursive alias", id="recursive-list"),
             pytest.param(b"a: &a {b: *a}\n", "recursive alias", id="recursive-map"),
+            pytest.param(b"a: &a !!pairs [{k: *a}]\n", "recursive alias", id="recursive-pairs"),
+            pytest.param(b"a: &a {<<: {k: v}}\nb: !!pairs [*a]\n", None, id="a-merged-block-as-a-pair"),
             pytest.param(b"base: &b {k: v}\nx: {<<: *b}\ny: *b\n", None, id="merge-key"),
+            pytest.param(_merges("b: {<<: [" + "*a, " * 998 + "]}"), None, id="merges-998-times"),
+            pytest.param(_merges("b: {<<: [" + "*a, " * 1000 + "]}"), _TOO_MANY, id="merges-1000-times-in-a-list"),
+            pytest.param(_merges(*(f"b{n}: {{<<: *a}}" for n in range(1000))), _TOO_MANY, id="merges-in-1000-blocks"),
+            pytest.param(
+                _merges("b: &b {<<: *a}", *(f"b{n}: {{<<: *b}}" for n in range(997))),
+                None,
+                id="nested-merges-in-997-blocks",
+            ),
+            pytest.param(
+                _merges("b: {<<: &s [" + "{}, " * 1001 + "]}", *(f"b{n}: {{<<: *s}}" for n in range(1000))),
+                _TOO_MANY,
+                id="merges-of-empty-blocks",
+            ),
         ],
     )
     def test_alias_replay_is_bounded(self, text, refused):
@@ -147,6 +171,34 @@ class TestLoader:
             else:
                 with pytest.raises(yaml.YAMLError, match=refused):
                     safe_load(stream)
+
+    @pytest.mark.parametrize(
+        ("block", "expected"),
+        [
+            pytest.param("<<: *a\n  k: 9", {"k": 9, "x": 1}, id="own-key-over-merged"),
+            pytest.param("<<: *b", {"k": 2, "x": 1}, id="nested-merge"),
+            pytest.param("<<: [*a, *c]", {"k": 1, "x": 1, "y": 3}, id="first-in-a-list"),
+            pytest.param("<<: [*b, *a]", {"k": 2, "x": 1}, id="nested-merge-first-in-a-list"),
+            pytest.param("<<: [*a, *b]", {"k": 1, "x": 1}, id="nested-merge-last-in-a-list"),
+            pytest.param("<<: *a\n  <<: *c", {"k": 3, "x": 1, "y": 3}, id="two-merge-keys"),
+            pytest.param("<<: *read\n  k: 9", {"k": 9}, id="itself"),
+            pytest.param("k: 9\n  <<: *a", {"k": 9, "x": 1}, id="own-key-before-the-merge"),
+        ],
+    )
+    def test_a_merge_keeps_the_nearest_value(self, block, expected):
+        # PyYAML 6.0.4 gets the nested merges wrong, and 6.0.5 the one last in a list.
+        text = f"a: &a {{k: 1, x: 1}}\nb: &b\n  <<: *a\n  k: 2\nc: &c {{k: 3, y: 3}}\nread: &read\n  {block}\n"
+        assert safe_load(text)["read"] == expected
+
+    def test_a_merged_key_keeps_its_first_place_and_form(self):
+        # As PyYAML 6.0.3 builds it: a reader that takes the first entry, or writes JSON, sees the order and the key.
+        text = "a: &a {1: first, x: 1}\nb: &b\n  <<: *a\n  true: second\n  y: 2\nread: {<<: [*a, *b]}\n"
+        assert repr(safe_load(text)["read"]) == "{1: 'first', 'x': 1, 'y': 2}"
+
+    @pytest.mark.parametrize("value", ["text", "[*a, text]", "[[*a]]"])
+    def test_a_merge_of_something_other_than_mappings_is_an_error(self, value):
+        with pytest.raises(ConstructorError, match="a mapping or a list of mappings"):
+            safe_load(f"a: &a {{k: 1}}\nb: {{<<: {value}}}\n")
 
     def test_a_file_object_gets_the_alias_bound(self, tmp_path):
         path = tmp_path / "bomb.yaml"
@@ -164,12 +216,13 @@ class TestFallback:
         monkeypatch.delattr(yaml, "CSafeLoader")
         try:
             reloaded = importlib.reload(scalo_yaml)
-            assert reloaded.SafeLoader is yaml.SafeLoader
-            assert reloaded.safe_load("a: [1, 2]\n") == {"a": [1, 2]}
+            assert not issubclass(reloaded.SafeLoader, yaml.cyaml.CParser)
+            text = "a: &a {k: [1, 2]}\nb: &b {<<: *a, k: 2}\nc: {<<: [*a, *b]}\n"
+            assert reloaded.safe_load(text)["c"] == {"k": [1, 2]}
         finally:
             monkeypatch.undo()
             importlib.reload(scalo_yaml)
-        assert scalo_yaml.SafeLoader is yaml.CSafeLoader
+        assert issubclass(scalo_yaml.SafeLoader, yaml.CSafeLoader)
 
 
 class TestDirectoryStore:

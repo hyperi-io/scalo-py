@@ -12,6 +12,14 @@ An `expression` flag takes the quoted words `true` and `false`.
 
 **Consumer adjustment** -- write `timeout_secs: 0` for no limit.
 
+## 2.32.66 -- A nested YAML merge gives the nearest value (BEHAVIOUR CHANGE)
+
+PyYAML 6.0.4 and 6.0.5 each read one form of nested merge wrongly. On 6.0.4, a block that merged another with `<<`, overrode one of its keys and was then merged into a third gave the overridden value. scalo now merges blocks itself, for `DirectoryConfigStore`, rule files, Kafka config files, OpenAPI documents, `merge_files` and `get_target_config`. Settings files were never affected. Merges past 1,000,000 pairs in one document are an error.
+
+PyYAML 6.0.5 is the minimum, which makes an integer with over 1,000 base-60 places an error (CVE-2026-142207).
+
+**Consumer adjustment** -- a service that merges YAML two levels deep checks the values it gets. Code of its own that calls `yaml.safe_load` still gets PyYAML's.
+
 ## 2.32.65 -- An unknown section under `secrets` is an error (BEHAVIOUR CHANGE)
 
 `SecretsManager.from_config` ignored a section it had no provider for, so a misspelt `openboa` failed at the first read. It now raises `ValueError` naming the section and the providers there are. A section or source key is read in any case, as an env var sets it.
