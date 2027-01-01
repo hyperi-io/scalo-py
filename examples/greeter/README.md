@@ -49,14 +49,28 @@ The ports, the health check and the start command come from `deployment_contract
 
 ```bash
 uv run greeter dockerfile
-docker build -t greeter .
-docker run --rm -p 8080:8080 -p 9090:9090 -v ./settings.yaml:/etc/greeter/settings.yaml:ro greeter
+docker build -t greeter:local .
+docker run --rm -p 8080:8080 -p 9090:9090 -v ./settings.yaml:/etc/greeter/settings.yaml:ro greeter:local
 ```
 
 The image has no `settings.yaml` in it. Without that mount it says Hello.
 
-`uv run greeter generate-artefacts` writes `docs/deployment-contract.json`. To make a Helm chart from it, follow [Kubernetes objects](../../docs/deployment/artefacts.md#kubernetes-objects).
+## Run it on Kubernetes
+
+With [kind](https://kind.sigs.k8s.io/) and kubectl installed, and the container stopped:
+
+```bash
+kind create cluster --name greeter
+kind load docker-image greeter:local --name greeter
+kubectl --context kind-greeter apply -f k8s.yaml
+kubectl --context kind-greeter rollout status deployment/greeter
+kubectl --context kind-greeter port-forward service/greeter 8080:8080
+```
+
+The same curl now answers from the pod. `kind delete cluster --name greeter` removes the cluster, and `docker image rm greeter:local` the image.
+
+For a Helm chart, `uv run greeter generate-artefacts` writes `docs/deployment-contract.json`. [Kubernetes objects](../../docs/deployment/artefacts.md#kubernetes-objects) says how to use it.
 
 ## Make it yours
 
-Copy this directory and rename `greeter` in `pyproject.toml`, `src/` and `tests/`. Replace `build_api` and the test that calls it. `uv run pytest` runs the tests.
+Copy this directory and rename `greeter` in `pyproject.toml`, `src/`, `tests/` and `k8s.yaml`. Replace `build_api` and the test that calls it. `uv run pytest` runs the tests.
