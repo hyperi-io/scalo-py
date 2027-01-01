@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from scalo._ignored import warn_ignored
+from scalo._ignored import number_or_default, warn_ignored
 
 from .._bools import read_bool
 from .._env_compat import control_var, lower_keys
@@ -158,7 +158,6 @@ def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
         skip_verify = os.environ.get("VAULT_SKIP_VERIFY", "").lower() in _VAULT_TRUE
     else:
         skip_verify = read_bool(skip_verify, "secrets.openbao.skip_verify")
-    timeout_secs = cfg.get("timeout_secs")
     return OpenBaoConfig(
         address=cfg.get("address") or os.environ.get("VAULT_ADDR", ""),
         auth_method=method,
@@ -171,9 +170,15 @@ def _openbao_config(cfg: Mapping[str, Any]) -> OpenBaoConfig:
         namespace=cfg.get("namespace") or _vault_env("VAULT_NAMESPACE"),
         ca_cert=cfg.get("ca_cert") or _vault_env("VAULT_CACERT"),
         skip_verify=bool(skip_verify),
-        timeout_secs=_vault_timeout() if timeout_secs is None else timeout_secs,
+        timeout_secs=_number("openbao", cfg, "timeout_secs", _vault_timeout()),
         tls_exception=_tls_exception(cfg),
     )
+
+
+def _number(section: str, cfg: Mapping[str, Any], key: str, default: int) -> float:
+    """``cfg[key]`` as a number of 0 or more, quoted or not. Anything else warns and gives ``default``."""
+    number = number_or_default(f"secrets.{section}.{key}", cfg.get(key), float(default), float, low=0)
+    return int(number) if number.is_integer() else number
 
 
 def _tls_exception(cfg: Mapping[str, Any]) -> TlsException | None:
@@ -529,10 +534,10 @@ class SecretsManager:
         cache_config = CacheConfig(
             enabled=read_bool(cache_cfg.get("enabled"), "secrets.cache.enabled", default=True),
             directory=cache_cfg.get("directory") or control_var("SECRETS_CACHE_DIR"),
-            ttl_secs=cache_cfg.get("ttl_secs", int(control_var("SECRETS_CACHE_TTL") or "3600")),
-            stale_grace_secs=cache_cfg.get("stale_grace_secs", 86400),
-            refresh_interval_secs=cache_cfg.get("refresh_interval_secs", 1800),
-            refresh_jitter_secs=cache_cfg.get("refresh_jitter_secs", 300),
+            ttl_secs=_number("cache", cache_cfg, "ttl_secs", int(control_var("SECRETS_CACHE_TTL") or "3600")),
+            stale_grace_secs=_number("cache", cache_cfg, "stale_grace_secs", 86400),
+            refresh_interval_secs=_number("cache", cache_cfg, "refresh_interval_secs", 1800),
+            refresh_jitter_secs=_number("cache", cache_cfg, "refresh_jitter_secs", 300),
             encryption_key=encryption_key,
             allow_plaintext_disk_cache=read_bool(
                 cache_cfg.get("allow_plaintext_disk_cache"), "secrets.cache.allow_plaintext_disk_cache", default=False
@@ -569,14 +574,15 @@ class SecretsManager:
         The region comes from config, then ``AWS_REGION``, then ``AWS_DEFAULT_REGION``. With none set it stays
         None and the SDK takes it from the active profile, or cannot build a client.
         """
+        window = cfg.get("recovery_window_days")
         return AWSConfig(
             region=cfg.get("region") or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or None,
             access_key_id=cfg.get("access_key_id"),
             secret_access_key=cfg.get("secret_access_key"),
             endpoint_url=cfg.get("endpoint_url"),
-            timeout_secs=cfg.get("timeout_secs", 30),
+            timeout_secs=_number("aws", cfg, "timeout_secs", 30),
             kms_key_id=cfg.get("kms_key_id"),
-            recovery_window_days=cfg.get("recovery_window_days"),
+            recovery_window_days=int(window) if isinstance(window, str) and window.isdecimal() else window,
         )
 
     @staticmethod
@@ -585,7 +591,7 @@ class SecretsManager:
         return GCPConfig(
             project_id=cfg.get("project_id") or os.environ.get("GOOGLE_CLOUD_PROJECT", ""),
             credentials_file=cfg.get("credentials_file") or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"),
-            timeout_secs=cfg.get("timeout_secs", 30),
+            timeout_secs=_number("gcp", cfg, "timeout_secs", 30),
         )
 
     @staticmethod
@@ -596,7 +602,7 @@ class SecretsManager:
             tenant_id=cfg.get("tenant_id") or os.environ.get("AZURE_TENANT_ID"),
             client_id=cfg.get("client_id") or os.environ.get("AZURE_CLIENT_ID"),
             client_secret=cfg.get("client_secret") or os.environ.get("AZURE_CLIENT_SECRET"),
-            timeout_secs=cfg.get("timeout_secs", 30),
+            timeout_secs=_number("azure", cfg, "timeout_secs", 30),
         )
 
     @staticmethod
@@ -615,15 +621,20 @@ class SecretsManager:
             "token_path",
             "ca_cert",
             "namespace_path",
-            "timeout_secs",
-            "conflict_retries",
         )
         settings = {name: cfg[name] for name in optional if name in cfg}
         if "allow_insecure_http" in settings:
             settings["allow_insecure_http"] = read_bool(
                 settings["allow_insecure_http"], "secrets.kubernetes.allow_insecure_http", default=False
             )
-        return KubernetesConfig(secret_name=cfg["secret_name"], tls_exception=_tls_exception(cfg), **settings)
+        retries = number_or_default("secrets.kubernetes.conflict_retries", cfg.get("conflict_retries"), 5, int, low=0)
+        return KubernetesConfig(
+            secret_name=cfg["secret_name"],
+            timeout_secs=_number("kubernetes", cfg, "timeout_secs", 30),
+            conflict_retries=retries,
+            tls_exception=_tls_exception(cfg),
+            **settings,
+        )
 
     async def get(
         self,

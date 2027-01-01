@@ -69,12 +69,12 @@ class SecretValue:
         """Decode bytes to string."""
         return self.data.decode(encoding)
 
-    def is_expired(self, ttl_secs: int) -> bool:
+    def is_expired(self, ttl_secs: float) -> bool:
         """Check if secret has exceeded TTL."""
         age = (datetime.now(UTC) - self.fetched_at).total_seconds()
         return age > ttl_secs
 
-    def is_within_grace(self, ttl_secs: int, grace_secs: int) -> bool:
+    def is_within_grace(self, ttl_secs: float, grace_secs: float) -> bool:
         """Check if secret is within stale grace period."""
         age = (datetime.now(UTC) - self.fetched_at).total_seconds()
         return age <= (ttl_secs + grace_secs)
@@ -107,16 +107,16 @@ class CacheConfig:
     directory: str | None = None
     """Cache directory. None = auto-detect."""
 
-    ttl_secs: int = 3600
+    ttl_secs: float = 3600
     """Fresh cache validity (default: 1 hour)."""
 
-    stale_grace_secs: int = 86400
+    stale_grace_secs: float = 86400
     """Stale cache fallback period (default: 24 hours)."""
 
-    refresh_interval_secs: int = 1800
+    refresh_interval_secs: float = 1800
     """Background refresh interval (default: 30 min)."""
 
-    refresh_jitter_secs: int = 300
+    refresh_jitter_secs: float = 300
     """Randomize refresh timing (default: 5 min)."""
 
     encryption_key: bytes | str | None = None
@@ -197,7 +197,7 @@ class OpenBaoConfig:
     tls_exception: TlsException | None = None
     """What the server needs beyond the cnsa2 TLS profile, such as ``signatures: public_pki`` for a public CA chain."""
 
-    timeout_secs: int = 60
+    timeout_secs: float = 60
     """Seconds one request may take, a login included. ``0`` sets no limit. 60 is the Vault CLI's default."""
 
     def __post_init__(self) -> None:
@@ -245,7 +245,7 @@ class AWSConfig:
     endpoint_url: str | None = None
     """Custom endpoint URL (for LocalStack)."""
 
-    timeout_secs: int = 30
+    timeout_secs: float = 30
     """Seconds one call may take, retries included. ``0`` sets no limit."""
 
     kms_key_id: str | None = None
@@ -280,7 +280,7 @@ class GCPConfig:
     credentials_file: str | None = None
     """Path to service account JSON key file. None = Application Default Credentials."""
 
-    timeout_secs: int = 30
+    timeout_secs: float = 30
     """Seconds one call may take, retries included. ``0`` sets no limit."""
 
 
@@ -301,7 +301,7 @@ class AzureConfig:
     """Service principal client secret. repr=False to prevent repr leak.
     None = DefaultAzureCredential chain."""
 
-    timeout_secs: int = 30
+    timeout_secs: float = 30
     """Seconds one call may take, retries included. ``0`` sets no limit."""
 
     def __post_init__(self) -> None:
@@ -381,7 +381,7 @@ class KubernetesConfig:
     namespace_path: str = f"{_SERVICE_ACCOUNT_DIR}/namespace"
     """File holding the pod's namespace, read when ``namespace`` is None."""
 
-    timeout_secs: int = 30
+    timeout_secs: float = 30
     """Request timeout in seconds."""
 
     conflict_retries: int = 5

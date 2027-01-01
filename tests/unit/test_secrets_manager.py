@@ -864,6 +864,41 @@ def test_from_config_refuses_a_value_that_is_no_boolean_and_names_the_key(tmp_pa
         SecretsManager.from_config(_config_with(section, key, "maybe", tmp_path))
 
 
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [("45", 45), (45, 45), ("0.5", 0.5), ("0", 0), (None, "default"), ("soon", "default"), ("-1", "default")],
+)
+def test_from_config_reads_a_number_quoted_or_not(tmp_path, monkeypatch, given, read):
+    monkeypatch.delenv("VAULT_CLIENT_TIMEOUT", raising=False)
+    cache = {"ttl_secs": 3600, "stale_grace_secs": 86400, "refresh_interval_secs": 1800, "refresh_jitter_secs": 300}
+    built = SecretsManager.from_config({"cache": {"directory": str(tmp_path), **dict.fromkeys(cache, given)}})
+    wanted = cache if read == "default" else dict.fromkeys(cache, read)
+    assert {key: getattr(built._cache.config, key) for key in cache} == wanted
+
+    section = {"timeout_secs": given, "secret_name": "made-up", "api_server": "https://127.0.0.1:1"}
+    for parse, default in (
+        (SecretsManager._parse_openbao_config, 60),
+        (SecretsManager._parse_aws_config, 30),
+        (SecretsManager._parse_gcp_config, 30),
+        (SecretsManager._parse_azure_config, 30),
+        (SecretsManager._parse_kubernetes_config, 30),
+    ):
+        assert parse(section).timeout_secs == (default if read == "default" else read), parse.__name__
+
+
+@pytest.mark.parametrize(("given", "read"), [("2", 2), (None, 5), ("-1", 5)])
+def test_from_config_reads_the_kubernetes_retries_quoted_or_not(given, read):
+    section = {"secret_name": "made-up", "api_server": "https://127.0.0.1:1", "conflict_retries": given}
+    assert SecretsManager._parse_kubernetes_config(section).conflict_retries == read
+
+
+def test_from_config_reads_the_aws_recovery_window_quoted_or_not():
+    assert SecretsManager._parse_aws_config({"recovery_window_days": "7"}).recovery_window_days == 7
+    for refused in ("3", "soon", True):
+        with pytest.raises(ValueError, match="recovery_window_days"):
+            SecretsManager._parse_aws_config({"recovery_window_days": refused})
+
+
 @pytest.mark.parametrize("mode", ["sync", "async"])
 async def test_a_key_given_for_a_named_source_replaces_the_sources_own(tmp_path, monkeypatch, mode):
     secret = tmp_path / "db.json"

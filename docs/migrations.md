@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.66 -- A quoted number under `secrets` is read as a number (BEHAVIOUR CHANGE)
+
+`cache.ttl_secs: "60"` raised `TypeError` at the second read of a secret. The cache ages, each provider's `timeout_secs`, `conflict_retries` and `recovery_window_days` now take a quoted number. Except for `recovery_window_days`, a value that isn't a number of 0 or more logs a warning and gives the default. `null` gives the default as well, where a `null` timeout set no limit on AWS, GCP and Azure.
+
+An `expression` flag takes the quoted words `true` and `false`.
+
+**Consumer adjustment** -- write `timeout_secs: 0` for no limit.
+
 ## 2.32.65 -- An unknown section under `secrets` is an error (BEHAVIOUR CHANGE)
 
 `SecretsManager.from_config` ignored a section it had no provider for, so a misspelt `openboa` failed at the first read. It now raises `ValueError` naming the section and the providers there are. A section or source key is read in any case, as an env var sets it.
