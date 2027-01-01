@@ -11,6 +11,7 @@ from itertools import batched
 from typing import Any, cast, override
 
 from scalo.secrets.providers.base import (
+    ON_GONE,
     HealthLog,
     SharedClient,
     VersionedProvider,
@@ -740,7 +741,7 @@ class AWSProvider(VersionedProvider):
         results: dict[str, SecretValue] = {}
         try:
             async with session.create_client(**kwargs) as client:
-                for chunk in batched(paths, _BATCH_MAX, strict=False):
+                for chunk in batched(dict.fromkeys(paths), _BATCH_MAX, strict=False):
                     response = await client.batch_get_secret_value(SecretIdList=list(chunk))
                     results.update(self._collect_batch(response, chunk))
         except ClientError as e:
@@ -757,7 +758,7 @@ class AWSProvider(VersionedProvider):
         client = self._get_sync_client()
         results: dict[str, SecretValue] = {}
         try:
-            for chunk in batched(paths, _BATCH_MAX, strict=False):
+            for chunk in batched(dict.fromkeys(paths), _BATCH_MAX, strict=False):
                 response = client.batch_get_secret_value(SecretIdList=list(chunk))
                 results.update(self._collect_batch(response, chunk))
         except ClientError as e:
@@ -768,6 +769,25 @@ class AWSProvider(VersionedProvider):
     def _collect_batch(self, response: dict, requested: tuple[str, ...]) -> dict[str, SecretValue]:
         """Key each value by the id that asked for it, logging and omitting each per-secret failure."""
         results: dict[str, SecretValue] = {}
+        for err in response.get("Errors", []) or []:
+            logger.warning(
+                "AWS batch_get error",
+                # codeql[py/clear-text-logging-sensitive-data] an Errors entry holds the name or ARN, never the value
+                extra={
+                    "secret_id": err.get("SecretId"),
+                    "code": err.get("ErrorCode"),
+                    # "message" is a reserved LogRecord attribute, so extra= rejects it.
+                    "error_message": err.get("Message"),
+                },
+            )
+            path = err.get("SecretId") or ""
+            answer = {"Error": {"Code": err.get("ErrorCode") or "", "Message": err.get("Message") or ""}}
+            error = self._map_client_error(ClientError(answer, "BatchGetSecretValue"), "BatchGetSecretValue", path)
+            on_gone = ON_GONE.get()
+            if on_gone is not None and isinstance(
+                error, SecretNotFoundError | SecretPendingDeletionError | SecretPermissionError
+            ):
+                on_gone(path)
         for entry in response.get("SecretValues", []) or []:
             name = entry.get("Name", "")
             arn = entry.get("ARN", "")
@@ -781,17 +801,6 @@ class AWSProvider(VersionedProvider):
             ]
             for path in asked or [name]:
                 results[path] = value
-        for err in response.get("Errors", []) or []:
-            logger.warning(
-                "AWS batch_get error",
-                # codeql[py/clear-text-logging-sensitive-data] an Errors entry holds the name or ARN, never the value
-                extra={
-                    "secret_id": err.get("SecretId"),
-                    "code": err.get("ErrorCode"),
-                    # "message" is a reserved LogRecord attribute, so extra= rejects it.
-                    "error_message": err.get("Message"),
-                },
-            )
         return results
 
 

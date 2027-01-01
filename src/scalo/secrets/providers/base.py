@@ -10,6 +10,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Coroutine, Mapping
 from concurrent.futures import Future
+from contextvars import ContextVar
 from typing import Any, cast
 
 from scalo.concurrency import run_blocking
@@ -210,6 +211,10 @@ def json_key(data: bytes | str, path: str, key: str, provider: str) -> bytes:
         raise ProviderError(provider, f"invalid JSON in {path}[{key}]: nested too deep") from None
 
 
+ON_GONE: ContextVar[Callable[[str], None] | None] = ContextVar("on_gone", default=None)
+"""What a batch read calls with each path the backend says is missing, going or forbidden."""
+
+
 class SecretProvider(ABC):
     """Abstract base class for secret providers.
 
@@ -239,6 +244,13 @@ class SecretProvider(ABC):
             secrets out of the disk cache.
         """
         return ()
+
+    def canonical_path(self, path: str) -> str:
+        """Return one spelling for every path that names the same secret, so a change drops them all from the cache.
+
+        Two secrets may share a spelling: each keeps its value, and a change to one costs the other a read.
+        """
+        return path
 
     # --- Read ---
 

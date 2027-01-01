@@ -177,7 +177,7 @@ class TestSecretToMetadata:
 
 class TestVersionToMetadata:
     def test_extracts_version_id(self, provider):
-        v = _fake_version(f"projects/{PROJECT}/secrets/foo/versions/3")
+        v = _fake_version(f"projects/{PROJECT}/secrets/versions/versions/3")
         meta = provider._version_to_metadata(v, f"projects/{PROJECT}/secrets/foo")
         assert meta.version == "3"
         assert meta.name == "foo"

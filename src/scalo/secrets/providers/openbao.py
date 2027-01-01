@@ -448,6 +448,15 @@ class OpenBaoProvider(VersionedProvider):
                 raise
             raise ProviderError(self.name, f"request failed: {e}")
 
+    def canonical_path(self, path: str) -> str:
+        """Return the path without ``v1`` and each ``data`` and ``metadata`` under the mount.
+
+        A delete takes ``metadata/`` for the endpoint where a read takes it for the secret's own name, and a
+        nested mount hides where the endpoint sits, so every one goes and no spelling is missed.
+        """
+        mount, *rest = path.lstrip("/").removeprefix("v1/").split("/")
+        return "/".join([mount, *(name for name in rest if name not in ("data", "metadata"))])
+
     def _normalize_kv_path(self, path: str) -> str:
         """Normalize path for KV v2 API.
 

@@ -4,6 +4,16 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.67 -- `batch_get` drops a secret the provider rejects (BEHAVIOUR CHANGE)
+
+A secret a batch found gone or forbidden stayed in the cache, so a later outage served it. It is dropped now, as a single read drops it, and AWS's per-secret errors count. Changing a secret through the manager now drops it under every path that names it, such as OpenBao's `secret/db` and `secret/data/db`, a GCP secret's short and full names, or an Azure name in another letter case. When a batch or the refresh can't remove a dropped secret's cache file, it logs that, and the refresh goes on. That manager doesn't read the file again.
+
+`close()` no longer waits for the rest of a refresh. It waits up to 10 seconds for the read under way, then cancels it and waits 10 more.
+
+Disk cache files for an OpenBao path such as `secret/data/db`, a short GCP name and an Azure name with a capital have new names, so the first read of one after the upgrade goes to the server. An older scalo sharing the directory keeps reading its own.
+
+**Consumer adjustment** -- a provider of your own where two paths name one secret overrides `canonical_path`.
+
 ## 2.32.66 -- A quoted number under `secrets` is read as a number (BEHAVIOUR CHANGE)
 
 `cache.ttl_secs: "60"` raised `TypeError` at the second read of a secret. The cache ages, each provider's `timeout_secs`, `conflict_retries` and `recovery_window_days` now take a quoted number. Except for `recovery_window_days`, a value that isn't a number of 0 or more logs a warning and gives the default, and so does a `SECRETS_CACHE_TTL` that isn't, which raised `ValueError`. `null` gives the default as well, where a `null` timeout set no limit on AWS, GCP and Azure.

@@ -13,6 +13,7 @@ A ``mocked_aws`` fixture wraps each test so both sync (boto3) and async
 (aiobotocore) calls go through the same fake AWS backend.
 """
 
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -27,7 +28,8 @@ from scalo.secrets.exceptions import (
 )
 from scalo.secrets.manager import SecretsManager
 from scalo.secrets.providers.aws import BOTO3_AVAILABLE, AWSProvider
-from scalo.secrets.types import AWSConfig, SecretFilter
+from scalo.secrets.providers.base import ON_GONE
+from scalo.secrets.types import AWSConfig, CacheConfig, SecretFilter
 
 try:
     from moto import mock_aws
@@ -650,6 +652,61 @@ async def test_a_batch_past_twenty_ids_answers_every_id_under_the_id_asked(form)
     assert {secret_id: value.data for secret_id, value in got.items()} == {
         secret_id: f"value-app{number}".encode() for number, secret_id in enumerate(ids)
     }
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["aiobotocore", "boto3-on-a-thread"])
+@pytest.mark.parametrize("fails", ["", "second-call", "unreadable-value"])
+async def test_a_batch_drops_what_aws_says_is_gone(monkeypatch, tmp_path, native, fails):
+    if native:
+        pytest.importorskip("aiobotocore")
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.setattr("scalo.secrets.providers.aws.AIOBOTOCORE_AVAILABLE", native)
+    errors = {
+        "missing": ("ResourceNotFoundException", "no such secret"),
+        "forbidden": ("AccessDeniedException", "not yours"),
+        "going": ("InvalidRequestException", "it was marked for deletion."),
+        "broken": ("InternalServiceError", "try again"),
+        "invalid": ("InvalidRequestException", "Deletion is not allowed for this secret."),
+    }
+
+    batches: list[list[str]] = []
+    down = False
+
+    def answer(target, headers, body):
+        if down:
+            return 500, {"__type": "InternalServiceError", "Message": "down"}
+        if "SecretIdList" not in body:
+            return 200, {"Name": body["SecretId"], "VersionId": "v1", "SecretString": "OLD"}
+        ids = body["SecretIdList"]
+        batches.append(ids)
+        if fails == "second-call" and len(batches) > 1:
+            return 500, {"__type": "InternalServiceError", "Message": "down"}
+        value = {} if fails == "unreadable-value" else {"SecretString": "NEW"}
+        found = [{"Name": name, **value} for name in ids if name not in errors]
+        told = [{"SecretId": n, "ErrorCode": errors[n][0], "Message": errors[n][1]} for n in ids if n in errors]
+        return 200, {"SecretValues": found, "Errors": told}
+
+    with running_fake_aws() as aws:
+        aws.answer = answer
+        cache = CacheConfig(directory=str(tmp_path), encryption_key="ab" * 32)
+        manager = SecretsManager(providers={"aws": _against(aws.url)}, cache_config=cache)
+        for name in ("app0", *errors):
+            await manager.get(name, provider="aws")
+        asked = ["app0", *errors, *(f"app{n}" for n in range(1, 20)), "forbidden"]
+        with pytest.raises(ProviderError) if fails else nullcontext():
+            answers = await manager.batch_get(asked, provider="aws")
+            assert {name: value.data for name, value in answers.items()} == {f"app{n}": b"NEW" for n in range(20)}
+        assert ON_GONE.get() is None
+        sent = [name for ids in batches for name in ids]
+        assert len(sent) == len(set(sent)), "an id asked for twice is sent once"
+
+        down = True
+        for later in (manager, SecretsManager(providers={"aws": _against(aws.url)}, cache_config=cache)):
+            for name in ("app0", "broken", "invalid"):
+                assert (await later.get(name, provider="aws")).data == b"OLD", name
+            for name in ("missing", "forbidden", "going"):
+                with pytest.raises(ProviderError):
+                    await later.get(name, provider="aws")
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])

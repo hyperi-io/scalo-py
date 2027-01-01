@@ -10,6 +10,7 @@
 
 import asyncio
 import logging
+import re
 from datetime import UTC, datetime
 from typing import override
 
@@ -161,7 +162,7 @@ class GCPProvider(VersionedProvider):
             async_client = self._get_async_client()
             response = await async_client.access_secret_version(request={"name": name})
             data = self._parse_payload(response.payload.data, path, key)
-            version = response.name.split("/versions/")[-1]
+            version = response.name.rpartition("/")[2]
             return SecretValue(data=data, fetched_at=datetime.now(UTC), version=version, source=self.name)
         except NotFound:
             raise SecretNotFoundError(path, self.name)
@@ -192,7 +193,7 @@ class GCPProvider(VersionedProvider):
             client = self._get_sync_client()
             response = client.access_secret_version(request={"name": name})
             data = self._parse_payload(response.payload.data, path, key)
-            version = response.name.split("/versions/")[-1]
+            version = response.name.rpartition("/")[2]
             return SecretValue(data=data, fetched_at=datetime.now(UTC), version=version, source=self.name)
         except NotFound:
             raise SecretNotFoundError(path, self.name)
@@ -225,13 +226,15 @@ class GCPProvider(VersionedProvider):
         """Build the GCP parent resource for the configured project."""
         return f"projects/{self._config.project_id}"
 
+    def canonical_path(self, path: str) -> str:
+        """Return the secret's full resource name, without a version."""
+        return self._secret_name(path)
+
     def _secret_name(self, path: str) -> str:
         """Build the full resource name for a Secret (no version)."""
         if path.startswith("projects/"):
-            # Strip /versions/X if present so this returns the Secret resource
-            if "/versions/" in path:
-                return path.split("/versions/")[0]
-            return path
+            # Only the last two parts name a version: a secret may itself be called "versions".
+            return re.sub(r"/versions/[^/]+\Z", "", path)
         return f"projects/{self._config.project_id}/secrets/{path}"
 
     def _version_resource_name(self, path: str, version: str) -> str:
@@ -282,7 +285,7 @@ class GCPProvider(VersionedProvider):
 
     def _version_to_metadata(self, version, secret_name: str) -> SecretMetadata:
         """Convert a google.cloud.secretmanager_v1.types.SecretVersion into SecretMetadata."""
-        version_id = version.name.split("/versions/")[-1] if version.name else None
+        version_id = version.name.rpartition("/")[2] if version.name else None
         return SecretMetadata(
             name=self._short_name(secret_name),
             created_at=self._dt_from_protobuf(getattr(version, "create_time", None)),
@@ -394,7 +397,7 @@ class GCPProvider(VersionedProvider):
             async for v in page_result:
                 version_count += 1
                 if current_version is None and v.state == secretmanager.SecretVersion.State.ENABLED:
-                    current_version = v.name.split("/versions/")[-1]
+                    current_version = v.name.rpartition("/")[2]
 
             meta = self._secret_to_metadata(secret, version_count=version_count or None)
             meta.version = current_version
@@ -420,7 +423,7 @@ class GCPProvider(VersionedProvider):
             for v in client.list_secret_versions(request={"parent": self._secret_name(path)}):
                 version_count += 1
                 if current_version is None and v.state == secretmanager.SecretVersion.State.ENABLED:
-                    current_version = v.name.split("/versions/")[-1]
+                    current_version = v.name.rpartition("/")[2]
 
             meta = self._secret_to_metadata(secret, version_count=version_count or None)
             meta.version = current_version
@@ -463,7 +466,7 @@ class GCPProvider(VersionedProvider):
             except Exception as e:
                 raise self._value_not_written(e, path) from e
             meta = self._secret_to_metadata(secret, version_count=1)
-            meta.version = version.name.split("/versions/")[-1]
+            meta.version = version.name.rpartition("/")[2]
             return meta
         except AlreadyExists:
             raise SecretAlreadyExistsError(path, self.name)
@@ -487,7 +490,7 @@ class GCPProvider(VersionedProvider):
             except Exception as e:
                 raise self._value_not_written(e, path) from e
             meta = self._secret_to_metadata(secret, version_count=1)
-            meta.version = version.name.split("/versions/")[-1]
+            meta.version = version.name.rpartition("/")[2]
             return meta
         except AlreadyExists:
             raise SecretAlreadyExistsError(path, self.name)
@@ -521,7 +524,7 @@ class GCPProvider(VersionedProvider):
             except Exception:
                 return self._version_to_metadata(version, path)
             meta = self._secret_to_metadata(secret)
-            meta.version = version.name.split("/versions/")[-1]
+            meta.version = version.name.rpartition("/")[2]
             return meta
         except NotFound:
             raise SecretNotFoundError(path, self.name)
@@ -542,7 +545,7 @@ class GCPProvider(VersionedProvider):
             except Exception:
                 return self._version_to_metadata(version, path)
             meta = self._secret_to_metadata(secret)
-            meta.version = version.name.split("/versions/")[-1]
+            meta.version = version.name.rpartition("/")[2]
             return meta
         except NotFound:
             raise SecretNotFoundError(path, self.name)

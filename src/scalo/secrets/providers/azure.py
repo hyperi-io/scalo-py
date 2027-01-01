@@ -107,6 +107,10 @@ class AzureProvider(VersionedProvider):
             credential_digest(self._config.client_secret, salt),
         )
 
+    def canonical_path(self, path: str) -> str:
+        """Return the name in lower case, because Key Vault takes a name in any case."""
+        return path.lower()
+
     def _sync_credential(self):
         """Return sync credential -- explicit service principal or DefaultAzureCredential."""
         if self._config.tenant_id and self._config.client_id and self._config.client_secret:

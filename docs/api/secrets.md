@@ -144,7 +144,7 @@ secrets = await sm.batch_get(
 )
 ```
 
-AWS uses its native `BatchGetSecretValue` API, twenty ids a call, and keys each value by the id asked for, a name or an ARN. A failed call raises, and an error for one secret is logged and its path omitted. Other providers are read 20 secrets at a time, or as many as `secrets.batch_concurrency` says. A `SecretNotFoundError` or `ProviderError` is logged and the path omitted from the result. Once as many reads in a row as it runs at once (at least 3) get no answer inside `timeout_secs`, it stops and logs the paths left unread in one warning. `batch_get` reads the provider directly, never the cache. `batch_get_sync` reads one secret at a time from every provider.
+AWS uses its native `BatchGetSecretValue` API, twenty ids a call, and keys each value by the id asked for, a name or an ARN. A failed call raises, and an error for one secret is logged and its path omitted. Other providers are read 20 secrets at a time, or as many as `secrets.batch_concurrency` says. A `SecretNotFoundError` or `ProviderError` is logged and the path omitted from the result. Once as many reads in a row as it runs at once (at least 3) get no answer inside `timeout_secs`, it stops and logs the paths left unread in one warning. `batch_get` reads the provider directly, never the cache, and drops the cached value of a secret the provider says is gone or forbidden. `batch_get_sync` reads one secret at a time from every provider.
 
 ## Versioning
 
