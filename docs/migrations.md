@@ -20,6 +20,12 @@ PyYAML 6.0.5 is the minimum, which makes an integer with over 1,000 base-60 plac
 
 **Consumer adjustment** -- a service that merges YAML two levels deep checks the values it gets. Code of its own that calls `yaml.safe_load` still gets PyYAML's.
 
+## 2.32.66 -- `scalo[mcp]` needs mcp 2.4.1 (BEHAVIOUR CHANGE)
+
+An MCP request with a lone surrogate, or JSON nested past the parser's limit, gets HTTP 400 and JSON-RPC error -32700. A lone surrogate was a tool error naming the argument.
+
+**Consumer adjustment** -- a client that sends JSON nested past about 200 levels flattens it.
+
 ## 2.32.65 -- An unknown section under `secrets` is an error (BEHAVIOUR CHANGE)
 
 `SecretsManager.from_config` ignored a section it had no provider for, so a misspelt `openboa` failed at the first read. It now raises `ValueError` naming the section and the providers there are. A section or source key is read in any case, as an env var sets it.

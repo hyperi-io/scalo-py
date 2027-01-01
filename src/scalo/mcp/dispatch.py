@@ -219,32 +219,6 @@ class AppClient:
         return Reply(status=response.status_code, etag=response.headers.get("etag"), body=_decode(response))
 
 
-def _not_unicode(value: Any, where: str = "") -> str | None:
-    """The dotted path of the first string, key or value, that UTF-8 cannot encode, ``None`` when there is none.
-
-    JSON can escape a lone surrogate into a string, and nothing downstream can send one.
-    """
-    if isinstance(value, str):
-        try:
-            value.encode("utf-8")
-        except UnicodeEncodeError:
-            return where or "arguments"
-        return None
-    items: list[tuple[str, Any]] = []
-    if isinstance(value, Mapping):
-        for key, item in value.items():
-            label = f"{where}.{key}" if where else str(key)
-            if _not_unicode(str(key)) is not None:
-                return where or "arguments"
-            items.append((label, item))
-    elif isinstance(value, list):
-        items = [(f"{where}[{index}]", item) for index, item in enumerate(value)]
-    for label, item in items:
-        if (found := _not_unicode(item, label)) is not None:
-            return found
-    return None
-
-
 def _text(value: Any) -> str:
     """A scalar argument as a path segment or header value."""
     return str(wire_value(value))
@@ -442,8 +416,6 @@ async def call_tool(
         return failure(
             f"invalid argument {where}: {invalid.message}" if where else f"invalid arguments: {invalid.message}"
         )
-    if (where := _not_unicode(arguments)) is not None:
-        return failure(f"invalid argument {where}: it holds a lone surrogate, which is not Unicode text")
     try:
         path = _path(tool, arguments)
         params, headers = _request_parts(tool, arguments)
