@@ -87,8 +87,11 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).decode().rstrip("=")
 
 
-async def _raw_call(http: httpx2.AsyncClient, name: str, arguments: str) -> httpx2.Response:
-    """A 2026-07-28 tools/call with ``arguments`` as raw JSON text, for input the SDK client will not encode."""
+async def _raw_call(http: httpx2.AsyncClient, name: str, arguments: str, *, legacy: bool = False) -> httpx2.Response:
+    """A tools/call with ``arguments`` as raw JSON text, for input the SDK client will not encode.
+
+    It goes out as a 2026-07-28 client sends it, or as a handshake-era one does when ``legacy``.
+    """
     payload = (
         f'{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments},'
         f'"_meta":{{"io.modelcontextprotocol/protocolVersion":"{PROTOCOL_VERSION}",'
@@ -98,10 +101,9 @@ async def _raw_call(http: httpx2.AsyncClient, name: str, arguments: str) -> http
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": PROTOCOL_VERSION,
-        "Mcp-Method": "tools/call",
-        "Mcp-Name": name,
     }
+    if not legacy:
+        headers |= {"MCP-Protocol-Version": PROTOCOL_VERSION, "Mcp-Method": "tools/call", "Mcp-Name": name}
     return await http.post("/mcp", content=payload, headers=headers)
 
 
@@ -977,19 +979,30 @@ class TestArguments:
         assert "not one a dry run returned" in answer["error"]
         assert store.seen == []
 
-    async def test_a_lone_surrogate_in_an_argument_is_a_tool_error_naming_it(self, caplog):
-        store = _store(alpha=1)
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            pytest.param('{"source":"alpha","body":{"size":5,"note":"\\ud800"}}', id="lone-surrogate"),
+            pytest.param('{"source":"\\udc00"}', id="lone-surrogate-in-the-path"),
+            pytest.param('{"source":' + "[" * 400 + "]" * 400 + "}", id="nested-400-deep"),
+        ],
+    )
+    @pytest.mark.parametrize("legacy", [False, True], ids=["current", "handshake-era"])
+    async def test_arguments_the_parser_rejects_never_reach_the_api(self, caplog, arguments, legacy):
+        store = _store(alpha=1, **{"\U0001f600": 3})
         app, _ = build_app(store)
-        arguments = '{"source":"alpha","body":{"size":5,"note":"\\ud800"}}'
 
         with caplog.at_level(logging.ERROR):
             async with running(app), http_client(app) as http:
-                response = await _raw_call(http, "svc_sources_apply", arguments)
+                response = await _raw_call(http, "svc_sources_apply", arguments, legacy=legacy)
+                assert store.seen == []
+                valid = await _raw_call(http, "svc_sources_get", '{"source":"\\ud83d\\ude00"}', legacy=legacy)
 
-        result = response.json()["result"]
-        assert result["isError"] is True
-        assert "body.note" in result["structuredContent"]["error"]
-        assert store.seen == []
+        assert (response.status_code, response.json()["error"]["code"]) == (400, -32700)
+        answer = valid.json()["result"]
+        assert answer["structuredContent"]["body"] == {"name": "\U0001f600", "size": 3}
+        assert not answer.get("isError")
+        assert [path for _, path, _ in store.seen] == ["/api/v1/sources/\U0001f600"]
         assert [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR] == []
 
     async def test_response_format_is_the_apis_view(self):
