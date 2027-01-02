@@ -163,7 +163,7 @@ finally:
 
 - Table names are normalised and checked: backslashes become slashes, leading and trailing slashes go, and `..` or an empty name raises `ValueError`.
 - YAML is loaded with PyYAML's safe loader, so a file cannot construct arbitrary objects.
-- A file that fails to parse keeps the last good cached version and logs a WARNING, so a config error doesn't take down the service.
+- A file that fails to parse keeps the last good cached version and logs a WARNING, so a config error doesn't take down the service. A last good version from another branch isn't kept: after a switch to an existing branch the table is gone until its file parses, and its callbacks get an empty dict. That holds for a switch made outside the store too, from the next refresh.
 - Two writers, in one process or several, serialise on the directory lock, so neither loses the other's update.
 - A table is replaced by rename, so a reader, the refresh thread included, sees the whole old file or the whole new one. A half-written `.<table>.yaml.*.tmp` is never read as a table.
 

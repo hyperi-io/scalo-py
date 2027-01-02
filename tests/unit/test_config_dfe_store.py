@@ -1277,6 +1277,62 @@ def test_a_switched_branch_leaves_exactly_its_own_files(tmp_path):
     assert store.get("base", "v") == "staging"
 
 
+@pytest.mark.parametrize("broken", ["v: [unclosed", "- a list\n"])
+def test_a_table_that_does_not_parse_is_gone_after_a_switch(tmp_path, broken):
+    """A refresh keeps the last good version, and so does a switch that changes no file."""
+    store = _repository(tmp_path)
+    main = store.current_branch
+    assert main is not None
+    other = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    other.start()
+    changes, heard = [], []
+    store.on_change("base", lambda _table, data: changes.append(data))
+    other.on_change("base", lambda _table, data: heard.append(data))
+    for name in ("base.yaml", "never-good.yaml"):
+        (tmp_path / name).write_text(broken, encoding="utf-8")
+        git.add(str(tmp_path), [str(tmp_path / name)])
+    git.commit(str(tmp_path), b"break it", author=_AUTHOR, committer=_AUTHOR)
+    store.refresh()
+    store.switch_branch(main)
+    store.switch_branch("copy", create=True)
+    assert store.get("base") == {"v": "main"}
+    assert changes == []
+
+    store.switch_branch("staging", create=True)
+    other.refresh()
+    store.switch_branch(main)
+    assert store.get("base") is None
+    assert other.get("base") == {"v": "staging"}
+    other.refresh()
+    assert other.get("base") is None
+    store.refresh()
+    store.switch_branch("staging")
+    other.refresh()
+    assert changes == heard == [{"v": "staging"}, {}, {"v": "staging"}]
+
+
+@pytest.mark.parametrize("error", [PermissionError, FileNotFoundError])
+def test_a_table_that_cannot_be_read_is_gone_after_a_switch(tmp_path, monkeypatch, error):
+    store = _repository(tmp_path)
+    changes = []
+    store.on_change("base", lambda _table, data: changes.append(data))
+    read_bytes = Path.read_bytes
+
+    def refuse(path: Path) -> bytes:
+        if path.name == "base.yaml":
+            raise error(path)
+        return read_bytes(path)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Path, "read_bytes", refuse)
+        store.refresh()
+        assert store.get("base") == {"v": "main"}
+        store.switch_branch("staging")
+        assert store.get("base") is None
+    store.refresh()
+    assert changes == [{}, {"v": "staging"}]
+
+
 @pytest.mark.parametrize("edit", ["modified", "untracked", "deleted"])
 @pytest.mark.parametrize(("branch", "create"), [("staging", False), ("brand-new", True)])
 def test_a_switch_over_uncommitted_edits_is_refused_and_names_the_file(tmp_path, edit, branch, create):

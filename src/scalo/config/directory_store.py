@@ -131,6 +131,8 @@ class DirectoryConfigStore:
         self._cache: dict[str, tuple[dict, bytes]] = {}
         # Set by the first full read, after which a table not in the cache is a new one.
         self._read_once = False
+        # The branch the cached tables were read on.
+        self._read_branch: str | None = None
         self._lock = threading.RLock()
         # Held by each write and each refresh, so a refresh never stores a file it read before a write.
         self._repo_lock = threading.RLock()
@@ -500,6 +502,7 @@ class DirectoryConfigStore:
                     # A new branch starts at HEAD, so the working tree already matches it.
                     self._repo.refs[ref_name] = self._repo.head()
                     self._repo.refs.set_symbolic_ref(HEADREF, ref_name)
+                    self._read_branch = branch
             changes = self._read_changes()
 
         logger.info(f"Switched to branch: {branch}")
@@ -549,21 +552,28 @@ class DirectoryConfigStore:
         self._notify_changes(changes)
 
     def _read_changes(self) -> list[tuple[str, dict]]:
-        """Read every table into the cache and return the ones that changed, ``{}`` for one whose file is gone."""
+        """Read every table into the cache and return the ones that changed, ``{}`` for one whose file is gone.
+
+        A table whose file can't be read or parsed keeps its last good version, unless that came from another branch.
+        """
+        branch = self.current_branch
         files = self._table_files()
         with self._lock:
             # A table written since the glob has its file now, so it stays.
-            gone = [t for t in self._cache if t not in files and not self._table_path(t).exists()]
+            gone = [t for t in self._cache if t not in files and not self._table_path(t).is_file()]
             held = {table: self._cache.pop(table)[0] for table in gone}
-        changes: list[tuple[str, dict]] = [(table, {}) for table, data in held.items() if data]
+        unread: list[str] = []
+        changes: list[tuple[str, dict]] = []
 
         for table, path in files.items():
             try:
                 raw = path.read_bytes()
             except FileNotFoundError:
+                unread.append(table)
                 continue
             except OSError as e:
                 logger.warning(f"Failed to read {path}: {e}")
+                unread.append(table)
                 continue
             digest = hashlib.sha256(raw).digest()
 
@@ -574,7 +584,7 @@ class DirectoryConfigStore:
 
             data = self._parse_yaml(path, raw)
             if data is None:
-                # Parse error -- keep last good version
+                unread.append(table)
                 continue
 
             with self._lock:
@@ -585,7 +595,11 @@ class DirectoryConfigStore:
             if old != data and (cached or self._read_once):
                 changes.append((table, data))
         self._read_once = True
-        return changes
+        if branch != self._read_branch:
+            self._read_branch = branch
+            with self._lock:
+                held |= {table: self._cache.pop(table)[0] for table in unread if table in self._cache}
+        return [(table, {}) for table, data in held.items() if data] + changes
 
     def _notify_changes(self, changes: list[tuple[str, dict]]) -> None:
         for table, data in changes:

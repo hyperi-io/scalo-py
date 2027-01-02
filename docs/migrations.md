@@ -12,6 +12,12 @@ The message gives the tag, line and column and leaves the value out, because a b
 
 **Consumer adjustment** -- none, unless code matches the text of these errors.
 
+## 2.32.68 -- A malformed table no longer outlives its branch (BEHAVIOUR CHANGE)
+
+After a switch to another existing branch, `DirectoryConfigStore` went on serving the old branch's values for a table whose file didn't parse or couldn't be read. That table is gone now until its file parses, and its callbacks get an empty dict. The next refresh does the same after a `git checkout` outside the store. A refresh on the same branch still keeps the last good version.
+
+**Consumer adjustment** -- none, where every table on a branch parses.
+
 ## 2.32.67 -- `batch_get` drops a secret the provider rejects (BEHAVIOUR CHANGE)
 
 A secret a batch found gone or forbidden stayed in the cache, so a later outage served it. It is dropped now, as a single read drops it, and AWS's per-secret errors count. Changing a secret through the manager now drops it under every path that names it, such as OpenBao's `secret/db` and `secret/data/db`, a GCP secret's short and full names, or an Azure name in another letter case. When a batch or the refresh can't remove a dropped secret's cache file, it logs that, and the refresh goes on. That manager doesn't read the file again.
