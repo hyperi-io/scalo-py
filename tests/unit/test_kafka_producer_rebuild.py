@@ -35,7 +35,8 @@ from scalo.kafka import producer as producer_module
 from scalo.metrics import create_metrics
 
 LOST_COUNT = (PRODUCE, OUT_OF_ORDER_SEQUENCE_NUMBER)
-REBUILDS = 'transport_producer_rebuilds_total{transport="kafka"}'
+COUNTER = "transport_producer_rebuilds_total"
+REBUILDS = f'{COUNTER}{{transport="kafka"}}'
 
 
 @pytest.fixture
@@ -199,9 +200,10 @@ def test_leaving_the_block_meets_the_error_and_still_runs_the_callbacks(broker, 
             _queue(producer, "again", resend)
 
     broker.answer_with(PRODUCE, *[OUT_OF_ORDER_SEQUENCE_NUMBER] * errors)
-    with pytest.raises(KafkaException), KafkaProducer(_one_batch(broker)) as producer:
+    with pytest.raises(KafkaException) as raised, KafkaProducer(_one_batch(broker)) as producer:
         _queue(producer, "x", resend)
     assert delivered == [False, errors == 1]
+    assert isinstance(raised.value.__context__, KafkaException) == (errors == 2)
 
 
 @pytest.mark.asyncio
@@ -351,15 +353,17 @@ class Report(list):
 
 report = Report()
 config = {"bootstrap.servers": "127.0.0.1:1,127.0.0.1:2,127.0.0.1:3", "linger.ms": 60000, "log_level": 0,
-    "statistics.interval.ms": 10, "error_cb": lambda *_: None}
+    "statistics.interval.ms": 10 if sys.argv[2] == "stats_cb" else 0, "error_cb": lambda *_: None}
 given = {} if sys.argv[2] == "record" else {sys.argv[2]: report}
 producer = KafkaProducer({**config, **given})
 for _ in range(20):
     producer._producer.produce(topic="t", value=b"x", **({} if given else {"on_delivery": report}))
 producer._producer._client.purge()
-time.sleep(0.5)
-producer.poll(0)
-assert len(ran) >= (20 if sys.argv[2] in ("record", "on_delivery") else 2), ran
+deadline = time.monotonic() + 30
+while len(ran) < 2 and time.monotonic() < deadline:
+    time.sleep(0.5)
+    producer.poll(0)
+assert len(ran) == 20 if sys.argv[2] in ("record", "on_delivery") else len(ran) >= 2, ran
 print(answers[0])
 """
 
@@ -605,13 +609,63 @@ def test_a_flush_that_waits_for_another_threads_callback_rests(broker, monkeypat
     flushes, flush_clients = [], producer._producer._flush_clients
     monkeypatch.setattr(producer._producer, "_flush_clients", lambda wait: flushes.append(wait) or flush_clients(wait))
     assert producer.flush(0.3) == 1
+    # A native wait under 1 ms is none, so the last one loops.
+    assert len([wait for wait in flushes if wait >= 0.001]) < 60
     threading.Timer(0.1, may_raise.set).start()
     assert producer.flush(20) == 0
     assert producer._producer._retired == []
     thread.join(20)
     assert raised == ["mine"]
-    # A native wait under 1 ms is none, so the last one loops.
-    assert len([wait for wait in flushes if wait >= 0.001]) < 60
+
+
+def test_a_flush_waits_for_what_its_last_callback_sends(broker, monkeypatch):
+    """A replaced client has an event left once its records are counted, and the event's callback sends."""
+    producer = KafkaProducer(_one_batch(broker))
+    delivered: list[bool] = []
+    left = iter([1, 0])
+
+    class Replaced:
+        polls = 0
+
+        def __len__(self) -> int:
+            return next(left, 0)
+
+        def poll(self, _timeout: float) -> int:
+            self.polls += 1
+            if self.polls == 2:
+                _queue(producer, "late", lambda err, _msg: delivered.append(err is None))
+            return self.polls - 1
+
+    monkeypatch.setattr(producer._producer, "_retired", [Replaced()])
+    assert producer.flush(20) == 0
+    assert delivered == [True]
+
+
+def test_a_flush_in_a_callback_follows_the_client_it_replaces(broker, monkeypatch):
+    """The client it flushes has ended, and that client's own callback sends again on a third."""
+    now = [0.0]
+    monkeypatch.setattr(producer_module, "_clock", lambda: now[0])
+    producer = KafkaProducer(_one_batch(broker))
+    delivered: list[bool] = []
+    outcomes: list[tuple[int, list[bool]]] = []
+
+    def resend(_err, _msg) -> None:
+        now[0] += 400
+        _queue(producer, "again", lambda err, _msg: delivered.append(err is None))
+
+    def flush_twice(_err, _msg) -> None:
+        with pytest.raises(KafkaException):
+            producer.flush(10)
+        outcomes.append((producer.flush(10), list(delivered)))
+
+    broker.answer_with(PRODUCE, *[OUT_OF_ORDER_SEQUENCE_NUMBER] * 2)
+    _queue(producer, "first", flush_twice)
+    with pytest.raises(KafkaException):
+        producer.flush(10)
+    _queue(producer, "second", resend)
+    producer._producer._retired[0].purge()
+    _finishes(producer.flush)
+    assert outcomes == [(0, [True])]
 
 
 @pytest.mark.parametrize("is_replaced", [False, True])
@@ -812,7 +866,8 @@ def test_callbacks_can_send_every_lost_record_again(broker):
             if err:
                 producer.send("events", name, on_delivery=report)
             else:
-                delivered.append(msg.value().decode())
+                assert msg.value() == name.encode()
+                delivered.append(name)
 
         return report
 
@@ -926,6 +981,11 @@ def test_rebuilds_wait_longer_each_time_and_start_again_after_quiet(broker, monk
 @pytest.mark.parametrize(("backend", "label"), [("prometheus", "transport"), ("opentelemetry", "rpc_transport")])
 def test_a_failed_rebuild_is_raised_and_the_next_send_tries_again(broker, backend, label):
     metrics = create_metrics("rebuild", backend=backend, enable_auto_update=False)
+
+    def counts() -> list[str]:
+        lines = metrics.get_metrics_text().splitlines()
+        return [n.rsplit(" ", 1)[1] for n in lines if n.startswith(f"{COUNTER}{{") and f'{label}="kafka"' in n]
+
     producer = KafkaProducer(broker.servers, metrics=metrics)
     broker.answer_with(*LOST_COUNT)
     _end(producer)
@@ -934,14 +994,14 @@ def test_a_failed_rebuild_is_raised_and_the_next_send_tries_again(broker, backen
     with pytest.raises(KafkaException) as raised:
         producer.send("events", "x")
     assert raised.value.args[0].code() == KafkaError._INVALID_ARG
-    assert f'{label}="kafka"}} 1.0' not in metrics.get_metrics_text()
+    assert counts() in ([], ["0.0"])
 
     producer._producer._config = good
     delivered: list[bool] = []
     producer.send("events", "x", on_delivery=lambda err, _msg: delivered.append(err is None))
     assert producer.flush(10) == 0
     assert delivered == [True]
-    assert f'{label}="kafka"}} 1.0' in metrics.get_metrics_text()
+    assert counts() == ["1.0"]
 
 
 def test_a_counter_that_fails_does_not_stop_the_send(broker):
@@ -1090,7 +1150,8 @@ async def test_every_awaited_send_learns_what_became_of_its_record(broker, metri
             outcomes = await asyncio.gather(*lost, return_exceptions=True)
             await rebuilds
         for outcome in outcomes:
-            assert isinstance(outcome, KafkaException) or "Kafka delivery failed" in str(outcome), outcomes
+            assert type(outcome) in (KafkaException, RuntimeError), outcomes
+            assert type(outcome) is KafkaException or "Kafka delivery failed" in str(outcome)
     assert f"{REBUILDS} 1.0" in metrics.get_metrics_text()
 
 
@@ -1124,14 +1185,14 @@ async def test_a_report_that_races_the_timeout_is_dropped_quietly(broker, monkey
     async def run_late(call, *args):
         if call == producer._producer.poll:
             producer._producer._client.purge()
-            time.sleep(0.05)
+            time.sleep(0.6)
             served.append(call(0))
         else:
             call(*args)
 
     monkeypatch.setattr(async_module, "run_blocking", run_late)
     with pytest.raises(TimeoutError):
-        await producer.send_and_wait("events", "x", timeout=0.01)
+        await producer.send_and_wait("events", "x", timeout=0.5)
     await asyncio.sleep(0.01)
     assert served == [1]
     assert errors == []
@@ -1139,18 +1200,22 @@ async def test_a_report_that_races_the_timeout_is_dropped_quietly(broker, monkey
 
 @pytest.mark.parametrize("timeout", [0, 0.002, 0.1, 0.35])
 def test_an_idle_call_lasts_its_timeout(broker, timeout):
-    """The shortest of three, since a busy host only ever adds time."""
+    """One of twenty is on time, since a busy host only ever adds to it. None ends early."""
     producer = KafkaProducer(broker.servers)
     broker.answer_after(PRODUCE, (0, 60000))
     for call, answer in ((producer.poll, 0), (producer.flush, 1)):
         if answer:
             _queue(producer, "stuck")
-        took = []
-        for _ in range(3):
+        is_on_time = False
+        for n in range(20):
             started = time.monotonic()
             assert call(timeout) == answer
-            took.append(time.monotonic() - started)
-        assert timeout * 0.9 <= min(took) < timeout + 0.5
+            took = time.monotonic() - started
+            assert took >= timeout * 0.9
+            is_on_time = is_on_time or took < timeout + 0.09
+            if is_on_time and n >= 2:
+                break
+        assert is_on_time
     producer._producer._client.purge()
 
 
