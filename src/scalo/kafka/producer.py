@@ -40,16 +40,31 @@ _REBUILD_WAIT_SECS = 5.0
 _REBUILD_WAIT_MAX_SECS = 60.0
 _REBUILD_QUIET_SECS = 300.0
 
+# Longer than any topic name may be, so a produce to it fails and never queues, with the fatal error first.
+_NO_TOPIC = "x" * 600
+
 _clock = time.monotonic
 
 
-def _is_fatal(error: KafkaException) -> bool:
-    """Return True when librdkafka raised ``error`` and it says the client has ended for good."""
+def _is_native(error: Exception) -> bool:
+    """Return True when confluent-kafka raised ``error`` itself, to the function that asks."""
     # An error a callback raised has the frame of its wrapper below this one, and may be another client's.
-    if error.__traceback__ is not None and error.__traceback__.tb_next is not None:
-        return False
+    return error.__traceback__ is None or error.__traceback__.tb_next is None
+
+
+def _is_fatal(error: KafkaException) -> bool:
+    """Return True when confluent-kafka raised ``error`` and it says the client has ended for good."""
     cause = error.args[0] if error.args else None
-    return isinstance(cause, KafkaError) and (cause.fatal() or cause.code() == KafkaError._FATAL)
+    return _is_native(error) and isinstance(cause, KafkaError) and (cause.fatal() or cause.code() == KafkaError._FATAL)
+
+
+def _what_ended(client: Producer) -> KafkaException | None:
+    """Return the fatal error that ended ``client``, or None where none has."""
+    try:
+        client.produce(_NO_TOPIC)
+    except KafkaException as e:
+        return e if _is_fatal(e) else None
+    return None
 
 
 def _marked(thread: threading.local, callback: Callable[..., Any]) -> Callable[..., Any]:
@@ -237,14 +252,27 @@ class RebuiltProducer:
         """Run ``client``'s ``call``, raising a fatal error only where it is news."""
         outer = getattr(self._thread, "client", None)
         while True:
+            dropped = None
             self._thread.client = client
             try:
                 return call(wait)
             except KafkaException as e:
                 if not _is_fatal(e) or self._end(client, e):
                     raise
+            except SystemError as e:
+                if not _is_native(e):
+                    raise
+                dropped = e
             finally:
                 self._thread.client = outer
+            if dropped is not None:
+                # Python's garbage collector can run as confluent-kafka returns, and drop the fatal error it raises.
+                fatal = _what_ended(client)
+                if fatal is None:
+                    raise dropped
+                if self._end(client, fatal):
+                    raise fatal
+                return 0
 
     def _end(self, client: Producer, error: KafkaException) -> bool:
         """Mark ``client`` as ended by ``error`` and fail the records it holds. Return False where that was known."""
