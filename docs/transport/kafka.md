@@ -31,7 +31,8 @@ with KafkaProducer("localhost:9092") as producer:
         partition=2,
         headers={"trace-id": "abc-123"},
     )
-# context-manager exit calls .flush() with no timeout (blocks until drained)
+# context-manager exit calls .flush() with no timeout (blocks until drained), and runs every
+# delivery callback a fatal error left before it raises the error
 ```
 
 API surface (the whole thing):

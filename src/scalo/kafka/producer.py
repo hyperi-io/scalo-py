@@ -156,6 +156,17 @@ class RebuiltProducer:
         """Wait up to ``timeout`` seconds for every record's delivery report, and return how many are left."""
         return self._sliced(self._flush_clients, -1 if timeout is None else timeout, lambda left: left == 0)
 
+    def finish(self) -> None:
+        """Flush, and again after each fatal error that ends it, for the callbacks it leaves."""
+        # Another thread may rebuild before this one looks, so the client's own state can't say.
+        self._thread.met_fatal = False
+        try:
+            self.flush()
+        except KafkaException:
+            if self._thread.met_fatal:
+                self.finish()
+            raise
+
     def _sliced(self, call: Callable[[float], int], timeout: float, is_done: Callable[[int], bool]) -> int:
         """Repeat ``call`` until its answer ``is_done`` or ``timeout`` seconds end. Below 0 is no limit."""
         timeout = float(timeout)
@@ -246,6 +257,7 @@ class RebuiltProducer:
             self._ended_at = now
             # A record in flight would otherwise hold its report until the broker answers.
             client.purge(blocking=False)
+            self._thread.met_fatal = True
         logger.warning("kafka: a fatal error ended the producer: %s", error)
         return True
 
@@ -318,7 +330,7 @@ class KafkaProducer:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
-        self.flush()
+        self._producer.finish()
 
     # =========================================================================
     # Send Messages
