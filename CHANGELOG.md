@@ -3,6 +3,12 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.67](https://github.com/hyperi-io/scalo-py/compare/v2.32.66...v2.32.67) (2027-01-02)
+
+### Bug Fixes
+
+* **secrets:** drop a secret a batch read finds gone ([715329c](https://github.com/hyperi-io/scalo-py/commit/715329c2cd36e3e1e6f8195baa18bea7afbe5f7b)), closes [#436](https://github.com/hyperi-io/scalo-py/issues/436)
+
 ## [2.32.66](https://github.com/hyperi-io/scalo-py/compare/v2.32.65...v2.32.66) (2027-01-02)
 
 ### Bug Fixes
