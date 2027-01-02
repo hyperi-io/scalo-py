@@ -88,7 +88,7 @@ store.put_table("loaders/edge-loader", {"database": {"host": "edge-db"}})
 store.delete_table("loaders/edge-loader")   # False when there was no table
 ```
 
-Writes hold an exclusive advisory lock (`fcntl.LOCK_EX`) on the table's directory from the read to the write. They write the YAML to a temporary sibling, rename it over the table, refresh the cache slot, commit to git if the directory is a repo, and fire change callbacks. Subdirectories are created automatically on first write to a new table. A write to a table whose file is not a YAML mapping raises `ValueError`, and one whose file cannot be read raises the `OSError`. Either leaves the file as it was.
+Writes hold an exclusive advisory lock (`fcntl.LOCK_EX`) on the table's directory from the read to the write. They write the YAML to a temporary sibling, rename it over the table, refresh the cache slot, commit to git if the directory is a repo, and fire change callbacks. Subdirectories are created automatically on first write to a new table. A `set()` or a key's `delete()` in a table whose file is not a YAML mapping raises `ValueError`, and one whose file cannot be read raises the `OSError`. Either leaves the file as it was. `put_table()` replaces the whole file, whatever it holds.
 
 Within a process, stores on one repository write and commit in turn. Several processes writing one repository is not supported.
 

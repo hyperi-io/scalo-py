@@ -25,7 +25,36 @@ from yaml.constructor import ConstructorError
 MAX_ALIAS_REPLAY = 1_000_000
 """Most nodes alias references may add to one document, serde-saphyr's default in scalo-rs."""
 
-_MERGE = "tag:yaml.org,2002:merge"
+_TAG = "tag:yaml.org,2002:"
+_MERGE = f"{_TAG}merge"
+
+
+def name_bad_values(loader: Any, error: type[Exception]) -> None:
+    """Have ``loader`` raise ``error`` for a value its tag can't read, such as ``!!bool maybe``.
+
+    PyYAML and ruamel let out whatever the constructor raised, a KeyError or an OverflowError among others,
+    and some repeat the value. This one gives the line and column.
+
+    Args:
+        loader: A PyYAML or ruamel loader class.
+        error: That library's ``ConstructorError``.
+    """
+
+    def guard(name: str, construct: Any) -> Any:
+        def run(self: Any, node: Any) -> Any:
+            try:
+                return construct(self, node)
+            except error:
+                raise
+            except Exception:
+                # Raised below, because an error raised here keeps the value in its context.
+                failed = error(None, None, f"a value can't be read as {name}", node.start_mark)
+            raise failed
+
+        return run
+
+    for name in ("bool", "int", "float", "timestamp"):
+        loader.add_constructor(f"{_TAG}{name}", guard(name, loader.yaml_constructors[f"{_TAG}{name}"]))
 
 
 class SafeLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
@@ -70,9 +99,13 @@ class SafeLoader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
         super().flatten_mapping(node)
 
 
+name_bad_values(SafeLoader, ConstructorError)
+
 # The parts of a PyYAML or ruamel message that repeat text from the document.
 _QUOTED = re.compile(
-    r""" with value ".*" \(original value: ".*"\)|(?<=for the tag) '.*'|(?<=undefined alias) '.*'""", re.DOTALL
+    r""" with value ".*" \(original value: ".*"\)|(?<=construct timestamp) from ".*"|(?<=for the tag) '.*'"""
+    r"""|(?<=undefined alias) '.*'""",
+    re.DOTALL,
 )
 
 
@@ -88,14 +121,15 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
     """The first YAML document in *stream*, as ``yaml.safe_load`` reads it.
 
     Raises:
-        yaml.YAMLError: The stream is not valid YAML, holds an integer over 4,300
-            digits, nests past the recursion limit, holds a recursive alias, or its
-            aliases would expand past ``MAX_ALIAS_REPLAY`` nodes.
+        yaml.YAMLError: The stream is not valid YAML, holds a value its tag can't
+            read or an integer over 4,300 digits, nests past the recursion limit,
+            holds a recursive alias, or its aliases would expand past
+            ``MAX_ALIAS_REPLAY`` nodes.
     """
-    # PyYAML's int constructor raises ValueError past 4,300 digits, and its
-    # pure-Python loader recurses once per nesting level.
-    # Given text itself, the pure-Python loader quotes the failing line in its error.
+    # PyYAML's pure-Python loader recurses once per nesting level.
+    # Given text or bytes, the pure-Python loader quotes the failing line in its error.
     source = io.StringIO(stream) if isinstance(stream, str) else stream
+    source = io.BytesIO(source) if isinstance(source, bytes) else source
     try:
         document = yaml.load(source, Loader=SafeLoader)  # noqa: S506
     except yaml.YAMLError as e:

@@ -14,6 +14,7 @@ import random
 import pytest
 import yaml
 from dynaconf.vendor.ruamel import yaml as ruamel
+from dynaconf.vendor.ruamel.yaml.constructor import ConstructorError
 
 from scalo.config import yaml12
 
@@ -97,7 +98,11 @@ def _outcome(load, text):
 
 
 def _reference(text):
-    return ruamel.safe_load(io.StringIO(text))
+    try:
+        return ruamel.safe_load(io.StringIO(text))
+    except ValueError:
+        # An integer over 4,300 digits is the one value here that ruamel's tag can't read.
+        raise ConstructorError(None, None, "a value can't be read as int", None) from None
 
 
 @pytest.mark.parametrize("text", _DOCUMENTS, ids=lambda text: repr(text[:24]))
@@ -120,7 +125,7 @@ def test_edited_documents_read_as_ruamel_reads_them():
 
 @pytest.mark.skipif(not hasattr(yaml, "CSafeLoader"), reason="PyYAML has no libyaml")
 def test_an_ordinary_settings_file_does_not_need_ruamel(monkeypatch):
-    monkeypatch.setattr(yaml12.ruamel, "safe_load", lambda _stream: pytest.fail("parsed by ruamel"))
+    monkeypatch.setattr(ruamel.SafeLoader, "__init__", lambda *_args, **_kwargs: pytest.fail("parsed by ruamel"))
     assert yaml12.parse(_CONFIG)["service"] == {"name": "shop", "ports": [8443, 9090]}
 
 

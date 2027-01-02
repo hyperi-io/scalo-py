@@ -4,6 +4,14 @@
 
 Behaviour and API changes that need a consumer adjustment, indexed by the scalo release where each first ships. Moving over from `hyperi-pylib` has its guide, [migrating-from-hyperi-pylib.md](migrating-from-hyperi-pylib.md).
 
+## 2.32.68 -- A YAML value its tag can't read is a YAML error (BEHAVIOUR CHANGE)
+
+A value such as `!!bool maybe`, `!!int ''` or `!!timestamp soon` raised `KeyError`, `IndexError` or `AttributeError`. One in any file of a `DirectoryConfigStore` stopped it from starting or refreshing. The store now treats that file as one that doesn't parse: it logs a warning and keeps the last good version, if it has one. In a settings file it is the `ValueError` that names the file.
+
+The message gives the tag, line and column and leaves the value out, because a bad number or date was quoted in the log.
+
+**Consumer adjustment** -- none, unless code matches the text of these errors.
+
 ## 2.32.67 -- `batch_get` drops a secret the provider rejects (BEHAVIOUR CHANGE)
 
 A secret a batch found gone or forbidden stayed in the cache, so a later outage served it. It is dropped now, as a single read drops it, and AWS's per-secret errors count. Changing a secret through the manager now drops it under every path that names it, such as OpenBao's `secret/db` and `secret/data/db`, a GCP secret's short and full names, or an Azure name in another letter case. When a batch or the refresh can't remove a dropped secret's cache file, it logs that, and the refresh goes on. That manager doesn't read the file again.
