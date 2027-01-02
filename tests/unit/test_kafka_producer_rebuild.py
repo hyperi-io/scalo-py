@@ -9,6 +9,8 @@
 """Fatal librdkafka errors, from its own mock broker."""
 
 import asyncio
+import ctypes
+import functools
 import gc
 import logging
 import math
@@ -134,6 +136,29 @@ def test_the_call_that_meets_a_fatal_error_raises_it_and_the_next_send_is_delive
     assert producer.flush(10) == 0
     assert sorted(seen) == [("after", False), ("before", False), ("one", True), ("two", True)]
     assert f"{REBUILDS} 1.0" in metrics.get_metrics_text()
+
+
+def test_a_fatal_error_python_drops_is_raised_all_the_same(broker):
+    """Its garbage collector can clear the error as confluent-kafka returns, which leaves a ``SystemError``."""
+    # It raises with no Python frame of its own, as confluent-kafka does.
+    drop = functools.partial(ctypes.pythonapi.PyErr_SetString, ctypes.py_object(SystemError), b"returned NULL")
+    lost: list[bool] = []
+    producer = KafkaProducer(_one_batch(broker, 500))
+    rebuilt = producer._producer
+    with pytest.raises(SystemError):
+        rebuilt._serve(rebuilt._client, drop, 0)
+    assert len(rebuilt) == 0
+    broker.answer_with(*LOST_COUNT)
+    _queue(producer, "x", lambda err, _msg: lost.append(err is not None))
+    _wait_until_ended(producer)
+    with pytest.raises(KafkaException) as raised:
+        rebuilt._serve(rebuilt._client, drop, 0)
+    assert raised.value.args[0].code() == KafkaError._FATAL
+    assert raised.value.__context__ is None
+    assert rebuilt._serve(rebuilt._client, drop, 0) == 0
+    producer.send("events", "after")
+    assert producer.flush(10) == 0
+    assert lost == [True]
 
 
 def test_leaving_the_block_after_the_error_runs_the_callbacks(broker):
@@ -901,6 +926,7 @@ def test_a_record_in_flight_is_lost_at_once(broker):
     "error",
     [
         pytest.param(lambda: ValueError("mine"), id="any"),
+        pytest.param(lambda: SystemError("mine"), id="system"),
         pytest.param(lambda: KafkaException(KafkaError(KafkaError._TIMED_OUT)), id="kafka"),
         pytest.param(lambda: KafkaException(KafkaError(KafkaError._FATAL)), id="another-clients-fatal"),
     ],
