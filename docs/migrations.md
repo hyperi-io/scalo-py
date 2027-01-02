@@ -18,6 +18,16 @@ After a switch to another existing branch, `DirectoryConfigStore` went on servin
 
 **Consumer adjustment** -- none, where every table on a branch parses.
 
+## 2.32.68 -- A Kafka producer works again after a fatal error (BEHAVIOUR CHANGE)
+
+An error that ends a librdkafka client for good made every later `send` on a `KafkaProducer` or `AsyncKafkaProducer` fail until the process restarted. The error is still raised, and the next `send` now goes out on a new client. See [transport/kafka.md](transport/kafka.md#kafkaproducer).
+
+A `flush` or `poll` of more than 0.2 s that met such an error raised `SystemError`, and the delivery callbacks it ran failed. It raises `KafkaException`, and the callbacks run with their errors.
+
+A delivery callback that called `send`, `poll` or `flush` could abort the whole Python process, on an assertion in confluent-kafka, when its client had another report ready. `send` no longer runs callbacks there, and `poll` and `flush` only wait.
+
+**Consumer adjustment** -- code that builds a new producer after a fatal error can drop that. A record sent again after one can arrive twice.
+
 ## 2.32.67 -- `batch_get` drops a secret the provider rejects (BEHAVIOUR CHANGE)
 
 A secret a batch found gone or forbidden stayed in the cache, so a later outage served it. It is dropped now, as a single read drops it, and AWS's per-secret errors count. Changing a secret through the manager now drops it under every path that names it, such as OpenBao's `secret/db` and `secret/data/db`, a GCP secret's short and full names, or an Azure name in another letter case. When a batch or the refresh can't remove a dropped secret's cache file, it logs that, and the refresh goes on. That manager doesn't read the file again.

@@ -121,6 +121,8 @@ What each group registers:
 
 A consumer given partitions by `assign()` writes none of them. An app that runs its own consumer passes the group to `set_lag`, `set_partitions_assigned` and `record_rebalance`: without one the label is empty, which Prometheus reads as no label. Poll time and offset commits stay the app's to record.
 
+A `KafkaProducer` or `AsyncKafkaProducer` given `metrics=` registers `transport_producer_rebuilds_total`, labelled `transport="kafka"`, which the OpenTelemetry backend's `LABEL_MAP` writes as `rpc.transport`. It counts [clients replaced after a fatal error](../transport/kafka.md#kafkaproducer).
+
 ```python
 from scalo.kafka import KafkaConsumer
 from scalo.metrics import create_metrics
