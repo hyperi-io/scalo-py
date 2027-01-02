@@ -3,6 +3,20 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.66](https://github.com/hyperi-io/scalo-py/compare/v2.32.65...v2.32.66) (2027-01-02)
+
+### Bug Fixes
+
+* **config:** merge nested YAML blocks correctly ([0b919d2](https://github.com/hyperi-io/scalo-py/commit/0b919d26edd793c769c18184085a68057cba388d))
+* **config:** read scalo's quoted settings as numbers and flags ([68053bc](https://github.com/hyperi-io/scalo-py/commit/68053bcdccf0b3813e32708d3f801b56c31f57c2))
+* **deps:** copy shared files from scalo-rs v2.15.4 ([4284340](https://github.com/hyperi-io/scalo-py/commit/4284340dfa8855a3fea4cbe74200004f601a9420))
+* **deps:** require mcp 2.4.1 ([1765702](https://github.com/hyperi-io/scalo-py/commit/1765702616b4d515b37adbc0e8bf303307bef1a6))
+* **deps:** update the locked packages ([53ea880](https://github.com/hyperi-io/scalo-py/commit/53ea880406eec96ccdc77c91c92308deb076785b))
+* **deps:** vendor scalo-rs v2.15.5 ([39a3de3](https://github.com/hyperi-io/scalo-py/commit/39a3de34915613b4ace1ce74d714469911f52587))
+* **deps:** vendor scalo-rs v2.15.6 ([61e0f53](https://github.com/hyperi-io/scalo-py/commit/61e0f530cbf35ce136faf46ad45249f995b30506))
+* **metrics:** shut a span exporter down once ([c06909d](https://github.com/hyperi-io/scalo-py/commit/c06909d01d5cf9b7c3b61387871e092ed382397c)), closes [#434](https://github.com/hyperi-io/scalo-py/issues/434)
+* **secrets:** never serve a rejected secret as the stale value ([33ead23](https://github.com/hyperi-io/scalo-py/commit/33ead2301b43b7afadc4ce580aab82f942879f23))
+
 ## [2.32.65](https://github.com/hyperi-io/scalo-py/compare/v2.32.64...v2.32.65) (2026-12-30)
 
 ### Bug Fixes
