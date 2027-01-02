@@ -3,6 +3,18 @@
 Rendered by CI and committed back at the end of a release -- do not edit by
 hand. Release notes also appear on the GitHub Releases page, one per tag.
 
+## [2.32.68](https://github.com/hyperi-io/scalo-py/compare/v2.32.67...v2.32.68) (2027-01-02)
+
+### Bug Fixes
+
+* **config:** drop malformed or unreadable tables on branch switch ([5abcd9d](https://github.com/hyperi-io/scalo-py/commit/5abcd9dbfce9570ebc6506d34637c19d12044077))
+* **config:** report invalid YAML tag values ([287c0d9](https://github.com/hyperi-io/scalo-py/commit/287c0d90a21cadd5fb77cb687de53320027d4cbb))
+* **deps:** vendor scalo-rs v2.15.7 ([d2bb405](https://github.com/hyperi-io/scalo-py/commit/d2bb4050ae716d6d45ce2c491cbf206437450bab))
+* **kafka:** count records queued as a flush ends ([28bdc1d](https://github.com/hyperi-io/scalo-py/commit/28bdc1def6afc2d3cf6271169a862b46056be2cd))
+* **kafka:** raise a fatal error that Python drops ([98b6d4d](https://github.com/hyperi-io/scalo-py/commit/98b6d4d5bdf92007a5b3fa06a549e97533de4941))
+* **kafka:** replace producer after a fatal error ([bc64a0e](https://github.com/hyperi-io/scalo-py/commit/bc64a0e39833cb24d93007426dde90e0b3e8c93b))
+* **kafka:** run the callbacks a producer leaves on exit ([d4217b7](https://github.com/hyperi-io/scalo-py/commit/d4217b7553f7a4c0cdf5034e5e84877c8194cf72))
+
 ## [2.32.67](https://github.com/hyperi-io/scalo-py/compare/v2.32.66...v2.32.67) (2027-01-02)
 
 ### Bug Fixes
