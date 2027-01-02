@@ -20,6 +20,7 @@ Delivery semantics:
 """
 
 import asyncio
+import contextlib
 import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -87,7 +88,7 @@ class AsyncKafkaProducer:
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
-        await self.flush()
+        await run_blocking(self._producer.finish)
 
     async def send(
         self,
@@ -137,7 +138,9 @@ class AsyncKafkaProducer:
                 offset=msg_offset if msg_offset is not None else -1,
                 error=str(err) if err else None,
             )
-            loop.call_soon_threadsafe(future.set_result, report)
+            # The loop has closed where a cancelled or failed wait was its last work.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(future.set_result, report)
 
         await run_blocking(self._send_sync, topic, value, key, partition, headers, _on_delivery)
 
@@ -151,7 +154,6 @@ class AsyncKafkaProducer:
             if deadline is not None:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
-                    future.cancel()
                     raise TimeoutError(f"Kafka delivery report not received within {timeout}s")
                 slice_s = min(0.2, remaining)
             else:

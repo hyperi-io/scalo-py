@@ -30,6 +30,7 @@ from common.mock_kafka import (
 from confluent_kafka import KafkaError, KafkaException
 
 from scalo.kafka import AsyncKafkaProducer, KafkaProducer
+from scalo.kafka import async_producer as async_module
 from scalo.kafka import producer as producer_module
 from scalo.metrics import create_metrics
 
@@ -185,6 +186,88 @@ def test_statistics_do_not_keep_a_replaced_client(broker, monkeypatch):
             time.sleep(0.01)
             producer.poll(0)
         assert producer._producer._retired == []
+
+
+@pytest.mark.parametrize("errors", [1, 2])
+def test_leaving_the_block_meets_the_error_and_still_runs_the_callbacks(broker, errors):
+    """A record its callback sends again is delivered before the block ends, or lost with the next client."""
+    delivered: list[bool] = []
+
+    def resend(err, _msg) -> None:
+        delivered.append(err is None)
+        if len(delivered) == 1:
+            _queue(producer, "again", resend)
+
+    broker.answer_with(PRODUCE, *[OUT_OF_ORDER_SEQUENCE_NUMBER] * errors)
+    with pytest.raises(KafkaException), KafkaProducer(_one_batch(broker)) as producer:
+        _queue(producer, "x", resend)
+    assert delivered == [False, errors == 1]
+
+
+@pytest.mark.asyncio
+async def test_leaving_the_async_block_runs_the_callbacks_too(broker):
+    lost: list[bool] = []
+    broker.answer_with(*LOST_COUNT)
+    with pytest.raises(KafkaException):
+        async with AsyncKafkaProducer(_one_batch(broker)) as producer:
+            _queue(producer, "x", lambda err, _msg: lost.append(err is not None))
+    assert lost == [True]
+
+
+@pytest.mark.parametrize("has_ended", [False, True])
+def test_leaving_the_block_on_a_callbacks_error_waits_for_nothing_more(broker, has_ended):
+    """The record the callback queued has 40 s to wait for its answer, and a fatal error met earlier changes nothing."""
+    error = KafkaException(KafkaError(KafkaError._TIMED_OUT))
+
+    def fail(_err, _msg) -> None:
+        broker.answer_after(PRODUCE, (0, 40000))
+        _queue(producer, "slow")
+        raise error
+
+    with pytest.raises(KafkaException) as raised, KafkaProducer(_a_request_each(broker)) as producer:
+        if has_ended:
+            broker.answer_with(*LOST_COUNT)
+        _queue(producer, "x", fail)
+        if has_ended:
+            _wait_until_ended(producer)
+            with pytest.raises(KafkaException):
+                _queue(producer, "met")
+        started = time.monotonic()
+    assert raised.value is error
+    assert time.monotonic() - started < 25
+    producer._producer._client.purge()
+
+
+def test_leaving_the_block_runs_the_callbacks_when_another_send_rebuilds_first(broker, caplog):
+    """A log handler sends on the warning, before the error reaches the block's end."""
+    caplog.set_level(logging.WARNING, logger="scalo.kafka.producer")
+    lost: list[bool] = []
+    delivered: list[bool] = []
+
+    class Sends(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            _finishes(lambda: _queue(producer, "from-the-handler", lambda err, _msg: delivered.append(err is None)))
+
+    handler = Sends()
+    producer_module.logger.addHandler(handler)
+    try:
+        broker.answer_with(*LOST_COUNT)
+        with pytest.raises(KafkaException), KafkaProducer(_one_batch(broker)) as producer:
+            _queue(producer, "x", lambda err, _msg: lost.append(err is not None))
+    finally:
+        producer_module.logger.removeHandler(handler)
+    assert lost == [True]
+    assert delivered == [True]
+
+
+def test_a_callback_that_raises_as_the_block_ends_is_raised_over_the_fatal_error(broker):
+    def fail(_err, _msg) -> None:
+        raise ValueError("mine")
+
+    broker.answer_with(*LOST_COUNT)
+    with pytest.raises(ValueError, match="mine") as raised, KafkaProducer(_one_batch(broker)) as producer:
+        _queue(producer, "x", fail)
+    assert isinstance(raised.value.__context__, KafkaException)
 
 
 def _finishes(target) -> None:
@@ -1009,6 +1092,49 @@ async def test_every_awaited_send_learns_what_became_of_its_record(broker, metri
         for outcome in outcomes:
             assert isinstance(outcome, KafkaException) or "Kafka delivery failed" in str(outcome), outcomes
     assert f"{REBUILDS} 1.0" in metrics.get_metrics_text()
+
+
+def test_a_report_for_an_abandoned_wait_does_not_reach_its_closed_loop(broker):
+    """A later event loop's send runs the callback a cancelled one left behind."""
+    producer = AsyncKafkaProducer(_a_request_each(broker))
+    broker.answer_after(PRODUCE, (0, 5000))
+
+    async def abandon() -> None:
+        waiting = asyncio.create_task(producer.send_and_wait("events", "abandoned"))
+        async with asyncio.timeout(20):
+            while not len(producer._producer):
+                await asyncio.sleep(0.01)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+    asyncio.run(abandon())
+    assert len(producer._producer) >= 1
+    report = asyncio.run(producer.send_and_wait("events", "after", timeout=20))
+    assert report.error is None
+
+
+@pytest.mark.asyncio
+async def test_a_report_that_races_the_timeout_is_dropped_quietly(broker, monkeypatch):
+    """The poll that runs the callback ends after the deadline, before the loop has passed the report on."""
+    producer = AsyncKafkaProducer(_one_batch(broker))
+    errors: list[dict] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _loop, context: errors.append(context))
+    served: list[int] = []
+
+    async def run_late(call, *args):
+        if call == producer._producer.poll:
+            producer._producer._client.purge()
+            time.sleep(0.05)
+            served.append(call(0))
+        else:
+            call(*args)
+
+    monkeypatch.setattr(async_module, "run_blocking", run_late)
+    with pytest.raises(TimeoutError):
+        await producer.send_and_wait("events", "x", timeout=0.01)
+    await asyncio.sleep(0.01)
+    assert served == [1]
+    assert errors == []
 
 
 @pytest.mark.parametrize("timeout", [0, 0.002, 0.1, 0.35])
