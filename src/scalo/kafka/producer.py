@@ -193,7 +193,8 @@ class RebuiltProducer:
         if inside is not None:
             # A replaced client has the report of the callback this is inside left until it returns.
             self._rest(wait) if client is inside else self._serve(client, client.flush, wait)
-            return len(client)
+            # A callback that ran may have replaced this client too.
+            return len(self._client)
         self._serve_retired()
         client = self._client
         if self._retired and not len(client):
@@ -202,9 +203,10 @@ class RebuiltProducer:
         else:
             self._serve(client, client.flush, wait)
         left = len(self)
-        if not left:
+        if self._retired and not left:
             # Another thread's callback may have been the last of a replaced client.
             self._serve_retired()
+            left = len(self)
         return left
 
     def _rest(self, wait: float) -> int:
