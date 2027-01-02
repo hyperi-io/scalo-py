@@ -36,10 +36,19 @@ from dynaconf.vendor.ruamel.yaml.error import YAMLError, YAMLFutureWarning
 from scalo._yaml import hide_values
 from scalo.config.yaml12 import parse as parse_yaml
 
-# ruamel raises a duplicate key as a YAMLFutureWarning and a sequence used as a key as a
-# TypeError, not a YAMLError. All three parsers recurse per nesting level: ruamel
-# overflows near 500 levels, tomllib near 1,000.
-_PARSE_ERRORS = (tomllib.TOMLDecodeError, ValueError, TypeError, YAMLError, YAMLFutureWarning, RecursionError)
+# ruamel raises a duplicate key as a YAMLFutureWarning, a sequence used as a key as a
+# TypeError and an !!omap with a key twice as an AssertionError, none of them a YAMLError.
+# All three parsers recurse per nesting level: ruamel overflows near 500 levels, tomllib
+# near 1,000.
+_PARSE_ERRORS = (
+    tomllib.TOMLDecodeError,
+    ValueError,
+    TypeError,
+    AssertionError,
+    YAMLError,
+    YAMLFutureWarning,
+    RecursionError,
+)
 
 _log = logging.getLogger(__name__)
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)

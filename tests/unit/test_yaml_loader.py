@@ -219,6 +219,10 @@ class TestFallback:
             assert not issubclass(reloaded.SafeLoader, yaml.cyaml.CParser)
             text = "a: &a {k: [1, 2]}\nb: &b {<<: *a, k: 2}\nc: {<<: [*a, *b]}\n"
             assert reloaded.safe_load(text)["c"] == {"k": [1, 2]}
+            for stream in ("{k: !!bool maybe, password: hidden}", b"{k: !!bool maybe, password: hidden}"):
+                with pytest.raises(ConstructorError, match="as bool") as caught:
+                    reloaded.safe_load(stream)
+                assert "hidden" not in str(caught.value)
         finally:
             monkeypatch.undo()
             importlib.reload(scalo_yaml)
@@ -226,14 +230,36 @@ class TestFallback:
 
 
 class TestDirectoryStore:
-    def test_an_alias_bomb_table_is_skipped_and_the_rest_read(self, tmp_path):
-        (tmp_path / "bomb.yaml").write_bytes(hostile.yaml_alias_bomb(9))
-        (tmp_path / "good.yaml").write_text("k: v\n", encoding="utf-8")
-        store = DirectoryConfigStore(tmp_path, refresh_interval=0)
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            pytest.param(hostile.yaml_alias_bomb(9), id="alias-bomb"),
+            pytest.param(b"enabled: !!bool maybe\n", id="bool"),
+            pytest.param(b"limit: !!int ''\n", id="int"),
+            pytest.param(b"ratio: !!float " + b"1:" * 174 + b"1.0\n", id="float"),
+            pytest.param(b"since: !!timestamp soon\n", id="timestamp"),
+        ],
+    )
+    def test_a_bad_table_is_skipped_and_the_rest_read(self, tmp_path, bad):
+        """At the start and at a refresh, and nothing is written over it."""
+        (tmp_path / "bad.yaml").write_bytes(bad)
+        good = tmp_path / "good.yaml"
+        good.write_text("k: v\n", encoding="utf-8")
+        store = DirectoryConfigStore(tmp_path, refresh_interval=0, writable=True)
         store.start()
         try:
-            assert store.get("bomb") is None
+            assert store.get("bad") is None
             assert store.get("good") == {"k": "v"}
+            good.write_text("k: w\n", encoding="utf-8")
+            store.refresh()
+            assert store.get("bad") is None
+            assert store.get("good") == {"k": "w"}
+            good.write_bytes(bad)
+            store.refresh()
+            assert store.get("good") == {"k": "w"}
+            with pytest.raises(ValueError, match="bad.yaml is not valid YAML"):
+                store.set("bad", "k", 1)
+            assert (tmp_path / "bad.yaml").read_bytes() == bad
         finally:
             store.stop()
 

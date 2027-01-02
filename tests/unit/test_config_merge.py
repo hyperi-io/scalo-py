@@ -626,6 +626,64 @@ def test_a_yaml_error_does_not_quote_a_value(tmp_path, text):
         assert "Zq9xSECRETv7" not in f"{error} {error!r}"
 
 
+def _chain(error: BaseException | None) -> str:
+    """Every error ``error`` came from, as a log of the whole chain shows them."""
+    seen = []
+    while error is not None:
+        seen.append(f"{error} {error!r}")
+        error = error.__cause__ or error.__context__
+    return " ".join(seen).lower()
+
+
+@pytest.mark.parametrize("directive", ["", "%YAML 1.1\n---\n"])
+@pytest.mark.parametrize(
+    ("value", "tag"),
+    [
+        ("!!bool hunt2", "bool"),
+        ("!!int hunt2", "int"),
+        ("!!int '1:hunt2'", "int"),
+        ("!!int ''", "int"),
+        ("!!float hunt2", "float"),
+        ("!!float ''", "float"),
+        ("!!timestamp hunt2", "timestamp"),
+        ("!!timestamp {=: hunt2}", "timestamp"),
+        ("2026-13-45", "timestamp"),
+    ],
+)
+def test_a_value_its_tag_cannot_read_is_named_by_line_and_column(tmp_path, directive, value, tag):
+    """PyYAML and ruamel raise seven kinds of error between them, and some repeat the value."""
+    path = tmp_path / "a.yaml"
+    path.write_text(f"{directive}ok: 1\nbad: {value}\n", encoding="utf-8")
+    line = 2 + directive.count("\n")
+    place = rf"(?s){tag}.*line {line}, column 6\b"
+
+    with pytest.raises(ValueError, match=place) as caught:
+        read_file(str(path))
+    assert str(path) in str(caught.value)
+    assert "hunt2" not in _chain(caught.value)
+    for stream in (path.read_text(encoding="utf-8"), path.read_bytes()):
+        with pytest.raises(yaml.YAMLError, match=place) as raised:
+            safe_load(stream)
+        assert "hunt2" not in _chain(raised.value)
+
+
+def test_a_list_under_a_scalars_tag_keeps_the_parsers_own_error(tmp_path):
+    path = tmp_path / "a.yaml"
+    path.write_text("a: !!int [1]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="expected a scalar node, but found sequence"):
+        read_file(str(path))
+    with pytest.raises(yaml.YAMLError, match="expected a scalar node, but found sequence"):
+        safe_load("a: !!int [1]")
+
+
+@pytest.mark.parametrize("value", ["!!omap [{k: 1}, {k: 2}]", "0001-01-01T00:00:00+01:00"])
+def test_a_value_only_ruamel_rejects_names_the_file(tmp_path, value):
+    path = tmp_path / "a.yaml"
+    path.write_text(f"a: {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="a.yaml does not parse"):
+        read_file(str(path))
+
+
 def test_read_file_parses_the_same_yaml_once(tmp_path, monkeypatch):
     """Each caller gets a copy of its own, and a changed file is parsed again."""
     parsed = []

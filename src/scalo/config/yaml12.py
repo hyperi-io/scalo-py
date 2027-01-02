@@ -21,7 +21,10 @@ from typing import Any
 
 import yaml
 from dynaconf.vendor.ruamel import yaml as ruamel
+from dynaconf.vendor.ruamel.yaml.constructor import ConstructorError
 from dynaconf.vendor.ruamel.yaml.resolver import implicit_resolvers
+
+from scalo._yaml import name_bad_values
 
 # What libyaml reads differently from ruamel, or may: a match sends the document to ruamel.
 _RUAMEL_ONLY = re.compile(
@@ -92,6 +95,13 @@ def _mapping(loader: Any, node: Any) -> Any:
 _LOADER = _build_loader()
 
 
+class _RuamelLoader(ruamel.SafeLoader):
+    """ruamel's safe loader, which names a value its tag can't read by line and column."""
+
+
+name_bad_values(_RuamelLoader, ConstructorError)
+
+
 def parse(text: str) -> Any:
     """Return the one YAML document in ``text``.
 
@@ -107,4 +117,4 @@ def parse(text: str) -> Any:
         if isinstance(document, dict):
             return document
     # Given text itself, ruamel quotes the failing line in its error, a password included.
-    return ruamel.safe_load(io.StringIO(text))
+    return ruamel.load(io.StringIO(text), Loader=_RuamelLoader)
