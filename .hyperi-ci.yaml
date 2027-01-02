@@ -63,6 +63,9 @@ quality:
         licence: BSD-3-Clause
         reason: "The packaged LICENSE.txt is BSD-3-Clause."
   python:
+    ty: blocking
+    ruff_docstrings: blocking
+    ruff_security: blocking
     # vulture: library code has extensive public API that looks "unused"
     vulture: warn
 
