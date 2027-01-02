@@ -22,14 +22,17 @@ Delivery semantics:
 import asyncio
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from confluent_kafka import KafkaError, Message, Producer
+from confluent_kafka import KafkaError, Message
 
-from scalo.kafka.openssl_floor import build_client
+from scalo.kafka.producer import RebuiltProducer
 
 from ..concurrency import run_blocking
 from .config import PRODUCER_DEFAULTS, merge_config
+
+if TYPE_CHECKING:
+    from scalo.metrics.manager import MetricsManager
 
 
 @dataclass(slots=True, frozen=True)
@@ -51,6 +54,10 @@ class AsyncKafkaProducer:
 
     Args:
         config: Either bootstrap.servers string or full config dict
+        metrics: A manager to count rebuilds in, as ``transport_producer_rebuilds_total``
+
+    A fatal error is raised once and the next send goes out on a new client, as in
+    :class:`~scalo.kafka.producer.KafkaProducer`.
 
     Example:
         async with AsyncKafkaProducer("localhost:9092") as producer:
@@ -62,12 +69,14 @@ class AsyncKafkaProducer:
     def __init__(
         self,
         config: str | dict[str, Any],
+        *,
+        metrics: MetricsManager | None = None,
     ):
         if isinstance(config, str):
             config = {"bootstrap.servers": config}
 
         self._config = merge_config(config, PRODUCER_DEFAULTS)
-        self._producer = build_client(Producer, self._config)
+        self._producer = RebuiltProducer(self._config, metrics)
 
     def __repr__(self) -> str:
         from .config import mask_credentials
@@ -109,6 +118,7 @@ class AsyncKafkaProducer:
             asyncio.TimeoutError: if ``timeout`` elapses before the
                 delivery report fires.
             RuntimeError: if the broker reports a delivery failure.
+            KafkaException: if the producer can't take the record, or a fatal error ends it during the wait.
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[DeliveryReport] = loop.create_future()
@@ -205,16 +215,11 @@ class AsyncKafkaProducer:
             # second failure rather than a silent backlog.
             self._producer.poll(0.5)
             self._producer.produce(**kwargs)
-        self._producer.poll(0)
+        self._producer.serve()
 
     async def flush(self, timeout: float | None = None) -> int:
         """Wait for all messages to be delivered."""
-        return await run_blocking(self._flush_sync, timeout)
-
-    def _flush_sync(self, timeout: float | None) -> int:
-        if timeout is not None:
-            return self._producer.flush(timeout)
-        return self._producer.flush()
+        return await run_blocking(self._producer.flush, timeout)
 
     async def poll(self, timeout: float = 0) -> int:
         """Poll for delivery callbacks."""

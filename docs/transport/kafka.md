@@ -36,14 +36,20 @@ with KafkaProducer("localhost:9092") as producer:
 
 API surface (the whole thing):
 
-- `send(topic, value, key=None, partition=None, headers=None, on_delivery=None)` -- single message. `value` is `str`/`bytes`/`dict`/`list`, and a dict or list goes through `json.dumps`. Calls `produce()` then `poll(0)` to drain callbacks.
-- `flush(timeout=None)` -- block until the queue drains, and return the count of messages still queued.
-- `poll(timeout=0)` -- trigger delivery callbacks.
+- `send(topic, value, key=None, partition=None, headers=None, on_delivery=None)` -- single message. `value` is `str`/`bytes`/`dict`/`list`, and a dict or list goes through `json.dumps`. Calls `produce()`, then runs the delivery callbacks that are ready, unless the call is inside one.
+- `flush(timeout=None)` -- block until the queue drains, and return the count of messages still queued. Inside a delivery callback, it leaves out the clients a fatal error ended, and on the callback's own client it only waits.
+- `poll(timeout=0)` -- trigger delivery callbacks. Inside a callback of the same client it only waits.
+
+A signal handler, or a `logger` given in the config, must not call the producer. confluent-kafka can abort the process where one does as a callback starts, so have the handler set a flag.
 
 No `send_batch()` -- librdkafka batches via `linger.ms` and
 `batch.size`. Send many by calling `send()` in a loop then `flush()`
 once at the end. `on_delivery=(err, msg)` callback fires from `poll()`
 -- ignore for fire-and-forget, inspect `err` for at-least-once logic.
+
+Some errors end a librdkafka client for good, such as a broker that loses count of an idempotent producer's batches or denies idempotent writes. `send`, `poll` or `flush` raises the error once, as a `KafkaException`, and the next `send` goes out on a new client. The records the old client held are lost. Their `on_delivery` callbacks run with an error in the next `poll` or `flush`, or once a `send` has built the new client. A callback can send its record again. A record the broker had stored before the error can then arrive twice, whatever `enable.idempotence` says.
+
+The first rebuild is at once. A client that ends within 5 minutes of the last one is replaced no sooner than 5 s after it was built, doubling to 60 s each time, and `send` raises until the new client is there. `KafkaProducer(config, metrics=manager)` counts rebuilds in `transport_producer_rebuilds_total{transport="kafka"}`, the name scalo-rs uses, and `AsyncKafkaProducer` does the same.
 
 ### KafkaConsumer
 
